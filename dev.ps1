@@ -5,7 +5,7 @@ Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("win-test", "win-build", "win-publish", "android-test", "android-build", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
+    [ValidateSet("win-test", "win-build", "win-publish", "android-test", "android-build", "android-publish", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
     [string]$Task = "test-all",
     [string]$ShieldIp = "10.10.30.175"
 )
@@ -110,6 +110,47 @@ function Invoke-AndroidBuild {
     if (Test-Path $apk) { Write-Host "Built APK: $apk" -ForegroundColor Green }
 }
 
+function Invoke-AndroidPublish {
+    $prevPath = $env:PATH
+    Set-AndroidEnv
+    Write-Host "=== [Android] Assembling R8-optimized Release APK ===" -ForegroundColor Cyan
+    Push-Location $AndroidDir
+    try {
+        & .\gradlew.bat assembleRelease --no-daemon --console=plain
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        Pop-Location
+        $env:PATH = $prevPath
+    }
+
+    $unsignedApk = Join-Path $AndroidDir "app\build\outputs\apk\release\app-release-unsigned.apk"
+    if (-not (Test-Path $unsignedApk)) { throw "Missing $unsignedApk" }
+
+    $distDir = Join-Path $Root "dist"
+    New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+    $signedApk = Join-Path $distDir "EtherBus-android-release.apk"
+
+    $keystore = Join-Path $Tools "etherbus-local-release.jks"
+    $keytool = Join-Path $JdkHome "bin\keytool.exe"
+    $apksigner = (Get-ChildItem (Join-Path $AndroidSdk "build-tools") -Recurse -Filter "apksigner.bat" | Select-Object -First 1).FullName
+    if (-not $apksigner) { throw "apksigner.bat not found under $AndroidSdk\build-tools" }
+
+    $passFile = Join-Path $Tools "etherbus-keystore.pass"
+    if (-not (Test-Path $keystore)) {
+        $genPass = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
+        Set-Content -Path $passFile -Value $genPass -NoNewline -Encoding ASCII
+        & $keytool -genkeypair -v -keystore $keystore -storepass:file $passFile -keypass:file $passFile -alias etherbus -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=EtherBus Local, O=EtherBus" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
+    }
+
+    $env:JAVA_HOME = $JdkHome
+    & $apksigner sign --ks $keystore --ks-key-alias etherbus --ks-pass "file:$passFile" --out $signedApk $unsignedApk
+    if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
+
+    $sizeMb = [math]::Round((Get-Item $signedApk).Length / 1MB, 2)
+    Write-Host "Published Release APK: $signedApk ($sizeMb MB)" -ForegroundColor Green
+}
+
 function Invoke-AdbDeploy {
     $prevPath = $env:PATH
     Set-AndroidEnv
@@ -165,8 +206,9 @@ switch ($Task) {
     "win-test"          { Invoke-WinTest }
     "win-build"         { Invoke-WinBuild }
     "win-publish"       { Invoke-WinPublish }
-    "android-test"  { Invoke-AndroidTest }
-    "android-build" { Invoke-AndroidBuild }
+    "android-test"      { Invoke-AndroidTest }
+    "android-build"     { Invoke-AndroidBuild }
+    "android-publish"   { Invoke-AndroidPublish }
     "test-all"      { Invoke-WinTest; Invoke-AndroidTest }
     "adb-deploy"        { Invoke-AdbDeploy }
     "shield-mirror"     { Invoke-ShieldMirror }
