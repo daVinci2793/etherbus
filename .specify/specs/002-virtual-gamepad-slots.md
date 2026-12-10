@@ -60,6 +60,22 @@ Generic USB/IP remains the right transport for arbitrary USB peripherals (3D pri
 ### 3.4 Device Identity & Ambiguity Handling
 - Bind slots by `(VID:PID + USB Serial)` when available. If two identical controllers lack unique serials, refuse silent ambiguous takeover and prompt the user in `EtherBus.UI` to assign them explicitly.
 
-### 3.5 ViGEmBus & Linux `uinput` Driver Hygiene
-- Because `ViGEmBus` is archived upstream, `EtherBus.Service` MUST detect ViGEmBus presence and version at startup, fall back cleanly to generic USB/IP if absent, and validate Session 0 access before advertising slots as ready.
-- On Linux, `/dev/uinput` pads MUST implement full `EV_FF` effect upload/erase/playback and exclude EtherBus-created devices from any local capture loop.
+## 3.5 Virtual Gamepad Backend Strategy (2026 Trade Study & Pluggable Interface)
+
+Because Windows virtual gamepad drivers are fragmented in 2026 (`ViGEmBus` was archived Nov 2023; Sunshine's `Virtual HID Driver` requires a paid machine license as of Aug 2026), `EtherBus.Core` defines a clean **`IVirtualGamepadBackend`** abstraction so no single driver locks in the architecture:
+
+| Backend | License / Status | Role in EtherBus |
+|---|---|---|
+| **Loopback USB/IP Virtual X360 Gadget** (`127.0.0.1` -> `usbip-win2` / Linux `vhci_hcd`) | 100% FOSS (reuses `usbip-win2` already shipped by EtherBus; zero paid/archived drivers) | **Primary target**, gated behind **Spike 002-A** below |
+| **Linux `/dev/uinput`** (`BUS_USB` `045e:028e` + `EV_FF` rumble) | Native Linux kernel subsystem (100% FOSS) | **Primary Linux backend** |
+| **`HIDMaestro`** (MIT, UMDF2 user-mode minidriver) | Active 2026 FOSS | **Secondary Windows backend** if Loopback USB/IP hits driver edge cases |
+| **`ViGEmBus`** (archived v1.22) | EOL / Free | **Optional detect-only compat fallback** when already installed; never bundled |
+| **Commercial / Paid Drivers** | Proprietary | **Explicitly rejected** under GNU GPL v3.0 constitution |
+
+### Mandatory Feasibility Gate (Spike 002-A)
+Before implementing the Android UDP bridge or UI slot editor, a standalone spike MUST empirically verify on Windows 11 with our pinned signed `usbip-win2` driver:
+1. Full Microsoft Xbox 360 Wired Controller descriptor tree (all 4 interfaces, 153-byte config descriptor, consistent Full-Speed 12 Mbps + 4 ms IN interval) binds Microsoft's inbox `xusb22.sys` cleanly.
+2. Async USB/IP v1.1.1 per-connection URB table handles concurrent `URB_SUBMIT` (IN/OUT) and atomic `URB_UNLINK` cancellation without deadlocking or double-completing.
+3. 20-byte XInput IN reports pass `XInputGetState` with measured median/p99 latency, and 8-byte rumble + 3-byte LED OUT reports decode cleanly.
+4. Repeated sleep/resume, service restart, and port-cleanup cycles recover cleanly without zombie `usbip-win2` retries (`ReattachMaxAttempts = 0`).
+5. Loopback socket enforces exclusive local ownership and rejects duplicate imports.
