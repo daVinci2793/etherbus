@@ -1,0 +1,111 @@
+package com.usbanywhere
+
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
+import android.os.Bundle
+import android.util.Log
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import com.usbanywhere.catalog.UsbDeviceCatalog
+import com.usbanywhere.gamepad.GamepadInputManager
+import com.usbanywhere.gaming.sunshine.SunshineHandoffManager
+import com.usbanywhere.theme.USBAnywhereTheme
+import com.usbanywhere.ui.AppNavHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    companion object {
+        private const val TAG = "MainActivity"
+
+        fun computeScreenBrightness(
+            keepAwake: Boolean,
+            oledDimMode: Boolean,
+            temporarilyAwake: Boolean
+        ): Float = if (keepAwake && oledDimMode && !temporarilyAwake) {
+            0.01f
+        } else {
+            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+    }
+
+    private fun applyScreenDimPolicy() {
+        val keepAwake = com.usbanywhere.data.AppPreferences.isKeepAwake(this)
+        val oledDim = com.usbanywhere.data.AppPreferences.isOledDimMode(this)
+        if (keepAwake) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        val lp = window.attributes
+        lp.screenBrightness = computeScreenBrightness(keepAwake, oledDim, temporarilyAwake = false)
+        window.attributes = lp
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyScreenDimPolicy()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val appCtx = applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            com.usbanywhere.data.AppPreferences.syncComponentState(appCtx)
+            UsbDeviceCatalog.initialize(appCtx)
+        }
+        SunshineHandoffManager.initialize(applicationContext)
+
+        val isTv = isAndroidTv()
+        Log.i(TAG, "USBAnywhere initialized. Running on Android TV / 10-foot mode: $isTv")
+
+        setContent {
+            applyScreenDimPolicy()
+            USBAnywhereTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    AppNavHost(isTvMode = isTv)
+                }
+            }
+        }
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        GamepadInputManager.handleMotionEvent(event)
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (SunshineHandoffManager.processKeyEvent(event)) {
+            return true
+        }
+        GamepadInputManager.handleKeyEvent(event)
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isFinishing && !com.usbanywhere.server.UsbIpServerService.serverStats.value.isRunning) {
+            SunshineHandoffManager.shutdown()
+        }
+    }
+
+    private fun isAndroidTv(): Boolean {
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        return uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+}
