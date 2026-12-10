@@ -10,7 +10,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RootNamespace>EtherBus.Service</RootNamespace>
     <AssemblyName>EtherBus.Service</AssemblyName>
-    <Version>4.0.0</Version>
     <PublishSingleFile Condition="'$(Configuration)' == 'Release'">true</PublishSingleFile>
   </PropertyGroup>
 

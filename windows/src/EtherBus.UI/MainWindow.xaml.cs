@@ -22,9 +22,17 @@ public partial class MainWindow : FluentWindow
     private int _autoRefreshTickCount;
     private readonly Dictionary<int, (Border Pill, System.Windows.Controls.TextBlock Label)> _slotStatusPills = new();
 
+    private static string GetUiVersion() =>
+        System.Reflection.CustomAttributeExtensions
+            .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(MainWindow).Assembly)
+            ?.InformationalVersion?.Split('+')[0] ?? "0.0.0";
+
     public MainWindow()
     {
         InitializeComponent();
+        var uiVer = GetUiVersion();
+        txtVersion.Text = $"v{uiVer}";
+        txtVersion.ToolTip = $"EtherBus UI v{uiVer}";
         ApplicationAccentColorManager.Apply(
             Color.FromRgb(0x3B, 0x82, 0xF6),
             ApplicationTheme.Dark);
@@ -161,6 +169,11 @@ public partial class MainWindow : FluentWindow
         if (health.IsSuccess)
         {
             var h = health.Value!;
+            var uiVer = GetUiVersion();
+            txtVersion.Text = string.Equals(uiVer, h.Version, StringComparison.OrdinalIgnoreCase)
+                ? $"v{uiVer}"
+                : $"v{uiVer} (svc v{h.Version})";
+            txtVersion.ToolTip = $"EtherBus UI v{uiVer} · Service v{h.Version} (PID {h.Pid})";
             if (h.IsWindowsService)
             {
                 txtServiceBadge.Text = "Windows Service";

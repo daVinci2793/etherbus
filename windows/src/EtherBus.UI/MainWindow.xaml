@@ -236,7 +236,14 @@
         </Grid>
 
         <Border Grid.Row="2" Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="0,1,0,0" Padding="14,0">
-            <TextBlock x:Name="txtStatus" Text="Ready" VerticalAlignment="Center" FontSize="11.5" Foreground="{DynamicResource FgSecondary}"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="txtStatus" Grid.Column="0" Text="Ready" VerticalAlignment="Center" FontSize="11.5" Foreground="{DynamicResource FgSecondary}"/>
+                <TextBlock x:Name="txtVersion" Grid.Column="1" Text="" VerticalAlignment="Center" FontSize="11" FontFamily="Cascadia Mono, Consolas" Foreground="{DynamicResource FgSecondary}" Opacity="0.8"/>
+            </Grid>
         </Border>
     </Grid>
 </ui:FluentWindow>

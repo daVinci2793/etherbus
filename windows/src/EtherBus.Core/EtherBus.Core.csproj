@@ -7,7 +7,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RootNamespace>EtherBus.Core</RootNamespace>
     <AssemblyName>EtherBus.Core</AssemblyName>
-    <Version>4.0.0</Version>
   </PropertyGroup>
 
 </Project>

@@ -236,10 +236,13 @@ public sealed class NamedPipeIpcServer
                     var (account, isElevated) = ResolveServiceIdentity();
                     bool isWinSvc = OperatingSystem.IsWindows() &&
                         Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService();
+                    var asmVer = System.Reflection.CustomAttributeExtensions
+                        .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(NamedPipeIpcServer).Assembly)
+                        ?.InformationalVersion?.Split('+')[0] ?? "0.0.0";
                     var health = new ServiceHealth(
                         Pid: Environment.ProcessId,
                         ServiceAccount: account,
-                        Version: "4.0.0",
+                        Version: asmVer,
                         IsElevated: isElevated,
                         AttachedPortCount: _attached.Count,
                         StartedAtUtc: _startedAtUtc,
