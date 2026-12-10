@@ -1,12 +1,21 @@
 using System.Diagnostics;
+using System.IO.Pipes;
+using System.Net.Sockets;
+using System.Security.Principal;
+using EtherBus.Core;
+using EtherBus.Service;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Configuration;
 using Microsoft.Extensions.Logging.EventLog;
-using EtherBus.Service;
 
 const string ServiceName = "EtherBusService";
+
+if (args.Contains("--health-check", StringComparer.OrdinalIgnoreCase))
+{
+    return await RunHealthCheckAsync();
+}
 
 if (OperatingSystem.IsWindows() && args.Contains("--install", StringComparer.OrdinalIgnoreCase))
 {
@@ -84,4 +93,47 @@ static int RunScCommand(string arguments)
     if (!string.IsNullOrWhiteSpace(output)) Console.WriteLine(output.Trim());
     if (!string.IsNullOrWhiteSpace(err)) Console.Error.WriteLine(err.Trim());
     return proc.ExitCode;
+}
+
+static async Task<int> RunHealthCheckAsync()
+{
+    try
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        Stream stream;
+        if (OperatingSystem.IsWindows())
+        {
+            var pipe = new NamedPipeClientStream(".", IpcConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+            await pipe.ConnectAsync(cts.Token);
+            stream = pipe;
+        }
+        else
+        {
+            var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+            var socketPath = string.Equals(Environment.UserName, "root", StringComparison.Ordinal)
+                ? "/run/etherbus/control.sock"
+                : Path.Combine(string.IsNullOrWhiteSpace(runtimeDir) ? "/tmp" : runtimeDir, "etherbus.sock");
+            var sock = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            await sock.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token);
+            stream = new NetworkStream(sock, ownsSocket: true);
+        }
+
+        await using (stream)
+        {
+            await IpcFraming.WriteFrameAsync(stream, new IpcRequest("health-probe", IpcCommands.GetHealth), cts.Token);
+            var res = await IpcFraming.ReadFrameAsync<IpcResponse>(stream, cts.Token);
+            if (!res.IsSuccess || !res.Value!.Ok)
+            {
+                Console.Error.WriteLine($"Health check failed: {res.ErrorCode} {res.ErrorMessage}");
+                return 1;
+            }
+            Console.WriteLine(res.Value.PayloadJson);
+            return 0;
+        }
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Health check error: {ex.Message}");
+        return 1;
+    }
 }

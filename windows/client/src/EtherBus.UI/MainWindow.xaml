@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-        Title="EtherBus - Open-Source USB over IP"
+        Title="EtherBus"
         Height="720" Width="960"
         MinHeight="540" MinWidth="780"
         ExtendsContentIntoTitleBar="True"
@@ -23,8 +23,8 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                     <ui:SymbolIcon Symbol="UsbStick24" FontSize="16" Foreground="{DynamicResource StatusInfo}" Margin="0,0,8,0"/>
                     <TextBlock Text="EtherBus" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center"/>
-                    <TextBlock Text="Open-Source USB over IP" FontSize="12" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                    <Border x:Name="badgeService" CornerRadius="4" Padding="8,2" Margin="14,0,0,0" Background="#1B263B" VerticalAlignment="Center">
+                    <Border x:Name="badgeService" CornerRadius="4" Padding="8,2" Margin="12,0,0,0" Background="#1B263B" VerticalAlignment="Center"
+                            ToolTip="Connection status to the local EtherBus background daemon">
                         <TextBlock x:Name="txtServiceBadge" Text="Connecting..." FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource StatusInfo}"/>
                     </Border>
                 </StackPanel>
@@ -56,10 +56,7 @@
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
 
-                        <StackPanel Grid.Row="0" Margin="0,0,0,12">
-                            <TextBlock Text="USB Devices" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                            <TextBlock Text="Thin non-elevated client communicating with EtherBus.Service over \\.\pipe\EtherBus.Control.v1." FontSize="12" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,0"/>
-                        </StackPanel>
+                        <TextBlock Grid.Row="0" Text="Devices" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,12"/>
 
                         <Border Grid.Row="1" Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
                             <Grid>
@@ -68,11 +65,14 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Host IP:" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource FgSecondary}"/>
-                                <TextBox Grid.Column="1" x:Name="txtHostIp" Text="10.10.30.175" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"/>
+                                <TextBlock Grid.Column="0" Text="Host IP" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource FgSecondary}"/>
+                                <TextBox Grid.Column="1" x:Name="txtHostIp" Text="10.10.30.175" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
+                                         ToolTip="IP address or hostname of a remote EtherBus / USB/IP server"/>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal">
-                                    <ui:Button x:Name="btnQueryHost" Appearance="Primary" Icon="{ui:SymbolIcon ArrowSync24}" Content="Query Host" Height="34" Margin="0,0,8,0" Click="BtnQueryHost_Click"/>
-                                    <ui:Button x:Name="btnRefresh" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise24}" Content="Refresh" Height="34" Click="BtnRefresh_Click"/>
+                                    <ui:Button x:Name="btnQueryHost" Appearance="Primary" Icon="{ui:SymbolIcon ArrowSync24}" Content="Query Host" Height="34" Margin="0,0,8,0" Click="BtnQueryHost_Click"
+                                               ToolTip="Query exported USB devices on the specified host"/>
+                                    <ui:Button x:Name="btnRefresh" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise24}" Content="Refresh" Height="34" Click="BtnRefresh_Click"
+                                               ToolTip="Refresh live attached ports and daemon snapshot"/>
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -85,15 +85,16 @@
                     <!-- VIEW 2: DAEMON & SERVICE -->
                     <ScrollViewer x:Name="viewService" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,14,16">
-                            <TextBlock Text="Daemon &amp; Service Control" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                            <TextBlock Text="Run EtherBus as a Session 0 Windows Service or as an ephemeral per-user sidecar." FontSize="12" Foreground="{DynamicResource FgSecondary}" Margin="0,2,0,16"/>
+                            <TextBlock Text="Service" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,14"/>
 
                             <Border Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
                                 <StackPanel>
                                     <TextBlock x:Name="txtServiceDetails" Text="Checking daemon status..." FontSize="13" Foreground="{DynamicResource FgPrimary}" TextWrapping="Wrap"/>
                                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                        <ui:Button x:Name="btnStartSidecar" Appearance="Primary" Content="Start Ephemeral Sidecar" Margin="0,0,8,0" Click="BtnStartSidecar_Click"/>
-                                        <ui:Button x:Name="btnReconnect" Appearance="Secondary" Content="Reconnect Pipe" Click="BtnRefresh_Click"/>
+                                        <ui:Button x:Name="btnStartSidecar" Appearance="Primary" Content="Start Sidecar" Margin="0,0,8,0" Click="BtnStartSidecar_Click"
+                                                   ToolTip="Launch a temporary per-user daemon that exits automatically when you close EtherBus"/>
+                                        <ui:Button x:Name="btnReconnect" Appearance="Secondary" Content="Reconnect" Click="BtnRefresh_Click"
+                                                   ToolTip="Re-probe the local EtherBus daemon over IPC"/>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>

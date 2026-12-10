@@ -1,0 +1,19 @@
+# Multi-stage Linux build for EtherBus.Service (.NET 10 LTS)
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+WORKDIR /src
+
+COPY windows/global.json windows/Directory.Build.props windows/Directory.Packages.props ./windows/
+COPY windows/client/src/EtherBus.Core/ ./windows/client/src/EtherBus.Core/
+COPY windows/client/src/EtherBus.Service/ ./windows/client/src/EtherBus.Service/
+
+RUN dotnet publish windows/client/src/EtherBus.Service/EtherBus.Service.csproj \
+    -c Release -r linux-x64 --self-contained false -o /app/publish --nologo
+
+FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
+WORKDIR /app
+COPY --from=build /app/publish/ ./
+
+HEALTHCHECK --interval=10s --timeout=3s --start-period=3s --retries=3 \
+    CMD ["/app/EtherBus.Service", "--health-check"]
+
+ENTRYPOINT ["/app/EtherBus.Service", "--console"]

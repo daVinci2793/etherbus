@@ -246,6 +246,7 @@ public partial class MainWindow : FluentWindow
                     Icon = new SymbolIcon(SymbolRegular.Star20) { Filled = isFav },
                     Appearance = ControlAppearance.Transparent,
                     Foreground = isFav ? statusWarn : fgSecondary,
+                    ToolTip = isFav ? "Remove from Favorites" : "Save as Favorite (auto-attach during stream)",
                     Height = 30,
                     Width = 34,
                     Padding = new Thickness(0),

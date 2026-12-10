@@ -5,7 +5,7 @@ Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("win-test", "win-build", "android-test", "android-build", "test-all", "adb-deploy", "shield-mirror", "doctor")]
+    [ValidateSet("win-test", "win-build", "android-test", "android-build", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
     [string]$Task = "test-all",
     [string]$ShieldIp = "10.10.30.175"
 )
@@ -72,12 +72,17 @@ function Invoke-AndroidBuild {
 }
 
 function Invoke-AdbDeploy {
+    $prevPath = $env:PATH
     Set-AndroidEnv
-    $apk = Join-Path $AndroidDir "app\build\outputs\apk\debug\app-debug.apk"
-    if (-not (Test-Path $apk)) { Invoke-AndroidBuild }
-    Write-Host "=== [ADB] Deploying debug APK to $ShieldIp`:5555 ===" -ForegroundColor Cyan
-    & $AdbExe connect "$ShieldIp`:5555"
-    & $AdbExe -s "$ShieldIp`:5555" install -r $apk
+    try {
+        $apk = Join-Path $AndroidDir "app\build\outputs\apk\debug\app-debug.apk"
+        if (-not (Test-Path $apk)) { Invoke-AndroidBuild }
+        Write-Host "=== [ADB] Deploying debug APK to $ShieldIp`:5555 ===" -ForegroundColor Cyan
+        & $AdbExe connect "$ShieldIp`:5555"
+        & $AdbExe -s "$ShieldIp`:5555" install -r $apk
+    } finally {
+        $env:PATH = $prevPath
+    }
 }
 
 function Invoke-ShieldMirror {
@@ -88,6 +93,24 @@ function Invoke-ShieldMirror {
     $env:ADB = $AdbExe
     & $AdbExe connect "$ShieldIp`:5555"
     & $scrcpyExe --serial="$ShieldIp`:5555" --max-size=1280 --video-bit-rate=8M --no-audio --stay-awake --window-title="Shield-TV-EtherBus"
+}
+
+function Invoke-LinuxDockerTest {
+    Write-Host "=== [Docker] Building Linux EtherBus.Service image (.NET 10 LTS) ===" -ForegroundColor Cyan
+    docker build -f (Join-Path $Root "docker\Dockerfile.service") -t etherbus-service:dev $Root
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    Write-Host "=== [Docker] Running live Linux Unix Domain Socket IPC smoke test ===" -ForegroundColor Cyan
+    $cid = (docker run -d --rm --name etherbus-linux-smoke etherbus-service:dev).Trim()
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    try {
+        Start-Sleep -Seconds 2
+        docker exec $cid /app/EtherBus.Service --health-check
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        docker exec $cid ls -la /run/etherbus/control.sock
+    } finally {
+        docker stop $cid | Out-Null
+    }
 }
 
 function Invoke-Doctor {
@@ -105,7 +128,8 @@ switch ($Task) {
     "android-test"  { Invoke-AndroidTest }
     "android-build" { Invoke-AndroidBuild }
     "test-all"      { Invoke-WinTest; Invoke-AndroidTest }
-    "adb-deploy"    { Invoke-AdbDeploy }
-    "shield-mirror" { Invoke-ShieldMirror }
-    "doctor"        { Invoke-Doctor }
+    "adb-deploy"        { Invoke-AdbDeploy }
+    "shield-mirror"     { Invoke-ShieldMirror }
+    "linux-docker-test" { Invoke-LinuxDockerTest }
+    "doctor"            { Invoke-Doctor }
 }

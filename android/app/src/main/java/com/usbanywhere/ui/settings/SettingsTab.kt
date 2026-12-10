@@ -160,8 +160,8 @@ fun SettingsTab(viewModel: SettingsViewModel) {
                     SettingToggleRow(
                         icon = Icons.Default.Bolt,
                         iconColor = NeonGreen,
-                        title = "Low-Latency USB/IP Mode",
-                        subtitle = "Enables TCP_NODELAY, 64 KB buffers, and direct URB dispatch",
+                        title = "Low-Latency Mode",
+                        subtitle = "TCP_NODELAY and 64 KB URB ring buffers",
                         checked = esports8000Hz,
                         onCheckedChange = { viewModel.toggleEsports8000Hz() }
                     )
@@ -173,8 +173,8 @@ fun SettingsTab(viewModel: SettingsViewModel) {
                     SettingToggleRow(
                         icon = Icons.Default.Tune,
                         iconColor = NeonCyan,
-                        title = "WakeLock & High-Perf Wi-Fi",
-                        subtitle = "Prevents CPU and network sleep throttling while devices are shared",
+                        title = "Keep Awake",
+                        subtitle = "Hold WakeLock and High-Perf Wi-Fi while sharing",
                         checked = keepAwake,
                         onCheckedChange = { viewModel.toggleKeepAwake() }
                     )
@@ -186,8 +186,8 @@ fun SettingsTab(viewModel: SettingsViewModel) {
                     SettingToggleRow(
                         icon = Icons.Default.PowerSettingsNew,
                         iconColor = ElectricBlue,
-                        title = "Auto-Start on Boot",
-                        subtitle = "Starts the USB/IP background service automatically when the Shield boots",
+                        title = "Start on Boot",
+                        subtitle = "Run server automatically when Android starts",
                         checked = autostartOnBoot,
                         onCheckedChange = { viewModel.toggleAutostartOnBoot() }
                     )
@@ -199,8 +199,8 @@ fun SettingsTab(viewModel: SettingsViewModel) {
                     SettingToggleRow(
                         icon = Icons.Default.Usb,
                         iconColor = NeonCyan,
-                        title = "Auto-Start on USB Plug-in",
-                        subtitle = "Starts the server when a non-storage USB device connects",
+                        title = "Start on USB Attach",
+                        subtitle = "Start server when a non-storage USB device connects",
                         checked = autostartOnUsb,
                         onCheckedChange = { viewModel.toggleAutostartOnUsb() }
                     )

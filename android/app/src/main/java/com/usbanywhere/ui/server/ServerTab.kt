@@ -116,29 +116,20 @@ fun ServerTab(viewModel: ServerViewModel) {
             )
         }
 
-        // Section Title: Connected OTG Devices
+        // Section Header: Devices + Refresh
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Usb,
-                        contentDescription = "USB",
-                        tint = NeonGreen,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "LOCAL OTG DEVICES (${devices.size})",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                }
+                Text(
+                    text = "USB Devices (${devices.size})",
+                    color = com.usbanywhere.theme.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.4.sp
+                )
 
                 IconButton(
                     onClick = { viewModel.refreshDevices() },
@@ -147,7 +138,7 @@ fun ServerTab(viewModel: ServerViewModel) {
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh",
+                        contentDescription = "Refresh USB devices",
                         tint = NeonCyan
                     )
                 }
@@ -224,19 +215,29 @@ fun ServerTab(viewModel: ServerViewModel) {
                         OutlinedButton(
                             onClick = { storageExpanded = !storageExpanded },
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .tvFocusRing(RoundedCornerShape(10.dp), zoom = 1.02f)
                         ) {
-                            Text(
-                                text = if (storageExpanded)
-                                    "Hide Storage & Drives (${storageDevices.size}) (Keep Adopted Storage Local)"
-                                else
-                                    "Storage & Drives (${storageDevices.size}) (Hidden by default)",
-                                color = AccentWarning,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Storage & Drives (${storageDevices.size})",
+                                    color = com.usbanywhere.theme.TextSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (storageExpanded) "Hide" else "Show",
+                                    color = AccentWarning,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                         if (storageExpanded) {
                             storageDevices.forEach { device ->
@@ -295,11 +296,11 @@ fun ServerStatusHeroCard(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (stats.isRunning) "${stats.listeningIp}:${stats.listeningPort}" else "Ready to share OTG devices",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
+                        text = if (stats.isRunning) "${stats.listeningIp}:${stats.listeningPort}" else "Idle",
+                        color = if (stats.isRunning) Color.White else com.usbanywhere.theme.TextSecondary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = if (stats.isRunning) FontFamily.Monospace else FontFamily.Default,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
