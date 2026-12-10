@@ -1,0 +1,15 @@
+{
+  "files.exclude": {
+    "**/.tools": true,
+    "**/bin": true,
+    "**/obj": true,
+    "**/.gradle": true
+  },
+  "search.exclude": {
+    "**/.tools": true,
+    "**/bin": true,
+    "**/obj": true,
+    "**/build": true
+  },
+  "files.eol": "\n"
+}
