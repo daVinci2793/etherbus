@@ -21,6 +21,8 @@ public static class IpcCommands
     public const string DetachAll = "DetachAll";
     public const string SaveFavorite = "SaveFavorite";
     public const string RemoveFavorite = "RemoveFavorite";
+    public const string GetConfig = "GetConfig";
+    public const string UpdateConfig = "UpdateConfig";
 }
 
 public sealed record IpcRequest(

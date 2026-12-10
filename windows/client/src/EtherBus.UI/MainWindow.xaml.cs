@@ -14,6 +14,8 @@ public partial class MainWindow : FluentWindow
 {
     private readonly EtherBusIpcClient _ipc = new();
     private ServiceSnapshot? _lastSnapshot;
+    private ServiceConfig _currentConfig = new();
+    private bool _suppressSettingEvents;
 
     public MainWindow()
     {
@@ -82,17 +84,45 @@ public partial class MainWindow : FluentWindow
         if (health.IsSuccess)
         {
             var h = health.Value!;
-            txtServiceBadge.Text = h.IsElevated ? $"Service · PID {h.Pid}" : $"Sidecar · PID {h.Pid}";
-            txtServiceBadge.Foreground = (Brush)FindResource("StatusOk");
-            badgeService.Background = new SolidColorBrush(Color.FromRgb(0x14, 0x2B, 0x22));
-            txtServiceDetails.Text = $"Connected to EtherBus.Service v{h.Version} (PID {h.Pid}, Account: {h.ServiceAccount}, Elevated: {h.IsElevated}).";
+            txtServiceBadge.Text = h.IsElevated ? "Windows Service" : "App-Only";
+            txtServiceBadge.Foreground = (Brush)FindResource(h.IsElevated ? "StatusOk" : "StatusInfo");
+            badgeService.Background = new SolidColorBrush(h.IsElevated ? Color.FromRgb(0x14, 0x2B, 0x22) : Color.FromRgb(0x1B, 0x26, 0x3B));
+            badgeService.ToolTip = h.IsElevated
+                ? $"Connected to Windows Service (PID {h.Pid}, {h.ServiceAccount})"
+                : $"Running in App-Only portable mode (PID {h.Pid}); exits automatically when you close EtherBus";
+            txtServiceModeTitle.Text = h.IsElevated ? "Windows Service (Active)" : "App-Only Mode";
+            txtServiceDetails.Text = h.IsElevated
+                ? $"Running in Session 0 as {h.ServiceAccount} (PID {h.Pid}). Continues managing devices after closing this window."
+                : $"Running as a local portable engine (PID {h.Pid}). Install the MSI release to run automatically in the background from boot.";
         }
         else
         {
-            txtServiceBadge.Text = "Daemon Offline";
+            txtServiceBadge.Text = "Offline";
             txtServiceBadge.Foreground = (Brush)FindResource("StatusWarn");
             badgeService.Background = new SolidColorBrush(Color.FromRgb(0x33, 0x24, 0x10));
-            txtServiceDetails.Text = $"EtherBus.Service is not reachable on \\\\.\\pipe\\{IpcConstants.PipeName} ({health.ErrorMessage}).";
+            txtServiceModeTitle.Text = "Background Engine Offline";
+            txtServiceDetails.Text = health.ErrorMessage;
+        }
+    }
+
+    private void ApplyConfigToUi(ServiceConfig cfg)
+    {
+        _currentConfig = cfg;
+        _suppressSettingEvents = true;
+        try
+        {
+            tglAutoConnect.IsChecked = cfg.AutoConnectFavorites;
+            tglSunshineHandoff.IsChecked = cfg.SunshineHandoff;
+            tglAutoDetachSleep.IsChecked = cfg.AutoDetachOnSleep;
+            tglAutoScan.IsChecked = cfg.AutoScanOnStart;
+            txtDefaultHostIp.Text = cfg.DefaultHostIp;
+            txtSunshinePort.Text = cfg.SunshinePort.ToString();
+            if (string.IsNullOrWhiteSpace(txtHostIp.Text) && !string.IsNullOrWhiteSpace(cfg.DefaultHostIp))
+                txtHostIp.Text = cfg.DefaultHostIp;
+        }
+        finally
+        {
+            _suppressSettingEvents = false;
         }
     }
 
@@ -114,6 +144,8 @@ public partial class MainWindow : FluentWindow
         }
 
         _lastSnapshot = snap.Value!;
+        if (_lastSnapshot.Config is not null)
+            ApplyConfigToUi(_lastSnapshot.Config);
         RenderSnapshot(_lastSnapshot);
         SetStatus($"Synced snapshot v{_lastSnapshot.Version} ({_lastSnapshot.AttachedDevices.Count} attached, {_lastSnapshot.DiscoveredHosts.Count} host(s)).");
     }
@@ -348,26 +380,67 @@ public partial class MainWindow : FluentWindow
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await RefreshSnapshotAsync();
 
-    private async void BtnStartSidecar_Click(object sender, RoutedEventArgs e)
+    private async void SettingToggle_Click(object sender, RoutedEventArgs e)
     {
-        TryStartEphemeralSidecar();
-        await Task.Delay(700);
-        await RefreshSnapshotAsync();
+        if (_suppressSettingEvents) return;
+        var next = _currentConfig with
+        {
+            AutoConnectFavorites = tglAutoConnect.IsChecked == true,
+            SunshineHandoff = tglSunshineHandoff.IsChecked == true,
+            AutoDetachOnSleep = tglAutoDetachSleep.IsChecked == true,
+            AutoScanOnStart = tglAutoScan.IsChecked == true
+        };
+        var res = await _ipc.UpdateConfigAsync(next);
+        if (res.IsSuccess)
+        {
+            _currentConfig = res.Value!;
+            SetStatus("Settings saved.");
+        }
+        else
+        {
+            SetStatus($"Failed to save settings: {res.ErrorMessage}");
+            ApplyConfigToUi(_currentConfig);
+        }
+    }
+
+    private async void BtnSaveHostSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(txtSunshinePort.Text.Trim(), out var port))
+        {
+            SetStatus("Sunshine port must be a valid number (1024-65535).");
+            return;
+        }
+        var next = _currentConfig with
+        {
+            DefaultHostIp = txtDefaultHostIp.Text.Trim(),
+            SunshinePort = port
+        };
+        var res = await _ipc.UpdateConfigAsync(next);
+        if (res.IsSuccess)
+        {
+            ApplyConfigToUi(res.Value!);
+            txtHostIp.Text = res.Value!.DefaultHostIp;
+            SetStatus("Host and streaming settings saved.");
+        }
+        else
+        {
+            SetStatus($"Save failed: {res.ErrorMessage}");
+        }
     }
 
     private void NavDevices_Click(object sender, RoutedEventArgs e)
     {
         viewDevices.Visibility = Visibility.Visible;
-        viewService.Visibility = Visibility.Collapsed;
+        viewSettings.Visibility = Visibility.Collapsed;
         navDevices.Appearance = ControlAppearance.Secondary;
-        navService.Appearance = ControlAppearance.Transparent;
+        navSettings.Appearance = ControlAppearance.Transparent;
     }
 
-    private void NavService_Click(object sender, RoutedEventArgs e)
+    private void NavSettings_Click(object sender, RoutedEventArgs e)
     {
         viewDevices.Visibility = Visibility.Collapsed;
-        viewService.Visibility = Visibility.Visible;
+        viewSettings.Visibility = Visibility.Visible;
         navDevices.Appearance = ControlAppearance.Transparent;
-        navService.Appearance = ControlAppearance.Secondary;
+        navSettings.Appearance = ControlAppearance.Secondary;
     }
 }

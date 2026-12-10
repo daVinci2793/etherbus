@@ -43,6 +43,14 @@ public sealed record DiscoveredHost(
     IReadOnlyList<RemoteUsbDevice> Devices,
     DateTimeOffset LastQueriedUtc);
 
+public sealed record ServiceConfig(
+    bool AutoScanOnStart = true,
+    bool AutoConnectFavorites = true,
+    bool SunshineHandoff = true,
+    bool AutoDetachOnSleep = true,
+    string DefaultHostIp = "10.10.30.175",
+    int SunshinePort = 47989);
+
 public sealed record ServiceSnapshot(
     long Version,
     int ServicePid,
@@ -52,7 +60,8 @@ public sealed record ServiceSnapshot(
     IReadOnlyList<AttachedUsbDevice> AttachedDevices,
     IReadOnlyList<DiscoveredHost> DiscoveredHosts,
     IReadOnlyList<SavedFavorite> Favorites,
-    DateTimeOffset CapturedAtUtc);
+    DateTimeOffset CapturedAtUtc,
+    ServiceConfig? Config = null);
 
 public sealed record ReconciliationPlan(
     IReadOnlyList<int> PortsToDetach,

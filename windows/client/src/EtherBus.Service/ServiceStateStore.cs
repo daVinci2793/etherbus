@@ -4,7 +4,9 @@ using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
-public sealed record PersistedServiceState(IReadOnlyList<SavedFavorite> Favorites);
+public sealed record PersistedServiceState(
+    IReadOnlyList<SavedFavorite> Favorites,
+    ServiceConfig? Config = null);
 
 /// <summary>
 /// Atomic JSON state persistence for EtherBus.Service.

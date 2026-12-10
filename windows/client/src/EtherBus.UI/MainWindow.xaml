@@ -41,8 +41,8 @@
                 <StackPanel>
                     <ui:Button x:Name="navDevices" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
                                Appearance="Secondary" Icon="{ui:SymbolIcon UsbStick24}" Content="Devices" Click="NavDevices_Click"/>
-                    <ui:Button x:Name="navService" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
-                               Appearance="Transparent" Icon="{ui:SymbolIcon Server24}" Content="Daemon &amp; Service" Click="NavService_Click"/>
+                    <ui:Button x:Name="navSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
+                               Appearance="Transparent" Icon="{ui:SymbolIcon Settings24}" Content="Settings" Click="NavSettings_Click"/>
                 </StackPanel>
             </Border>
 
@@ -82,22 +82,83 @@
                         </ScrollViewer>
                     </Grid>
 
-                    <!-- VIEW 2: DAEMON & SERVICE -->
-                    <ScrollViewer x:Name="viewService" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                    <!-- VIEW 2: SETTINGS -->
+                    <ScrollViewer x:Name="viewSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,14,16">
-                            <TextBlock Text="Service" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,14"/>
+                            <TextBlock Text="Settings" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,14"/>
 
-                            <Border Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16" Margin="0,0,0,12">
-                                <StackPanel>
-                                    <TextBlock x:Name="txtServiceDetails" Text="Checking daemon status..." FontSize="13" Foreground="{DynamicResource FgPrimary}" TextWrapping="Wrap"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                                        <ui:Button x:Name="btnStartSidecar" Appearance="Primary" Content="Start Sidecar" Margin="0,0,8,0" Click="BtnStartSidecar_Click"
-                                                   ToolTip="Launch a temporary per-user daemon that exits automatically when you close EtherBus"/>
-                                        <ui:Button x:Name="btnReconnect" Appearance="Secondary" Content="Reconnect" Click="BtnRefresh_Click"
-                                                   ToolTip="Re-probe the local EtherBus daemon over IPC"/>
+                            <TextBlock Text="AUTOMATION" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                            <ui:CardControl Icon="{ui:SymbolIcon Flash24}" Margin="0,0,0,8">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="Auto-connect favorites" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock Text="Attach starred devices automatically according to their policy" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
                                     </StackPanel>
-                                </StackPanel>
+                                </ui:CardControl.Header>
+                                <ui:ToggleSwitch x:Name="tglAutoConnect" Click="SettingToggle_Click"/>
+                            </ui:CardControl>
+
+                            <ui:CardControl Icon="{ui:SymbolIcon Games24}" Margin="0,0,0,8">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="Sunshine stream handoff" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock Text="Attach stream-only devices when a Moonlight/Sunshine session starts" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <ui:ToggleSwitch x:Name="tglSunshineHandoff" Click="SettingToggle_Click"/>
+                            </ui:CardControl>
+
+                            <ui:CardControl Icon="{ui:SymbolIcon WeatherMoon24}" Margin="0,0,0,8">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="Auto-detach on system sleep" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock Text="Release remote USB ports cleanly before Windows enters sleep" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <ui:ToggleSwitch x:Name="tglAutoDetachSleep" Click="SettingToggle_Click"/>
+                            </ui:CardControl>
+
+                            <ui:CardControl Icon="{ui:SymbolIcon Search24}" Margin="0,0,0,16">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="Scan LAN on startup" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock Text="Discover remote USB/IP hosts automatically when EtherBus starts" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <ui:ToggleSwitch x:Name="tglAutoScan" Click="SettingToggle_Click"/>
+                            </ui:CardControl>
+
+                            <TextBlock Text="HOST &amp; STREAMING" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                            <Border Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16,12" Margin="0,0,0,16">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="120"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                        <TextBlock Text="Default Host IP" FontSize="12" Foreground="{DynamicResource FgSecondary}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="txtDefaultHostIp" Height="34" VerticalContentAlignment="Center"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="0,0,10,0">
+                                        <TextBlock Text="Sunshine Port" FontSize="12" Foreground="{DynamicResource FgSecondary}" Margin="0,0,0,4"/>
+                                        <TextBox x:Name="txtSunshinePort" Height="34" VerticalContentAlignment="Center"/>
+                                    </StackPanel>
+                                    <ui:Button Grid.Column="2" x:Name="btnSaveHostSettings" Appearance="Primary" Content="Save" Height="34" VerticalAlignment="Bottom" Click="BtnSaveHostSettings_Click"/>
+                                </Grid>
                             </Border>
+
+                            <TextBlock Text="BACKGROUND SERVICE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                            <ui:CardControl Icon="{ui:SymbolIcon Server24}">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock x:Name="txtServiceModeTitle" Text="Checking service..." FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock x:Name="txtServiceDetails" Text="Connecting to local EtherBus background engine..." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <ui:Button x:Name="btnReconnect" Appearance="Secondary" Content="Reconnect" Click="BtnRefresh_Click"
+                                           ToolTip="Re-check connection to the local EtherBus background engine"/>
+                            </ui:CardControl>
                         </StackPanel>
                     </ScrollViewer>
                 </Grid>

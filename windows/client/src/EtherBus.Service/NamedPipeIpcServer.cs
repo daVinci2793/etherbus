@@ -23,6 +23,7 @@ public sealed class NamedPipeIpcServer
     private readonly ConcurrentDictionary<string, DiscoveredHost> _hosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<int, AttachedUsbDevice> _attached = new();
     private readonly List<SavedFavorite> _favorites = [];
+    private ServiceConfig _config = new();
     private readonly object _stateLock = new();
     private long _snapshotVersion = 1;
     private volatile bool _isPowerSuspended;
@@ -38,6 +39,8 @@ public sealed class NamedPipeIpcServer
         lock (_stateLock)
         {
             _favorites.AddRange(loaded.Favorites);
+            if (loaded.Config is not null)
+                _config = loaded.Config;
         }
     }
 
@@ -69,7 +72,12 @@ public sealed class NamedPipeIpcServer
     public ServiceSnapshot BuildSnapshot()
     {
         List<SavedFavorite> favCopy;
-        lock (_stateLock) favCopy = [.. _favorites];
+        ServiceConfig cfgCopy;
+        lock (_stateLock)
+        {
+            favCopy = [.. _favorites];
+            cfgCopy = _config;
+        }
         var (account, _) = ResolveServiceIdentity();
 
         return new ServiceSnapshot(
@@ -81,7 +89,8 @@ public sealed class NamedPipeIpcServer
             AttachedDevices: _attached.Values.OrderBy(d => d.Port).ToList(),
             DiscoveredHosts: _hosts.Values.OrderBy(h => h.ServerIp, StringComparer.OrdinalIgnoreCase).ToList(),
             Favorites: favCopy,
-            CapturedAtUtc: DateTimeOffset.UtcNow);
+            CapturedAtUtc: DateTimeOffset.UtcNow,
+            Config: cfgCopy);
     }
 
     public Task RunAsync(CancellationToken stoppingToken) =>
@@ -299,6 +308,7 @@ public sealed class NamedPipeIpcServer
                     if (!busRes.IsSuccess) return Fail(req.RequestId, busRes.ErrorCode, busRes.ErrorMessage);
 
                     List<SavedFavorite> snapshot;
+                    ServiceConfig cfg;
                     lock (_stateLock)
                     {
                         _favorites.RemoveAll(f =>
@@ -306,8 +316,9 @@ public sealed class NamedPipeIpcServer
                             string.Equals(f.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase));
                         _favorites.Add(fav);
                         snapshot = [.. _favorites];
+                        cfg = _config;
                     }
-                    _stateStore.Save(new PersistedServiceState(snapshot));
+                    _stateStore.Save(new PersistedServiceState(snapshot, cfg));
                     Interlocked.Increment(ref _snapshotVersion);
                     return Ok(req.RequestId, fav);
                 }
@@ -319,16 +330,51 @@ public sealed class NamedPipeIpcServer
                         return Fail(req.RequestId, "BAD_PAYLOAD", "RemoveFavorite payload is required.");
 
                     List<SavedFavorite> snapshot;
+                    ServiceConfig cfg;
                     lock (_stateLock)
                     {
                         _favorites.RemoveAll(f =>
                             string.Equals(f.ServerIp, payload.ServerIp, StringComparison.OrdinalIgnoreCase) &&
                             string.Equals(f.BusId, payload.BusId, StringComparison.OrdinalIgnoreCase));
                         snapshot = [.. _favorites];
+                        cfg = _config;
                     }
-                    _stateStore.Save(new PersistedServiceState(snapshot));
+                    _stateStore.Save(new PersistedServiceState(snapshot, cfg));
                     Interlocked.Increment(ref _snapshotVersion);
                     return Ok(req.RequestId, new { removed = true });
+                }
+
+                case IpcCommands.GetConfig:
+                {
+                    ServiceConfig cfg;
+                    lock (_stateLock) cfg = _config;
+                    return Ok(req.RequestId, cfg);
+                }
+
+                case IpcCommands.UpdateConfig:
+                {
+                    var next = Deserialize<ServiceConfig>(req.PayloadJson);
+                    if (next is null)
+                        return Fail(req.RequestId, "BAD_PAYLOAD", "ServiceConfig payload is required.");
+
+                    if (!string.IsNullOrWhiteSpace(next.DefaultHostIp))
+                    {
+                        var hostCheck = DeviceLifecycleEngine.ValidateHostAddress(next.DefaultHostIp);
+                        if (!hostCheck.IsSuccess) return Fail(req.RequestId, hostCheck.ErrorCode, hostCheck.ErrorMessage);
+                    }
+
+                    if (next.SunshinePort < 1024 || next.SunshinePort > 65535)
+                        return Fail(req.RequestId, "INVALID_PORT", "Sunshine port must be between 1024 and 65535.");
+
+                    List<SavedFavorite> favs;
+                    lock (_stateLock)
+                    {
+                        _config = next;
+                        favs = [.. _favorites];
+                    }
+                    _stateStore.Save(new PersistedServiceState(favs, next));
+                    Interlocked.Increment(ref _snapshotVersion);
+                    return Ok(req.RequestId, next);
                 }
 
                 default:

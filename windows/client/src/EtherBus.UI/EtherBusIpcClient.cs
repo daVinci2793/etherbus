@@ -35,6 +35,12 @@ public sealed class EtherBusIpcClient
     public Task<Result<JsonElement>> RemoveFavoriteAsync(string serverIp, string busId, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.RemoveFavorite, new RemoveFavoritePayload(serverIp, busId), ct);
 
+    public Task<Result<ServiceConfig>> GetConfigAsync(CancellationToken ct = default) =>
+        SendAsync<ServiceConfig>(IpcCommands.GetConfig, null, ct);
+
+    public Task<Result<ServiceConfig>> UpdateConfigAsync(ServiceConfig config, CancellationToken ct = default) =>
+        SendAsync<ServiceConfig>(IpcCommands.UpdateConfig, config, ct);
+
     private async Task<Result<T>> SendAsync<T>(string command, object? payload, CancellationToken ct)
     {
         try
@@ -46,15 +52,27 @@ public sealed class EtherBusIpcClient
                 options: PipeOptions.Asynchronous,
                 impersonationLevel: TokenImpersonationLevel.Identification);
 
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
-            await pipe.ConnectAsync(timeoutCts.Token).ConfigureAwait(false);
+            using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                connectCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                try
+                {
+                    await pipe.ConnectAsync(connectCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    return Result<T>.Fail("SERVICE_UNAVAILABLE", "EtherBus background service is not running.");
+                }
+            }
+
+            using var cmdCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cmdCts.CancelAfter(TimeSpan.FromSeconds(10));
 
             var requestId = Guid.NewGuid().ToString("N");
             var payloadJson = payload is null ? null : JsonSerializer.Serialize(payload, IpcFraming.JsonOptions);
-            await IpcFraming.WriteFrameAsync(pipe, new IpcRequest(requestId, command, payloadJson), timeoutCts.Token).ConfigureAwait(false);
+            await IpcFraming.WriteFrameAsync(pipe, new IpcRequest(requestId, command, payloadJson), cmdCts.Token).ConfigureAwait(false);
 
-            var responseRes = await IpcFraming.ReadFrameAsync<IpcResponse>(pipe, timeoutCts.Token).ConfigureAwait(false);
+            var responseRes = await IpcFraming.ReadFrameAsync<IpcResponse>(pipe, cmdCts.Token).ConfigureAwait(false);
             if (!responseRes.IsSuccess)
                 return Result<T>.Fail(responseRes.ErrorCode, responseRes.ErrorMessage);
 
@@ -72,11 +90,11 @@ public sealed class EtherBusIpcClient
         }
         catch (TimeoutException)
         {
-            return Result<T>.Fail("SERVICE_UNAVAILABLE", "EtherBus Service is not running.");
+            return Result<T>.Fail("SERVICE_UNAVAILABLE", "EtherBus background service is not running.");
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return Result<T>.Fail("SERVICE_UNAVAILABLE", "Timed out connecting to EtherBus Service.");
+            return Result<T>.Fail("COMMAND_TIMEOUT", $"Command '{command}' timed out waiting for a response.");
         }
         catch (Exception ex)
         {

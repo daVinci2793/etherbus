@@ -177,12 +177,16 @@ public class CoreAndServiceTests
             Assert.Empty(store.Load().Favorites);
 
             var fav = new SavedFavorite("10.10.30.175", "1-65", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
-            var saveRes = store.Save(new PersistedServiceState([fav]));
+            var cfg = new ServiceConfig(AutoScanOnStart: false, AutoConnectFavorites: true, SunshineHandoff: true, AutoDetachOnSleep: true, DefaultHostIp: "10.10.30.175", SunshinePort: 47990);
+            var saveRes = store.Save(new PersistedServiceState([fav], cfg));
             Assert.True(saveRes.IsSuccess);
 
             var reloaded = store.Load();
             Assert.Single(reloaded.Favorites);
             Assert.Equal("2dc8:310b", reloaded.Favorites[0].HardwareId);
+            Assert.NotNull(reloaded.Config);
+            Assert.False(reloaded.Config!.AutoScanOnStart);
+            Assert.Equal(47990, reloaded.Config.SunshinePort);
             Assert.False(File.Exists(tempPath + ".tmp"));
         }
         finally
