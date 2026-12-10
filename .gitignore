@@ -1,0 +1,17 @@
+# Portable toolchain & local dev state
+.tools/
+*.log
+USBAnywhere-Android/
+
+# .NET build artifacts
+bin/
+obj/
+*.user
+*.suo
+
+# Android / Gradle build artifacts
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
