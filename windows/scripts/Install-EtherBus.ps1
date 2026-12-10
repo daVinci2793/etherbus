@@ -38,6 +38,12 @@ if (-not $existingHub) {
     Write-Host "ROOT\USBIP_WIN2\UDE virtual hub already present." -ForegroundColor Green
 }
 
+# Disable usbip-win2 blind kernel BusId retries so EtherBusService HardwareId reconciler owns reconnects
+$udeParams = "HKLM:\SYSTEM\CurrentControlSet\Services\usbip2_ude\Parameters"
+if (Test-Path $udeParams) {
+    Set-ItemProperty -Path $udeParams -Name "ReattachMaxAttempts" -Value 0 -Type DWord -ErrorAction SilentlyContinue
+}
+
 # Register and start Session 0 Windows Service
 Write-Host "=== Registering EtherBusService (Session 0) ===" -ForegroundColor Cyan
 $svcExe = Join-Path $InstallDir "EtherBus.Service.exe"
