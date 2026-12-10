@@ -1,0 +1,206 @@
+using System.Net;
+using System.Text.RegularExpressions;
+
+namespace EtherBus.Core;
+
+/// <summary>
+/// Pure functional decision engine for USB/IP input validation, fail-closed favorite resolution,
+/// and deterministic VHCI port reconciliation across sleep/resume and streaming transitions.
+/// </summary>
+public static partial class DeviceLifecycleEngine
+{
+    [GeneratedRegex(@"^[0-9]{1,3}-[0-9]{1,3}(\.[0-9]{1,3})*$", RegexOptions.Compiled)]
+    private static partial Regex BusIdRegex();
+
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9\.\-]{0,252}$", RegexOptions.Compiled)]
+    private static partial Regex HostnameRegex();
+
+    [GeneratedRegex(@"Port\s+(\d+):", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex PortHeaderRegex();
+
+    [GeneratedRegex(@"usbip://([^:/\s]+)(?::\d+)?/([0-9]+-[0-9]+(?:\.[0-9]+)*)", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex UsbIpUriRegex();
+
+    [GeneratedRegex(@"\(([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\)", RegexOptions.Compiled)]
+    private static partial Regex HardwareIdParenRegex();
+
+    /// <summary>
+    /// Pure parser for `usbip port` stdout on both Windows (usbip-win2) and Linux (vhci_hcd).
+    /// </summary>
+    public static IReadOnlyList<AttachedUsbDevice> ParseAttachedPorts(string? stdout, DateTimeOffset observedAtUtc)
+    {
+        if (string.IsNullOrWhiteSpace(stdout))
+            return Array.Empty<AttachedUsbDevice>();
+
+        var result = new List<AttachedUsbDevice>();
+        int? currentPort = null;
+        string currentDesc = string.Empty;
+        string currentHwId = string.Empty;
+
+        foreach (var rawLine in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            var portMatch = PortHeaderRegex().Match(line);
+            if (portMatch.Success && int.TryParse(portMatch.Groups[1].Value, out var portNum))
+            {
+                currentPort = portNum;
+                currentDesc = string.Empty;
+                currentHwId = string.Empty;
+                continue;
+            }
+
+            if (currentPort is null) continue;
+
+            var uriMatch = UsbIpUriRegex().Match(line);
+            if (uriMatch.Success)
+            {
+                var ip = uriMatch.Groups[1].Value;
+                var busId = uriMatch.Groups[2].Value;
+                result.Add(new AttachedUsbDevice(
+                    Port: currentPort.Value,
+                    ServerIp: ip,
+                    BusId: busId,
+                    Description: string.IsNullOrWhiteSpace(currentDesc) ? $"USB Device {busId}" : currentDesc,
+                    HardwareId: currentHwId,
+                    AttachedAtUtc: observedAtUtc));
+                currentPort = null;
+                continue;
+            }
+
+            var hwMatch = HardwareIdParenRegex().Match(line);
+            if (hwMatch.Success && string.IsNullOrEmpty(currentHwId))
+            {
+                currentHwId = hwMatch.Groups[1].Value.ToLowerInvariant();
+                currentDesc = line.Split('(')[0].Trim().TrimEnd(':').Trim();
+            }
+        }
+
+        return result;
+    }
+
+    public static Result<string> ValidateBusId(string? rawBusId)
+    {
+        var trimmed = rawBusId?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed) || !BusIdRegex().IsMatch(trimmed))
+            return Result<string>.Fail("INVALID_BUS_ID", $"Invalid USB/IP bus ID '{rawBusId}'.");
+        return Result<string>.Ok(trimmed);
+    }
+
+    public static Result<string> ValidateHostAddress(string? rawHost)
+    {
+        var trimmed = rawHost?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed))
+            return Result<string>.Fail("INVALID_HOST", "Host IP or hostname is required.");
+
+        if (IPAddress.TryParse(trimmed, out _))
+            return Result<string>.Ok(trimmed);
+
+        if (HostnameRegex().IsMatch(trimmed))
+            return Result<string>.Ok(trimmed);
+
+        return Result<string>.Fail("INVALID_HOST", $"Host '{rawHost}' contains invalid characters.");
+    }
+
+    /// <summary>
+    /// Resolves a saved favorite against currently exported devices on its host.
+    /// Survives Android BusId increments (e.g. 1-47 -> 1-64) by matching HardwareId,
+    /// and fails closed if the original BusId was recycled by a different VID:PID.
+    /// </summary>
+    public static Result<RemoteUsbDevice> ResolveFavoriteTarget(
+        SavedFavorite favorite,
+        IReadOnlyList<RemoteUsbDevice> discoveredOnHost)
+    {
+        if (discoveredOnHost.Count == 0)
+            return Result<RemoteUsbDevice>.Fail("HOST_EMPTY", $"No exported devices found on {favorite.ServerIp}.");
+
+        var expectedHwId = favorite.HardwareId.Trim().ToLowerInvariant();
+        var byBusId = discoveredOnHost.FirstOrDefault(d =>
+            string.Equals(d.BusId, favorite.BusId, StringComparison.OrdinalIgnoreCase));
+
+        if (byBusId is not null)
+        {
+            // Fail closed: if the favorite records a HardwareId and the device at BusId does not match it,
+            // do not blindly attach a different physical device that recycled the bus ID.
+            if (string.IsNullOrEmpty(expectedHwId) ||
+                string.Equals(byBusId.HardwareId, expectedHwId, StringComparison.OrdinalIgnoreCase))
+            {
+                return Result<RemoteUsbDevice>.Ok(byBusId);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(expectedHwId))
+        {
+            var hwMatches = discoveredOnHost
+                .Where(d => string.Equals(d.HardwareId, expectedHwId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (hwMatches.Count == 1)
+                return Result<RemoteUsbDevice>.Ok(hwMatches[0]);
+
+            if (hwMatches.Count > 1)
+                return Result<RemoteUsbDevice>.Fail(
+                    "AMBIGUOUS_HARDWARE_ID",
+                    $"Multiple devices on {favorite.ServerIp} match HardwareId {expectedHwId}; refusing ambiguous attach.");
+        }
+
+        return Result<RemoteUsbDevice>.Fail(
+            "FAVORITE_NOT_FOUND",
+            $"Device '{favorite.Description}' ({favorite.BusId}, {expectedHwId}) is not currently exported on {favorite.ServerIp}.");
+    }
+
+    /// <summary>
+    /// Computes the exact set of VHCI ports to detach and favorites to attach given
+    /// live VHCI state, saved favorites, streaming activity, and power state.
+    /// </summary>
+    public static ReconciliationPlan Reconcile(
+        IReadOnlyList<AttachedUsbDevice> liveVhciPorts,
+        IReadOnlyList<SavedFavorite> favorites,
+        bool isStreamActive,
+        bool isPowerSuspended)
+    {
+        var diagnostics = new List<string>();
+
+        if (isPowerSuspended)
+        {
+            var allPorts = liveVhciPorts.Select(p => p.Port).Distinct().OrderBy(p => p).ToList();
+            if (allPorts.Count > 0)
+                diagnostics.Add($"System suspending: detaching {allPorts.Count} active VHCI port(s).");
+            return new ReconciliationPlan(allPorts, Array.Empty<SavedFavorite>(), diagnostics);
+        }
+
+        var portsToDetach = new List<int>();
+        var favoritesToAttach = new List<SavedFavorite>();
+
+        foreach (var fav in favorites)
+        {
+            var matchingPort = liveVhciPorts.FirstOrDefault(p =>
+                string.Equals(p.ServerIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(p.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase) ||
+                 (!string.IsNullOrEmpty(fav.HardwareId) &&
+                  string.Equals(p.HardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase))));
+
+            var shouldBeAttached = fav.Policy switch
+            {
+                FavoriteAttachPolicy.Always => true,
+                FavoriteAttachPolicy.OnlyDuringStream => isStreamActive,
+                FavoriteAttachPolicy.Manual => false,
+                _ => false
+            };
+
+            if (shouldBeAttached && matchingPort is null)
+            {
+                favoritesToAttach.Add(fav);
+            }
+            else if (!shouldBeAttached && fav.Policy == FavoriteAttachPolicy.OnlyDuringStream && matchingPort is not null)
+            {
+                portsToDetach.Add(matchingPort.Port);
+                diagnostics.Add($"Stream inactive: scheduling detach of stream-only favorite '{fav.Description}' (port {matchingPort.Port}).");
+            }
+        }
+
+        return new ReconciliationPlan(
+            portsToDetach.Distinct().OrderBy(p => p).ToList(),
+            favoritesToAttach,
+            diagnostics);
+    }
+}
