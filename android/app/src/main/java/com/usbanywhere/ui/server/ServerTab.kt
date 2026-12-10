@@ -381,8 +381,9 @@ fun OtgDeviceCard(
     onToggleShare: () -> Unit
 ) {
     val policyCtx = LocalContext.current
-    var handoffPolicy by remember(device.busId) {
-        mutableStateOf(com.usbanywhere.data.AppPreferences.getDeviceHandoffPolicy(policyCtx, device.busId))
+    val policyKey = "${device.vendorHex}:${device.productHex}"
+    var handoffPolicy by remember(policyKey) {
+        mutableStateOf(com.usbanywhere.data.AppPreferences.getDeviceHandoffPolicy(policyCtx, policyKey))
     }
     val policyLabel = when (handoffPolicy) {
         com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.ALWAYS_LOCAL -> "Policy: Local"
@@ -464,7 +465,7 @@ fun OtgDeviceCard(
                         val entries = com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.entries
                         val next = entries[(entries.indexOf(handoffPolicy) + 1) % entries.size]
                         handoffPolicy = next
-                        com.usbanywhere.data.AppPreferences.setDeviceHandoffPolicy(policyCtx, device.busId, next)
+                        com.usbanywhere.data.AppPreferences.setDeviceHandoffPolicy(policyCtx, policyKey, next)
                     },
                     shape = RoundedCornerShape(8.dp),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
