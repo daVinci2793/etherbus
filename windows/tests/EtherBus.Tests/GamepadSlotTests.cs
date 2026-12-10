@@ -128,6 +128,28 @@ public class GamepadSlotTests
     }
 
     [Fact]
+    public void Router_ComputesRollingPacketsPerSecond_OverOneSecondWindow()
+    {
+        var router = new GamepadSlotRouter();
+        router.RegisterMountedSlot(new GamepadSlotConfig(1, "P1"), 0);
+        var t0 = DateTimeOffset.UtcNow;
+
+        for (uint seq = 1; seq <= 100; seq++)
+        {
+            router.ApplyFrame(
+                new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 500UL, seq, GamepadInputState.Neutral),
+                t0.AddMilliseconds(seq * 10));
+        }
+
+        // Frame 101 at +1010 ms closes the 1-second rolling window (~100 Hz)
+        var res = router.ApplyFrame(
+            new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 500UL, 101, GamepadInputState.Neutral),
+            t0.AddMilliseconds(1010));
+        Assert.True(res.Accepted);
+        Assert.True(res.UpdatedStatus.PacketsPerSecond >= 90.0 && res.UpdatedStatus.PacketsPerSecond <= 110.0);
+    }
+
+    [Fact]
     public void Reconcile_ExcludesAndDetaches_BoundPersistentGamepad_FR006()
     {
         var fav = new SavedFavorite("10.10.30.175", "1-5", "8BitDo Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.Always);

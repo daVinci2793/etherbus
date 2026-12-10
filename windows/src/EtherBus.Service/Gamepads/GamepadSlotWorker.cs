@@ -152,6 +152,7 @@ public sealed class GamepadSlotWorker : BackgroundService
                 {
                     slotIndex = s.SlotIndex,
                     hardwareId = s.BoundHardwareId!.ToLowerInvariant(),
+                    serial = s.BoundSerial,
                     label = s.Label,
                     profile = s.Profile.ToString()
                 })

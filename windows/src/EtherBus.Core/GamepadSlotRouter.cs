@@ -14,10 +14,17 @@ public sealed record SlotFrameDecision(
 public sealed class GamepadSlotRouter
 {
     private sealed record EpochCursor(ulong Epoch, uint LastSeq);
+    private sealed class PpsWindow
+    {
+        public DateTimeOffset WindowStartUtc;
+        public int Count;
+        public double LastPps;
+    }
     private readonly Lock _gate = new();
     private readonly Dictionary<int, EpochCursor> _cursors = new();
     private readonly Dictionary<int, GamepadSlotStatus> _slots = new();
     private readonly Dictionary<int, HashSet<ulong>> _retiredEpochs = new();
+    private readonly Dictionary<int, PpsWindow> _ppsWindows = new();
 
     public static Result<IReadOnlyList<GamepadSlotConfig>> ValidateSlotSet(IReadOnlyList<GamepadSlotConfig> slots)
     {
@@ -67,6 +74,7 @@ public sealed class GamepadSlotRouter
             _slots.Clear();
             _cursors.Clear();
             _retiredEpochs.Clear();
+            _ppsWindows.Clear();
         }
     }
 
@@ -89,6 +97,7 @@ public sealed class GamepadSlotRouter
             sb.Append('|')
               .Append(s.SlotIndex).Append(':')
               .Append(s.BoundHardwareId?.Trim().ToLowerInvariant() ?? string.Empty).Append(':')
+              .Append(s.BoundSerial?.Trim() ?? string.Empty).Append(':')
               .Append(s.Label?.Trim() ?? string.Empty).Append(':')
               .Append((int)s.Profile);
         }
@@ -132,13 +141,29 @@ public sealed class GamepadSlotRouter
             if (frame.MessageType == GamepadUdpMessageType.Disconnect)
             {
                 retired.Add(frame.SessionEpoch);
+                _ppsWindows.Remove(frame.SlotIndex);
                 var disconnected = current with { State = GamepadSlotState.Disconnected, LastPacketUtc = nowUtc, PacketsPerSecond = 0 };
                 _slots[frame.SlotIndex] = disconnected;
                 return new SlotFrameDecision(true, disconnected, GamepadInputState.Neutral, ZeroRumble: true);
             }
 
+            if (!_ppsWindows.TryGetValue(frame.SlotIndex, out var win))
+            {
+                win = new PpsWindow { WindowStartUtc = nowUtc, Count = 0, LastPps = 0 };
+                _ppsWindows[frame.SlotIndex] = win;
+            }
+            if (frame.MessageType == GamepadUdpMessageType.State)
+                win.Count++;
+            var windowElapsedSec = (nowUtc - win.WindowStartUtc).TotalSeconds;
+            if (windowElapsedSec >= 1.0)
+            {
+                win.LastPps = Math.Round(win.Count / windowElapsedSec, 1);
+                win.Count = 0;
+                win.WindowStartUtc = nowUtc;
+            }
+
             var nextState = current.State == GamepadSlotState.Conflict ? GamepadSlotState.Conflict : GamepadSlotState.Active;
-            var updated = current with { State = nextState, LastPacketUtc = nowUtc };
+            var updated = current with { State = nextState, LastPacketUtc = nowUtc, PacketsPerSecond = win.LastPps };
             _slots[frame.SlotIndex] = updated;
             return new SlotFrameDecision(true, updated, frame.State, ZeroRumble: false);
         }

@@ -18,7 +18,19 @@ data class BoundGamepadSlotSpec(
     val slotIndex: Int,
     val hardwareId: String,
     val label: String,
-    val profile: String
+    val profile: String,
+    val serial: String? = null
+)
+
+data class AttachedUsbIdentity(
+    val deviceKey: String,
+    val hardwareId: String,
+    val serial: String?
+)
+
+data class DeviceMatchResult(
+    val matchedByDeviceKey: Map<String, BoundGamepadSlotSpec>,
+    val ambiguousHardwareIds: Set<String>
 )
 
 data class SlotRuntimeTelemetry(
@@ -162,5 +174,52 @@ object GamepadLeaseReducer {
             )
         }
         return LeaseExpiryResult(expired = false, nextSnapshot = current)
+    }
+
+    /**
+     * Pure deterministic matcher for bound gamepad slots against attached USB devices (FR-010).
+     * - If a slot specifies a serial, matches only exact (hardwareId, serial).
+     * - If a slot omits serial, requires a single unambiguous device for that hardwareId;
+     *   if 2+ identical controllers share the same hardwareId without serials, flags ambiguity
+     *   rather than silently misassigning players.
+     */
+    fun matchBoundDevices(
+        bindings: List<BoundGamepadSlotSpec>,
+        attached: List<AttachedUsbIdentity>
+    ): DeviceMatchResult {
+        val matched = mutableMapOf<String, BoundGamepadSlotSpec>()
+        val ambiguous = mutableSetOf<String>()
+        val claimedKeys = mutableSetOf<String>()
+
+        // Pass 1: exact (hardwareId, serial) bindings take priority
+        for (spec in bindings.filter { !it.serial.isNullOrBlank() }.sortedBy { it.slotIndex }) {
+            val hw = spec.hardwareId.trim().lowercase(Locale.US)
+            val ser = spec.serial!!.trim()
+            val hit = attached.firstOrNull {
+                it.deviceKey !in claimedKeys &&
+                    it.hardwareId.equals(hw, ignoreCase = true) &&
+                    it.serial?.trim().equals(ser, ignoreCase = true)
+            }
+            if (hit != null) {
+                matched[hit.deviceKey] = spec
+                claimedKeys.add(hit.deviceKey)
+            }
+        }
+
+        // Pass 2: hardwareId-only bindings fail closed on ambiguity
+        for (spec in bindings.filter { it.serial.isNullOrBlank() }.sortedBy { it.slotIndex }) {
+            val hw = spec.hardwareId.trim().lowercase(Locale.US)
+            val candidates = attached.filter {
+                it.deviceKey !in claimedKeys && it.hardwareId.equals(hw, ignoreCase = true)
+            }
+            if (candidates.size == 1) {
+                matched[candidates[0].deviceKey] = spec
+                claimedKeys.add(candidates[0].deviceKey)
+            } else if (candidates.size > 1) {
+                ambiguous.add(hw)
+            }
+        }
+
+        return DeviceMatchResult(matched, ambiguous)
     }
 }

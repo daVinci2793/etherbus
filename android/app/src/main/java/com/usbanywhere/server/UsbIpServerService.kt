@@ -139,10 +139,10 @@ class UsbIpServerService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "USBAnywhere USB/IP Server",
+                "EtherBus USB/IP Server",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Background USB/IP Server for exporting local USB OTG devices"
+                description = "Background EtherBus USB/IP and Persistent Gamepad service"
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(channel)
@@ -460,8 +460,9 @@ class UsbIpServerService : Service() {
                                             val slotIdx = item.optInt("slotIndex", 0)
                                             val label = item.optString("label", "Virtual Pad $slotIdx")
                                             val profile = item.optString("profile", "Xbox360")
+                                            val serial = item.optString("serial", "").trim().ifEmpty { null }
                                             if (hw.isNotEmpty() && slotIdx in 1..4) {
-                                                list.add(BoundGamepadSlotSpec(slotIdx, hw, label, profile))
+                                                list.add(BoundGamepadSlotSpec(slotIdx, hw, label, profile, serial))
                                             }
                                         }
                                         gamepadStreamManager.applySlotBindings(

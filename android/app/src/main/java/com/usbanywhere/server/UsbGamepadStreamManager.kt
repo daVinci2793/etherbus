@@ -219,43 +219,44 @@ class UsbGamepadStreamManager(private val context: Context) {
         if (slotBindings.isEmpty()) return
 
         val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
-        val attachedByHw = mutableMapOf<String, UsbDevice>()
+        val devicesByKey = mutableMapOf<String, UsbDevice>()
+        val attachedIdentities = mutableListOf<AttachedUsbIdentity>()
         for (dev in usbManager.deviceList.values) {
             val hw = String.format(Locale.US, "%04x:%04x", dev.vendorId, dev.productId)
-            if (slotBindings.containsKey(hw)) {
-                attachedByHw[hw] = dev
-            }
+            val ser = try { if (usbManager.hasPermission(dev)) dev.serialNumber else null } catch (_: Exception) { null }
+            devicesByKey[dev.deviceName] = dev
+            attachedIdentities.add(AttachedUsbIdentity(dev.deviceName, hw, ser))
         }
 
-        // Stop streams for detached or unbound devices
-        for ((hw, job) in activeStreams.entries.toList()) {
-            if (!attachedByHw.containsKey(hw) || !slotBindings.containsKey(hw)) {
+        val matchRes = GamepadLeaseReducer.matchBoundDevices(slotBindings.values.toList(), attachedIdentities)
+        for (ambHw in matchRes.ambiguousHardwareIds) {
+            Log.w(TAG, "Ambiguous identical controllers detected for $ambHw without distinguishing serials; refusing automatic bind (FR-010).")
+        }
+
+        // Stop streams for detached, unbound, or ambiguous devices
+        for ((devKey, job) in activeStreams.entries.toList()) {
+            if (!matchRes.matchedByDeviceKey.containsKey(devKey)) {
                 job.cancel()
-                activeStreams.remove(hw)
-                slotBindings[hw]?.let { spec ->
-                    updateSlotTelemetry(spec.slotIndex) {
-                        it.copy(status = SlotStreamStatus.WAITING_FOR_CONTROLLER, packetsPerSecond = 0, activeButtons = 0)
-                    }
-                }
+                activeStreams.remove(devKey)
             }
         }
 
-        // Start streams for newly attached bound devices
-        for ((hw, dev) in attachedByHw) {
-            if (activeStreams.containsKey(hw)) continue
-            val spec = slotBindings[hw] ?: continue
+        // Start streams for newly matched bound devices
+        for ((devKey, spec) in matchRes.matchedByDeviceKey) {
+            if (activeStreams.containsKey(devKey)) continue
+            val dev = devicesByKey[devKey] ?: continue
             val friendlyName = try { dev.productName?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
             if (!usbManager.hasPermission(dev)) {
-                Log.w(TAG, "Missing USB permission for bound gamepad $hw (slot ${spec.slotIndex}); waiting for permission.")
+                Log.w(TAG, "Missing USB permission for bound gamepad ${spec.hardwareId} (slot ${spec.slotIndex}); waiting for permission.")
                 updateSlotTelemetry(spec.slotIndex) {
                     it.copy(status = SlotStreamStatus.MISSING_PERMISSION, deviceName = friendlyName, packetsPerSecond = 0)
                 }
                 continue
             }
             val job = scope.launch {
-                runDeviceStreamLoop(usbManager, dev, hw, friendlyName, spec.slotIndex, host, targetPort, key)
+                runDeviceStreamLoop(usbManager, dev, devKey, friendlyName, spec.slotIndex, host, targetPort, key)
             }
-            activeStreams[hw] = job
+            activeStreams[devKey] = job
         }
     }
 

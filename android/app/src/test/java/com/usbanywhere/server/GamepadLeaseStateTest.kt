@@ -109,4 +109,30 @@ class GamepadLeaseStateTest {
         assertEquals("10.10.10.50", after.nextSnapshot.hostIp)
         assertTrue(after.nextSnapshot.slots.isEmpty())
     }
+
+    @Test
+    fun matchBoundDevices_disambiguatesBySerialAndRejectsAmbiguousIdenticalControllers() {
+        val devA = AttachedUsbIdentity("/dev/bus/usb/001/010", "2dc8:310b", "SER-AAA")
+        val devB = AttachedUsbIdentity("/dev/bus/usb/001/011", "2dc8:310b", "SER-BBB")
+
+        // Without serials, two identical VID:PID controllers MUST be flagged ambiguous (FR-010)
+        val amb = GamepadLeaseReducer.matchBoundDevices(
+            bindings = listOf(BoundGamepadSlotSpec(1, "2dc8:310b", "P1", "Xbox360", serial = null)),
+            attached = listOf(devA, devB)
+        )
+        assertTrue(amb.matchedByDeviceKey.isEmpty())
+        assertTrue("2dc8:310b" in amb.ambiguousHardwareIds)
+
+        // With explicit serials, both identical controllers map deterministically to their exact slots
+        val exact = GamepadLeaseReducer.matchBoundDevices(
+            bindings = listOf(
+                BoundGamepadSlotSpec(1, "2dc8:310b", "P1", "Xbox360", serial = "SER-BBB"),
+                BoundGamepadSlotSpec(2, "2dc8:310b", "P2", "Xbox360", serial = "SER-AAA")
+            ),
+            attached = listOf(devA, devB)
+        )
+        assertTrue(exact.ambiguousHardwareIds.isEmpty())
+        assertEquals(1, exact.matchedByDeviceKey[devB.deviceKey]?.slotIndex)
+        assertEquals(2, exact.matchedByDeviceKey[devA.deviceKey]?.slotIndex)
+    }
 }

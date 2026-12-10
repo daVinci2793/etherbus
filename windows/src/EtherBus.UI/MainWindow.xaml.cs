@@ -18,7 +18,9 @@ public partial class MainWindow : FluentWindow
     private List<GamepadSlotConfig> _editableSlots = [];
     private bool _suppressSettingEvents;
     private bool _isAutoPolling;
-    private readonly System.Windows.Threading.DispatcherTimer _autoRefreshTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    private readonly System.Windows.Threading.DispatcherTimer _autoRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    private int _autoRefreshTickCount;
+    private readonly Dictionary<int, (Border Pill, System.Windows.Controls.TextBlock Label)> _slotStatusPills = new();
 
     public MainWindow()
     {
@@ -38,21 +40,68 @@ public partial class MainWindow : FluentWindow
 
     private async Task AutoRefreshTickAsync()
     {
-        if (_isAutoPolling || !IsActive || WindowState == WindowState.Minimized || viewDevices.Visibility != Visibility.Visible)
+        if (_isAutoPolling || WindowState == WindowState.Minimized)
             return;
 
         _isAutoPolling = true;
+        _autoRefreshTickCount++;
         try
         {
-            var ip = txtHostIp.Text.Trim();
-            if (!string.IsNullOrWhiteSpace(ip) && DeviceLifecycleEngine.ValidateHostAddress(ip).IsSuccess)
-                await _ipc.QueryHostAsync(ip);
-            await RefreshSnapshotAsync();
+            if (viewDevices.Visibility == Visibility.Visible)
+            {
+                // Re-query active host every 3s (every other 1.5s tick) so hotplug changes show even when unfocused
+                if (_autoRefreshTickCount % 2 == 0)
+                {
+                    var ip = txtHostIp.Text.Trim();
+                    if (!string.IsNullOrWhiteSpace(ip) && DeviceLifecycleEngine.ValidateHostAddress(ip).IsSuccess)
+                        await _ipc.QueryHostAsync(ip);
+                }
+                await RefreshSnapshotAsync();
+            }
+            else if (viewGamepads.Visibility == Visibility.Visible)
+            {
+                await RefreshGamepadStatusBadgesOnlyAsync();
+            }
         }
         finally
         {
             _isAutoPolling = false;
         }
+    }
+
+    private async Task RefreshGamepadStatusBadgesOnlyAsync()
+    {
+        var res = await _ipc.GetGamepadSlotsAsync();
+        if (!res.IsSuccess) return;
+
+        var statusOk = (Brush)FindResource("StatusOk");
+        var statusWarn = (Brush)FindResource("StatusWarn");
+        var fgSecondary = (Brush)FindResource("FgSecondary");
+
+        foreach (var st in res.Value!.Slots)
+        {
+            if (!_slotStatusPills.TryGetValue(st.Config.SlotIndex, out var ui)) continue;
+            var (text, fg, bgHex) = FormatSlotBadge(st, statusOk, statusWarn, fgSecondary);
+            ui.Label.Text = text;
+            ui.Label.Foreground = fg;
+            ui.Pill.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(bgHex));
+        }
+    }
+
+    private static (string Text, Brush Fg, string BgHex) FormatSlotBadge(
+        GamepadSlotStatus? st, Brush statusOk, Brush statusWarn, Brush fgSecondary)
+    {
+        if (st is null) return ("Idle", fgSecondary, "#222632");
+        return st.State switch
+        {
+            GamepadSlotState.Active => (
+                st.PacketsPerSecond > 0 ? $"Active · {st.PacketsPerSecond:0} Hz" : "Active",
+                statusOk,
+                "#142B22"),
+            GamepadSlotState.Conflict => ("Conflict", statusWarn, "#332410"),
+            GamepadSlotState.Disconnected => ("Disconnected", statusWarn, "#332410"),
+            _ => ("Idle", fgSecondary, "#222632")
+        };
     }
 
     private async Task ConnectOrStartSidecarAsync()
@@ -708,6 +757,7 @@ public partial class MainWindow : FluentWindow
     private void RenderGamepadSlotEditors(IReadOnlyList<GamepadSlotStatus> statuses)
     {
         panelGamepadSlots.Children.Clear();
+        _slotStatusPills.Clear();
         var bgPanel = (Brush)FindResource("BgPanel");
         var border = (Brush)FindResource("BorderSubtle");
         var fgPrimary = (Brush)FindResource("FgPrimary");
@@ -830,12 +880,12 @@ public partial class MainWindow : FluentWindow
             Grid.SetColumn(profCol, 2);
             grid.Children.Add(profCol);
 
-            var statePill = MakePill(
-                st?.State.ToString() ?? "Idle",
-                st?.State == GamepadSlotState.Conflict ? statusWarn : statusOk,
-                st?.State == GamepadSlotState.Conflict ? "#332410" : "#142B22");
+            var (pillText, pillFg, pillBg) = FormatSlotBadge(st, statusOk, statusWarn, fgSecondary);
+            var statePill = MakePill(pillText, pillFg, pillBg);
             statePill.VerticalAlignment = VerticalAlignment.Bottom;
             statePill.Margin = new Thickness(0, 0, 0, 6);
+            if (statePill.Child is System.Windows.Controls.TextBlock pillLabel)
+                _slotStatusPills[cfg.SlotIndex] = (statePill, pillLabel);
             Grid.SetColumn(statePill, 3);
             grid.Children.Add(statePill);
 
