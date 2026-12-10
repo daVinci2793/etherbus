@@ -52,7 +52,7 @@ public sealed record ServiceHealth(
 public sealed record QueryHostPayload(string ServerIp);
 public sealed record AttachDevicePayload(string ServerIp, string BusId, string? Description = null, string? ReceiveMode = null);
 public sealed record DetachPortPayload(int Port);
-public sealed record RemoveFavoritePayload(string ServerIp, string BusId);
+public sealed record RemoveFavoritePayload(string ServerIp, string BusId, string? HardwareId = null);
 
 /// <summary>
 /// Bounded 4-byte little-endian length-prefixed JSON framing over local Named Pipes.

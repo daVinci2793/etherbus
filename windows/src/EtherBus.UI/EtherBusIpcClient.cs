@@ -32,8 +32,8 @@ public sealed class EtherBusIpcClient
     public Task<Result<SavedFavorite>> SaveFavoriteAsync(SavedFavorite favorite, CancellationToken ct = default) =>
         SendAsync<SavedFavorite>(IpcCommands.SaveFavorite, favorite, ct);
 
-    public Task<Result<JsonElement>> RemoveFavoriteAsync(string serverIp, string busId, CancellationToken ct = default) =>
-        SendAsync<JsonElement>(IpcCommands.RemoveFavorite, new RemoveFavoritePayload(serverIp, busId), ct);
+    public Task<Result<JsonElement>> RemoveFavoriteAsync(string serverIp, string busId, string? hardwareId = null, CancellationToken ct = default) =>
+        SendAsync<JsonElement>(IpcCommands.RemoveFavorite, new RemoveFavoritePayload(serverIp, busId, hardwareId), ct);
 
     public Task<Result<ServiceConfig>> GetConfigAsync(CancellationToken ct = default) =>
         SendAsync<ServiceConfig>(IpcCommands.GetConfig, null, ct);

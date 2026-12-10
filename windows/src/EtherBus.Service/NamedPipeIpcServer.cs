@@ -260,6 +260,30 @@ public sealed class NamedPipeIpcServer
                         return Fail(req.RequestId, hostRes.ErrorCode, hostRes.ErrorMessage);
 
                     _hosts[hostRes.Value!.ServerIp] = hostRes.Value!;
+                    // Server-Authoritative Policy Sync: align saved favorites with host-reported policy
+                    bool policySynced = false;
+                    List<SavedFavorite>? syncedFavs = null;
+                    ServiceConfig syncedCfg;
+                    lock (_stateLock)
+                    {
+                        for (int i = 0; i < _favorites.Count; i++)
+                        {
+                            var f = _favorites[i];
+                            if (!string.Equals(f.ServerIp, hostRes.Value!.ServerIp, StringComparison.OrdinalIgnoreCase)) continue;
+                            var match = hostRes.Value!.Devices.FirstOrDefault(d =>
+                                !string.IsNullOrEmpty(f.HardwareId) &&
+                                string.Equals(d.HardwareId, f.HardwareId, StringComparison.OrdinalIgnoreCase));
+                            if (match?.HostPolicy is FavoriteAttachPolicy hp && hp != f.Policy)
+                            {
+                                _favorites[i] = f with { Policy = hp, BusId = match.BusId };
+                                policySynced = true;
+                            }
+                        }
+                        syncedCfg = _config;
+                        if (policySynced) syncedFavs = [.. _favorites];
+                    }
+                    if (policySynced && syncedFavs is not null)
+                        _stateStore.Save(new PersistedServiceState(syncedFavs, syncedCfg));
                     Interlocked.Increment(ref _snapshotVersion);
                     return Ok(req.RequestId, hostRes.Value!);
                 }
@@ -322,12 +346,15 @@ public sealed class NamedPipeIpcServer
                     {
                         _favorites.RemoveAll(f =>
                             string.Equals(f.ServerIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(f.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase));
+                            ((!string.IsNullOrEmpty(fav.HardwareId) && string.Equals(f.HardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase)) ||
+                             string.Equals(f.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase)));
                         _favorites.Add(fav);
                         snapshot = [.. _favorites];
                         cfg = _config;
                     }
                     _stateStore.Save(new PersistedServiceState(snapshot, cfg));
+                    if (!string.IsNullOrEmpty(fav.HardwareId))
+                        await _backend.SetRemotePolicyAsync(fav.ServerIp, fav.HardwareId, fav.Policy, ct).ConfigureAwait(false);
                     Interlocked.Increment(ref _snapshotVersion);
                     return Ok(req.RequestId, fav);
                 }
@@ -344,7 +371,8 @@ public sealed class NamedPipeIpcServer
                     {
                         _favorites.RemoveAll(f =>
                             string.Equals(f.ServerIp, payload.ServerIp, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(f.BusId, payload.BusId, StringComparison.OrdinalIgnoreCase));
+                            ((!string.IsNullOrEmpty(payload.HardwareId) && string.Equals(f.HardwareId, payload.HardwareId, StringComparison.OrdinalIgnoreCase)) ||
+                             string.Equals(f.BusId, payload.BusId, StringComparison.OrdinalIgnoreCase)));
                         snapshot = [.. _favorites];
                         cfg = _config;
                     }

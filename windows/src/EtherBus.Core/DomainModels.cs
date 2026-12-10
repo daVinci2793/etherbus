@@ -12,7 +12,8 @@ public sealed record RemoteUsbDevice(
     string BusId,
     string Description,
     string VendorId,
-    string ProductId)
+    string ProductId,
+    FavoriteAttachPolicy? HostPolicy = null)
 {
     public string HardwareId =>
         !string.IsNullOrWhiteSpace(VendorId) && !string.IsNullOrWhiteSpace(ProductId)

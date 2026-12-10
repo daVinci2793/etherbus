@@ -211,9 +211,46 @@ public sealed class UsbIpBackend
             var vid = el.TryGetProperty("vid", out var v) ? v.GetString() ?? "" : "";
             var pid = el.TryGetProperty("pid", out var p) ? p.GetString() ?? "" : "";
             var desc = el.TryGetProperty("description", out var d) ? d.GetString() ?? $"USB Device {busId}" : $"USB Device {busId}";
-            result.Add(new RemoteUsbDevice(host, busId, desc, vid, pid));
+            FavoriteAttachPolicy? hostPolicy = el.TryGetProperty("policy", out var pol) ? pol.GetString()?.ToLowerInvariant() switch
+            {
+                "always" => FavoriteAttachPolicy.Always,
+                "stream_only" => FavoriteAttachPolicy.OnlyDuringStream,
+                "manual" => FavoriteAttachPolicy.Manual,
+                _ => null
+            } : null;
+            result.Add(new RemoteUsbDevice(host, busId, desc, vid, pid, hostPolicy));
         }
 
         return result;
+    }
+
+    public async Task SetRemotePolicyAsync(string rawHost, string hardwareId, FavoriteAttachPolicy policy, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(hardwareId)) return;
+        var hostRes = DeviceLifecycleEngine.ValidateHostAddress(rawHost);
+        if (!hostRes.IsSuccess) return;
+
+        var polStr = policy switch
+        {
+            FavoriteAttachPolicy.Always => "always",
+            FavoriteAttachPolicy.OnlyDuringStream => "stream_only",
+            _ => "manual"
+        };
+
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            await tcp.ConnectAsync(hostRes.Value!, 3241, cts.Token).ConfigureAwait(false);
+            await using var stream = tcp.GetStream();
+            var cmd = Encoding.UTF8.GetBytes($"SET_POLICY {hardwareId.Trim().ToLowerInvariant()} {polStr}\n");
+            await stream.WriteAsync(cmd, cts.Token).ConfigureAwait(false);
+            await stream.FlushAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug("Best-effort SET_POLICY to {Host} skipped: {Msg}", hostRes.Value, ex.Message);
+        }
     }
 }

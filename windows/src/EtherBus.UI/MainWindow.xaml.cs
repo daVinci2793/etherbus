@@ -16,6 +16,8 @@ public partial class MainWindow : FluentWindow
     private ServiceSnapshot? _lastSnapshot;
     private ServiceConfig _currentConfig = new();
     private bool _suppressSettingEvents;
+    private bool _isAutoPolling;
+    private readonly System.Windows.Threading.DispatcherTimer _autoRefreshTimer = new() { Interval = TimeSpan.FromSeconds(3) };
 
     public MainWindow()
     {
@@ -24,7 +26,32 @@ public partial class MainWindow : FluentWindow
             Color.FromRgb(0x3B, 0x82, 0xF6),
             ApplicationTheme.Dark);
 
-        Loaded += async (_, _) => await ConnectOrStartSidecarAsync();
+        _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTickAsync();
+        Closed += (_, _) => _autoRefreshTimer.Stop();
+        Loaded += async (_, _) =>
+        {
+            await ConnectOrStartSidecarAsync();
+            _autoRefreshTimer.Start();
+        };
+    }
+
+    private async Task AutoRefreshTickAsync()
+    {
+        if (_isAutoPolling || !IsActive || WindowState == WindowState.Minimized || viewDevices.Visibility != Visibility.Visible)
+            return;
+
+        _isAutoPolling = true;
+        try
+        {
+            var ip = txtHostIp.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(ip) && DeviceLifecycleEngine.ValidateHostAddress(ip).IsSuccess)
+                await _ipc.QueryHostAsync(ip);
+            await RefreshSnapshotAsync();
+        }
+        finally
+        {
+            _isAutoPolling = false;
+        }
     }
 
     private async Task ConnectOrStartSidecarAsync()
@@ -318,9 +345,9 @@ public partial class MainWindow : FluentWindow
                 btnFav.Click += async (_, _) =>
                 {
                     if (isFav)
-                        await _ipc.RemoveFavoriteAsync(host.ServerIp, dev.BusId);
+                        await _ipc.RemoveFavoriteAsync(host.ServerIp, dev.BusId, dev.HardwareId);
                     else
-                        await _ipc.SaveFavoriteAsync(new SavedFavorite(host.ServerIp, dev.BusId, dev.Description, dev.HardwareId, FavoriteAttachPolicy.OnlyDuringStream));
+                        await _ipc.SaveFavoriteAsync(new SavedFavorite(host.ServerIp, dev.BusId, dev.Description, dev.HardwareId, dev.HostPolicy ?? FavoriteAttachPolicy.OnlyDuringStream));
                     await RefreshSnapshotAsync();
                 };
                 right.Children.Add(btnFav);
@@ -433,7 +460,7 @@ public partial class MainWindow : FluentWindow
                 };
                 btnRemoveFav.Click += async (_, _) =>
                 {
-                    await _ipc.RemoveFavoriteAsync(capturedFav.ServerIp, capturedFav.BusId);
+                    await _ipc.RemoveFavoriteAsync(capturedFav.ServerIp, capturedFav.BusId, capturedFav.HardwareId);
                     await RefreshSnapshotAsync();
                 };
                 fRight.Children.Add(btnRemoveFav);

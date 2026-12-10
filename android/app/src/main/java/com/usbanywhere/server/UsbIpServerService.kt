@@ -398,7 +398,7 @@ class UsbIpServerService : Service() {
                             val cmd = parts.firstOrNull()?.uppercase() ?: ""
                             val arg = parts.getOrNull(1)?.trim() ?: ""
                             val hm = UsbHostManager.get(applicationContext)
-                            val mutating = cmd == "BIND" || cmd == "UNBIND" || cmd == "PAIR"
+                            val mutating = cmd == "BIND" || cmd == "UNBIND" || cmd == "PAIR" || cmd == "SET_POLICY"
                             val response = if (mutating && !isTrustedControlPeer(client.inetAddress)) {
                                 Log.w(TAG, "Rejected $cmd from untrusted peer ${client.inetAddress}")
                                 org.json.JSONObject().put("status", "ERROR").put("message", "Forbidden").toString()
@@ -423,6 +423,12 @@ class UsbIpServerService : Service() {
                                 "LIST" -> {
                                     val arr = org.json.JSONArray()
                                     for (d in hm.connectedDevices.value.filter { it.isShared }) {
+                                        val policyKey = "${d.vendorHex}:${d.productHex}"
+                                        val policyStr = when (com.usbanywhere.data.AppPreferences.getDeviceHandoffPolicy(applicationContext, policyKey)) {
+                                            com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.ALWAYS_FORWARD -> "always"
+                                            com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.ONLY_DURING_STREAM -> "stream_only"
+                                            com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.ALWAYS_LOCAL -> "manual"
+                                        }
                                         val obj = org.json.JSONObject()
                                         obj.put("busid", d.busId)
                                         obj.put("vid", d.vendorHex.lowercase())
@@ -430,9 +436,28 @@ class UsbIpServerService : Service() {
                                         obj.put("description", d.friendlyName)
                                         obj.put("shared", d.isShared)
                                         obj.put("attached", d.isAttached)
+                                        obj.put("policy", policyStr)
                                         arr.put(obj)
                                     }
                                     org.json.JSONObject().put("devices", arr).toString()
+                                }
+                                "SET_POLICY" -> {
+                                    val sub = arg.split(" ", limit = 2)
+                                    val hwKey = sub.getOrNull(0)?.trim()?.uppercase() ?: ""
+                                    val polStr = sub.getOrNull(1)?.trim()?.lowercase() ?: ""
+                                    val hwRegex = Regex("^[0-9A-F]{4}:[0-9A-F]{4}$")
+                                    val mapped = when (polStr) {
+                                        "always" -> com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.ALWAYS_FORWARD
+                                        "stream_only" -> com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.ONLY_DURING_STREAM
+                                        "manual" -> com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.ALWAYS_LOCAL
+                                        else -> null
+                                    }
+                                    if (!hwRegex.matches(hwKey) || mapped == null) {
+                                        org.json.JSONObject().put("status", "ERROR").put("message", "Invalid hwId or policy").toString()
+                                    } else {
+                                        com.usbanywhere.data.AppPreferences.setDeviceHandoffPolicy(applicationContext, hwKey, mapped)
+                                        org.json.JSONObject().put("status", "OK").put("hwid", hwKey.lowercase()).put("policy", polStr).toString()
+                                    }
                                 }
                                 "BIND" -> {
                                     if (!isValidBusId(arg)) {
