@@ -15,6 +15,7 @@ public partial class MainWindow : FluentWindow
     private readonly EtherBusIpcClient _ipc = new();
     private ServiceSnapshot? _lastSnapshot;
     private ServiceConfig _currentConfig = new();
+    private List<GamepadSlotConfig> _editableSlots = [];
     private bool _suppressSettingEvents;
     private bool _isAutoPolling;
     private readonly System.Windows.Threading.DispatcherTimer _autoRefreshTimer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -111,16 +112,33 @@ public partial class MainWindow : FluentWindow
         if (health.IsSuccess)
         {
             var h = health.Value!;
-            txtServiceBadge.Text = h.IsElevated ? "Windows Service" : "App-Only";
-            txtServiceBadge.Foreground = (Brush)FindResource(h.IsElevated ? "StatusOk" : "StatusInfo");
-            badgeService.Background = new SolidColorBrush(h.IsElevated ? Color.FromRgb(0x14, 0x2B, 0x22) : Color.FromRgb(0x1B, 0x26, 0x3B));
-            badgeService.ToolTip = h.IsElevated
-                ? $"Connected to Windows Service (PID {h.Pid}, {h.ServiceAccount})"
-                : $"Running in App-Only portable mode (PID {h.Pid}); exits automatically when you close EtherBus";
-            txtServiceModeTitle.Text = h.IsElevated ? "Windows Service (Active)" : "App-Only Mode";
-            txtServiceDetails.Text = h.IsElevated
-                ? $"Running in Session 0 as {h.ServiceAccount} (PID {h.Pid}). Continues managing devices after closing this window."
-                : $"Running as a local portable engine (PID {h.Pid}). Install the MSI release to run automatically in the background from boot.";
+            if (h.IsWindowsService)
+            {
+                txtServiceBadge.Text = "Windows Service";
+                txtServiceBadge.Foreground = (Brush)FindResource("StatusOk");
+                badgeService.Background = new SolidColorBrush(Color.FromRgb(0x14, 0x2B, 0x22));
+                badgeService.ToolTip = $"Connected to Windows Service (PID {h.Pid}, {h.ServiceAccount})";
+                txtServiceModeTitle.Text = "Windows Service (Active)";
+                txtServiceDetails.Text = $"Running in Session 0 as {h.ServiceAccount} (PID {h.Pid}). Continues managing devices after closing this window.";
+            }
+            else if (h.IsElevated)
+            {
+                txtServiceBadge.Text = "App-Only (Admin)";
+                txtServiceBadge.Foreground = (Brush)FindResource("StatusOk");
+                badgeService.Background = new SolidColorBrush(Color.FromRgb(0x14, 0x2B, 0x22));
+                badgeService.ToolTip = $"Running elevated in App-Only portable mode (PID {h.Pid}); exits when you close EtherBus";
+                txtServiceModeTitle.Text = "App-Only Mode (Elevated)";
+                txtServiceDetails.Text = $"Running elevated as {h.ServiceAccount} (PID {h.Pid}). Exits automatically when you close this window.";
+            }
+            else
+            {
+                txtServiceBadge.Text = "App-Only";
+                txtServiceBadge.Foreground = (Brush)FindResource("StatusInfo");
+                badgeService.Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x26, 0x3B));
+                badgeService.ToolTip = $"Running in App-Only portable mode (PID {h.Pid}); exits automatically when you close EtherBus";
+                txtServiceModeTitle.Text = "App-Only Mode";
+                txtServiceDetails.Text = $"Running as a local portable engine (PID {h.Pid}). Install the Windows Service to run automatically from boot.";
+            }
         }
         else
         {
@@ -178,8 +196,23 @@ public partial class MainWindow : FluentWindow
         var drv = await _ipc.GetDriverStatusAsync();
         if (drv.IsSuccess)
         {
-            txtDriverTitle.Text = drv.Value!.IsReady ? $"USB/IP Driver ({drv.Value.Platform} · Ready)" : $"USB/IP Driver ({drv.Value.Platform} · Missing)";
-            txtDriverDetails.Text = drv.Value.Summary;
+            txtDriverTitle.Text = drv.Value!.IsReady ? "USB/IP Driver · Ready" : "USB/IP Driver · Missing";
+            txtDriverDetails.Text = drv.Value.IsReady
+                ? "Signed virtual USB hub driver is active."
+                : drv.Value.Summary;
+            txtDriverDetails.ToolTip = $"{drv.Value.Summary} ({drv.Value.BinaryPath ?? "not found"})";
+        }
+
+        var gp = await _ipc.GetGamepadSlotsAsync();
+        if (gp.IsSuccess)
+        {
+            txtGamepadDriverTitle.Text = gp.Value!.BackendReady
+                ? $"Virtual Gamepad Driver · Ready"
+                : $"Virtual Gamepad Driver · Setup Required";
+            txtGamepadDriverDetails.Text = gp.Value.BackendReady
+                ? $"{gp.Value.BackendName} user-mode driver is active."
+                : gp.Value.BackendStatus;
+            txtGamepadDriverDetails.ToolTip = $"{gp.Value.BackendName}: {gp.Value.BackendStatus}";
         }
         SetStatus($"Synced snapshot v{_lastSnapshot.Version} ({_lastSnapshot.AttachedDevices.Count} attached, {_lastSnapshot.DiscoveredHosts.Count} host(s)).");
     }
@@ -589,16 +622,297 @@ public partial class MainWindow : FluentWindow
     private void NavDevices_Click(object sender, RoutedEventArgs e)
     {
         viewDevices.Visibility = Visibility.Visible;
+        viewGamepads.Visibility = Visibility.Collapsed;
         viewSettings.Visibility = Visibility.Collapsed;
         navDevices.Appearance = ControlAppearance.Secondary;
+        navGamepads.Appearance = ControlAppearance.Transparent;
         navSettings.Appearance = ControlAppearance.Transparent;
+    }
+
+    private async void NavGamepads_Click(object sender, RoutedEventArgs e)
+    {
+        viewDevices.Visibility = Visibility.Collapsed;
+        viewGamepads.Visibility = Visibility.Visible;
+        viewSettings.Visibility = Visibility.Collapsed;
+        navDevices.Appearance = ControlAppearance.Transparent;
+        navGamepads.Appearance = ControlAppearance.Secondary;
+        navSettings.Appearance = ControlAppearance.Transparent;
+        await RefreshGamepadSlotsAsync();
     }
 
     private void NavSettings_Click(object sender, RoutedEventArgs e)
     {
         viewDevices.Visibility = Visibility.Collapsed;
+        viewGamepads.Visibility = Visibility.Collapsed;
         viewSettings.Visibility = Visibility.Visible;
         navDevices.Appearance = ControlAppearance.Transparent;
+        navGamepads.Appearance = ControlAppearance.Transparent;
         navSettings.Appearance = ControlAppearance.Secondary;
+    }
+
+    private async Task RefreshGamepadSlotsAsync()
+    {
+        var res = await _ipc.GetGamepadSlotsAsync();
+        if (!res.IsSuccess)
+        {
+            txtGamepadBackendTitle.Text = "Virtual Gamepad Backend (Offline)";
+            txtGamepadBackendStatus.Text = res.ErrorMessage;
+            return;
+        }
+
+        var data = res.Value!;
+        txtGamepadBackendTitle.Text = data.BackendReady ? "Virtual Gamepads · Ready" : "Virtual Gamepads · Elevation Required";
+        txtGamepadBackendStatus.Text = data.BackendReady
+            ? "Keep virtual controllers mounted so player numbers stay fixed across sleep and wake."
+            : data.BackendStatus;
+        txtGamepadBackendStatus.ToolTip = $"{data.BackendName}: {data.BackendStatus}";
+
+        bannerGamepadElevation.Visibility = data.BackendReady ? Visibility.Collapsed : Visibility.Visible;
+        txtElevationBannerMsg.Text = data.BackendStatus;
+        btnSaveGamepadSlots.IsEnabled = data.BackendReady;
+        cmbSlotCount.IsEnabled = data.BackendReady;
+
+        _editableSlots = data.Slots.Select(s => s.Config).ToList();
+
+        _suppressSettingEvents = true;
+        cmbSlotCount.SelectedIndex = Math.Clamp(_editableSlots.Count, 0, 4);
+        _suppressSettingEvents = false;
+        RenderGamepadSlotEditors(data.Slots);
+    }
+
+    private void CmbSlotCount_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressSettingEvents || cmbSlotCount.SelectedIndex < 0) return;
+        int desired = cmbSlotCount.SelectedIndex;
+        while (_editableSlots.Count < desired)
+        {
+            int idx = _editableSlots.Count + 1;
+            _editableSlots.Add(new GamepadSlotConfig(idx, $"EtherBus Player {idx}", VirtualGamepadProfile.Xbox360, _currentConfig.DefaultHostIp));
+        }
+        while (_editableSlots.Count > desired)
+            _editableSlots.RemoveAt(_editableSlots.Count - 1);
+
+        RenderGamepadSlotEditors(_editableSlots.Select(c => new GamepadSlotStatus(c, GamepadSlotState.Idle)).ToList());
+    }
+
+    private void RenderGamepadSlotEditors(IReadOnlyList<GamepadSlotStatus> statuses)
+    {
+        panelGamepadSlots.Children.Clear();
+        var bgPanel = (Brush)FindResource("BgPanel");
+        var border = (Brush)FindResource("BorderSubtle");
+        var fgPrimary = (Brush)FindResource("FgPrimary");
+        var fgSecondary = (Brush)FindResource("FgSecondary");
+        var statusOk = (Brush)FindResource("StatusOk");
+        var statusWarn = (Brush)FindResource("StatusWarn");
+
+        // Build contextual controller picker options from discovered hosts + saved favorites
+        var knownControllers = new List<(string Display, string HardwareId, string HostIp)>();
+        var seenHw = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_lastSnapshot is not null)
+        {
+            foreach (var h in _lastSnapshot.DiscoveredHosts)
+            {
+                foreach (var d in h.Devices)
+                {
+                    if (!string.IsNullOrWhiteSpace(d.HardwareId) && seenHw.Add(d.HardwareId))
+                        knownControllers.Add(($"{d.Description} ({d.HardwareId})", d.HardwareId, h.ServerIp));
+                }
+            }
+            foreach (var f in _lastSnapshot.Favorites)
+            {
+                if (!string.IsNullOrWhiteSpace(f.HardwareId) && seenHw.Add(f.HardwareId))
+                    knownControllers.Add(($"{f.Description} ({f.HardwareId})", f.HardwareId, f.ServerIp));
+            }
+        }
+
+        for (int i = 0; i < _editableSlots.Count; i++)
+        {
+            int idx = i;
+            var cfg = _editableSlots[idx];
+            var st = statuses.FirstOrDefault(s => s.Config.SlotIndex == cfg.SlotIndex);
+
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(135) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var nameCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            nameCol.Children.Add(new System.Windows.Controls.TextBlock { Text = "Display Label", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            var lblBox = new Wpf.Ui.Controls.TextBox
+            {
+                Text = cfg.Label,
+                PlaceholderText = $"EtherBus Player {cfg.SlotIndex}",
+                Height = 36,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                ToolTip = "Friendly label shown in EtherBus (and exposed as the device name on Linux / HID-aware apps; Windows XInput games see standard Xbox 360 Controller)"
+            };
+            lblBox.TextChanged += (_, _) => _editableSlots[idx] = _editableSlots[idx] with { Label = lblBox.Text };
+            nameCol.Children.Add(lblBox);
+            Grid.SetColumn(nameCol, 0);
+            grid.Children.Add(nameCol);
+
+            var hwCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            hwCol.Children.Add(new System.Windows.Controls.TextBlock { Text = "Assigned Controller", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            var hwCombo = new ComboBox
+            {
+                Height = 36,
+                IsEditable = true,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                ToolTip = "Select a discovered or favorited controller, or type a custom VID:PID (e.g. 2dc8:310b)"
+            };
+            hwCombo.Items.Add(new ComboBoxItem { Content = "(Unassigned)", Tag = "" });
+            foreach (var kc in knownControllers)
+                hwCombo.Items.Add(new ComboBoxItem { Content = kc.Display, Tag = kc.HardwareId });
+
+            if (!string.IsNullOrWhiteSpace(cfg.BoundHardwareId))
+            {
+                var matchingItem = hwCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(ci =>
+                    string.Equals(ci.Tag as string, cfg.BoundHardwareId, StringComparison.OrdinalIgnoreCase));
+                if (matchingItem is not null)
+                    hwCombo.SelectedItem = matchingItem;
+                else
+                    hwCombo.Text = cfg.BoundHardwareId;
+            }
+            else
+            {
+                hwCombo.SelectedIndex = 0;
+            }
+
+            void ApplyHwSelection()
+            {
+                string? hw = null;
+                if (hwCombo.SelectedItem is ComboBoxItem sel && sel.Tag is string tag)
+                {
+                    hw = string.IsNullOrWhiteSpace(tag) ? null : tag;
+                }
+                else
+                {
+                    var raw = hwCombo.Text?.Trim() ?? "";
+                    if (!string.IsNullOrEmpty(raw) && raw != "(Unassigned)")
+                    {
+                        var m = System.Text.RegularExpressions.Regex.Match(raw, @"([0-9a-fA-F]{4}:[0-9a-fA-F]{4})");
+                        hw = m.Success ? m.Groups[1].Value.ToLowerInvariant() : raw;
+                    }
+                }
+                var hostIp = knownControllers.FirstOrDefault(k => string.Equals(k.HardwareId, hw, StringComparison.OrdinalIgnoreCase)).HostIp
+                    ?? _currentConfig.DefaultHostIp;
+                _editableSlots[idx] = _editableSlots[idx] with { BoundHardwareId = hw, BoundHostIp = hostIp };
+            }
+
+            hwCombo.SelectionChanged += (_, _) => ApplyHwSelection();
+            hwCombo.LostFocus += (_, _) => ApplyHwSelection();
+            hwCol.Children.Add(hwCombo);
+            Grid.SetColumn(hwCol, 1);
+            grid.Children.Add(hwCol);
+
+            var profCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            profCol.Children.Add(new System.Windows.Controls.TextBlock { Text = "Emulated Profile", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            var profBox = new ComboBox { Height = 36, VerticalContentAlignment = VerticalAlignment.Center };
+            foreach (var p in Enum.GetValues<VirtualGamepadProfile>()) profBox.Items.Add(p);
+            profBox.SelectedItem = cfg.Profile;
+            profBox.SelectionChanged += (_, _) =>
+            {
+                if (profBox.SelectedItem is VirtualGamepadProfile p)
+                    _editableSlots[idx] = _editableSlots[idx] with { Profile = p };
+            };
+            profCol.Children.Add(profBox);
+            Grid.SetColumn(profCol, 2);
+            grid.Children.Add(profCol);
+
+            var statePill = MakePill(
+                st?.State.ToString() ?? "Idle",
+                st?.State == GamepadSlotState.Conflict ? statusWarn : statusOk,
+                st?.State == GamepadSlotState.Conflict ? "#332410" : "#142B22");
+            statePill.VerticalAlignment = VerticalAlignment.Bottom;
+            statePill.Margin = new Thickness(0, 0, 0, 6);
+            Grid.SetColumn(statePill, 3);
+            grid.Children.Add(statePill);
+
+            var stack = new StackPanel();
+            stack.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = $"Slot {cfg.SlotIndex}" + (st?.ConflictReason is not null ? $" · {st.ConflictReason}" : ""),
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = st?.ConflictReason is not null ? statusWarn : fgSecondary,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            stack.Children.Add(grid);
+
+            panelGamepadSlots.Children.Add(new Border
+            {
+                Background = bgPanel,
+                BorderBrush = border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 8),
+                Child = stack
+            });
+        }
+    }
+
+    private async void BtnSaveGamepadSlots_Click(object sender, RoutedEventArgs e)
+    {
+        var res = await _ipc.ConfigureGamepadSlotsAsync(_editableSlots);
+        if (res.IsSuccess)
+        {
+            SetStatus($"Saved {_editableSlots.Count} persistent gamepad slot(s).");
+            await RefreshGamepadSlotsAsync();
+        }
+        else
+        {
+            SetStatus($"Slot save failed: {res.ErrorMessage}");
+        }
+    }
+
+    private async void BtnInstallService_Click(object sender, RoutedEventArgs e)
+    {
+        var installScript = Path.Combine(AppContext.BaseDirectory, "Install-EtherBus.ps1");
+        if (!File.Exists(installScript))
+        {
+            SetStatus("Install-EtherBus.ps1 not found beside EtherBus.UI.exe.");
+            return;
+        }
+        try
+        {
+            var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{installScript}\"",
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+            if (proc is not null)
+                await proc.WaitForExitAsync();
+            await ConnectOrStartSidecarAsync();
+            await RefreshGamepadSlotsAsync();
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Service install canceled or failed: {ex.Message}");
+        }
+    }
+
+    private void BtnRestartElevated_Click(object sender, RoutedEventArgs e)
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exe,
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+            Close();
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Elevation canceled or failed: {ex.Message}");
+        }
     }
 }

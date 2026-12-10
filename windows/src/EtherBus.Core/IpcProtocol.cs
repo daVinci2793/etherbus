@@ -25,6 +25,9 @@ public static class IpcCommands
     public const string UpdateConfig = "UpdateConfig";
     public const string ScanLan = "ScanLan";
     public const string GetDriverStatus = "GetDriverStatus";
+    public const string GetGamepadSlots = "GetGamepadSlots";
+    public const string ConfigureGamepadSlots = "ConfigureGamepadSlots";
+    public const string NeutralizeSlot = "NeutralizeSlot";
 }
 
 public sealed record IpcRequest(
@@ -47,12 +50,16 @@ public sealed record ServiceHealth(
     string Version,
     bool IsElevated,
     int AttachedPortCount,
-    DateTimeOffset StartedAtUtc);
+    DateTimeOffset StartedAtUtc,
+    bool IsWindowsService = false);
 
 public sealed record QueryHostPayload(string ServerIp);
 public sealed record AttachDevicePayload(string ServerIp, string BusId, string? Description = null, string? ReceiveMode = null);
 public sealed record DetachPortPayload(int Port);
 public sealed record RemoveFavoritePayload(string ServerIp, string BusId, string? HardwareId = null);
+public sealed record GamepadSlotsResponse(string BackendName, bool BackendReady, string BackendStatus, IReadOnlyList<GamepadSlotStatus> Slots);
+public sealed record ConfigureGamepadSlotsPayload(IReadOnlyList<GamepadSlotConfig> Slots);
+public sealed record NeutralizeSlotPayload(int SlotIndex);
 
 /// <summary>
 /// Bounded 4-byte little-endian length-prefixed JSON framing over local Named Pipes.

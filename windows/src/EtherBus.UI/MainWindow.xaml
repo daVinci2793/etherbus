@@ -41,6 +41,8 @@
                 <StackPanel>
                     <ui:Button x:Name="navDevices" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
                                Appearance="Secondary" Icon="{ui:SymbolIcon UsbStick24}" Content="Devices" Click="NavDevices_Click"/>
+                    <ui:Button x:Name="navGamepads" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
+                               Appearance="Transparent" Icon="{ui:SymbolIcon Games24}" Content="Gamepads" Click="NavGamepads_Click"/>
                     <ui:Button x:Name="navSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
                                Appearance="Transparent" Icon="{ui:SymbolIcon Settings24}" Content="Settings" Click="NavSettings_Click"/>
                 </StackPanel>
@@ -84,7 +86,55 @@
                         </ScrollViewer>
                     </Grid>
 
-                    <!-- VIEW 2: SETTINGS -->
+                    <!-- VIEW 2: PERSISTENT GAMEPAD SLOTS -->
+                    <ScrollViewer x:Name="viewGamepads" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="0,0,14,16">
+                            <TextBlock Text="Persistent Gamepad Slots" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,12"/>
+
+                            <Border x:Name="bannerGamepadElevation" Visibility="Collapsed" Background="#2A1F0D" BorderBrush="#92400E" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,12">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="Administrator privileges required" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource StatusWarn}"/>
+                                        <TextBlock x:Name="txtElevationBannerMsg" Text="Mounting persistent virtual controllers requires Windows Service mode (recommended) or running elevated." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:Button x:Name="btnInstallServiceBanner" Appearance="Primary" Icon="{ui:SymbolIcon Shield24}" Content="Install Windows Service" Height="34" Margin="0,0,8,0" Click="BtnInstallService_Click"
+                                                   ToolTip="Install EtherBusService once (UAC) so virtual controllers mount automatically from boot without future prompts"/>
+                                        <ui:Button x:Name="btnRestartElevated" Appearance="Secondary" Icon="{ui:SymbolIcon ShieldKeyhole24}" Content="Restart Elevated" Height="34" Click="BtnRestartElevated_Click"
+                                                   ToolTip="Relaunch this portable copy as Administrator for this session only"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <ui:CardControl Icon="{ui:SymbolIcon Games24}" Margin="0,0,0,12">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock x:Name="txtGamepadBackendTitle" Text="Virtual Gamepads" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock x:Name="txtGamepadBackendStatus" Text="Keep virtual controllers mounted so player numbers never shift when physical controllers sleep." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="Slots" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource FgSecondary}"/>
+                                    <ComboBox x:Name="cmbSlotCount" Width="72" Height="36" VerticalContentAlignment="Center" SelectionChanged="CmbSlotCount_SelectionChanged">
+                                        <ComboBoxItem Content="0"/>
+                                        <ComboBoxItem Content="1"/>
+                                        <ComboBoxItem Content="2"/>
+                                        <ComboBoxItem Content="3"/>
+                                        <ComboBoxItem Content="4"/>
+                                    </ComboBox>
+                                    <ui:Button x:Name="btnSaveGamepadSlots" Appearance="Primary" Content="Apply" Height="36" Margin="8,0,0,0" Click="BtnSaveGamepadSlots_Click"/>
+                                </StackPanel>
+                            </ui:CardControl>
+
+                            <StackPanel x:Name="panelGamepadSlots"/>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- VIEW 3: SETTINGS -->
                     <ScrollViewer x:Name="viewSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,14,16">
                             <TextBlock Text="Settings" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,14"/>
@@ -150,7 +200,7 @@
                                 </Grid>
                             </Border>
 
-                            <TextBlock Text="BACKGROUND SERVICE &amp; DRIVER" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                            <TextBlock Text="BACKGROUND SERVICE &amp; DRIVERS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
                             <ui:CardControl Icon="{ui:SymbolIcon Server24}" Margin="0,0,0,8">
                                 <ui:CardControl.Header>
                                     <StackPanel>
@@ -162,11 +212,20 @@
                                            ToolTip="Re-check connection to the local EtherBus background engine"/>
                             </ui:CardControl>
 
-                            <ui:CardControl Icon="{ui:SymbolIcon ShieldCheckmark24}">
+                            <ui:CardControl Icon="{ui:SymbolIcon ShieldCheckmark24}" Margin="0,0,0,8">
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock x:Name="txtDriverTitle" Text="USB/IP Driver" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
                                         <TextBlock x:Name="txtDriverDetails" Text="Checking local USB/IP driver..." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </ui:CardControl.Header>
+                            </ui:CardControl>
+
+                            <ui:CardControl Icon="{ui:SymbolIcon Games24}">
+                                <ui:CardControl.Header>
+                                    <StackPanel>
+                                        <TextBlock x:Name="txtGamepadDriverTitle" Text="Virtual Gamepad Driver" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock x:Name="txtGamepadDriverDetails" Text="Checking virtual gamepad driver..." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
                             </ui:CardControl>

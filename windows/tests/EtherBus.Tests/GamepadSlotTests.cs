@@ -104,6 +104,10 @@ public class GamepadSlotTests
         Assert.True(d2.Accepted);
         Assert.Equal(GamepadInputState.Neutral, d2.StateToEmit);
         Assert.True(d2.ZeroRumble);
+
+        // ClearSlots removes all mounted slots cleanly (preventing stale slot snap-back on shrink/0)
+        router.ClearSlots();
+        Assert.Empty(router.GetStatuses());
     }
 
     [Fact]
@@ -121,5 +125,67 @@ public class GamepadSlotTests
 
         Assert.Empty(plan.FavoritesToAttach);
         Assert.Contains(plan.Diagnostics, d => d.Contains("persistent gamepad slot", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void RumbleRateLimiter_CapsHighFrequencyUpdates_AndAlwaysAllowsZeroStop()
+    {
+        var limiter = new EtherBus.Service.Gamepads.RumbleRateLimiter(maxHz: 30);
+        var t0 = DateTimeOffset.UtcNow;
+
+        Assert.True(limiter.ShouldSend(1, 200, 100, t0));
+        // 10 ms later (< 33.3 ms) -> throttled
+        Assert.False(limiter.ShouldSend(1, 220, 110, t0.AddMilliseconds(10)));
+        // Zero-motor shutoff MUST bypass throttle immediately
+        Assert.True(limiter.ShouldSend(1, 0, 0, t0.AddMilliseconds(12)));
+        // After 35 ms -> allowed again
+        Assert.True(limiter.ShouldSend(1, 150, 50, t0.AddMilliseconds(50)));
+    }
+
+    [Fact]
+    public async Task EndToEnd_LoopbackUdp_AuthenticatesRoutesAndNeutralizesSlot()
+    {
+        var key = new byte[32];
+        for (int i = 0; i < 32; i++) key[i] = (byte)(i + 1);
+
+        await using var backend = new NullVirtualGamepadBackend();
+        var slot = new GamepadSlotConfig(1, "Player 1", VirtualGamepadProfile.Xbox360, "127.0.0.1", "2dc8:310b", DeadManTimeoutMs: 500);
+        var mountRes = await backend.MountSlotAsync(slot, CancellationToken.None);
+        Assert.True(mountRes.IsSuccess);
+
+        var router = new GamepadSlotRouter();
+        router.RegisterMountedSlot(slot, mountRes.Value);
+
+        using var receiver = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        var boundPort = ((System.Net.IPEndPoint)receiver.Client.LocalEndPoint!).Port;
+        using var sender = new System.Net.Sockets.UdpClient();
+
+        // Send valid State frame over real loopback UDP
+        var expectedState = new GamepadInputState(Buttons: 0x0001, LeftTrigger: 128, RightTrigger: 255, LeftStickX: 16000, LeftStickY: -16000, RightStickX: 0, RightStickY: 0);
+        var frameBytes = GamepadUdpCodec.EncodeInputFrame(
+            new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, SessionEpoch: 777, SequenceNumber: 1, expectedState),
+            key).Value!;
+        await sender.SendAsync(frameBytes, frameBytes.Length, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, boundPort));
+
+        var recv = await receiver.ReceiveAsync();
+        var dec = GamepadUdpCodec.DecodeInputFrame(recv.Buffer, key);
+        Assert.True(dec.IsSuccess);
+        var decision = router.ApplyFrame(dec.Value!, DateTimeOffset.UtcNow);
+        Assert.True(decision.Accepted);
+        await backend.PushStateAsync(1, decision.StateToEmit!, CancellationToken.None);
+        Assert.Equal(expectedState, backend.LastStates[1]);
+
+        // Send Disconnect frame -> slot must neutralize immediately
+        var discBytes = GamepadUdpCodec.EncodeInputFrame(
+            new GamepadUdpInputFrame(GamepadUdpMessageType.Disconnect, 1, SessionEpoch: 777, SequenceNumber: 2, GamepadInputState.Neutral),
+            key).Value!;
+        await sender.SendAsync(discBytes, discBytes.Length, new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, boundPort));
+
+        var recvDisc = await receiver.ReceiveAsync();
+        var decDisc = GamepadUdpCodec.DecodeInputFrame(recvDisc.Buffer, key);
+        var discDecision = router.ApplyFrame(decDisc.Value!, DateTimeOffset.UtcNow);
+        Assert.True(discDecision.ZeroRumble);
+        await backend.PushStateAsync(1, discDecision.StateToEmit!, CancellationToken.None);
+        Assert.Equal(GamepadInputState.Neutral, backend.LastStates[1]);
     }
 }

@@ -55,6 +55,12 @@ public sealed class GamepadSlotRouter
         _slots[config.SlotIndex] = new GamepadSlotStatus(config, state, observedOsSlotIndex, conflictReason);
     }
 
+    public void ClearSlots()
+    {
+        _slots.Clear();
+        _cursors.Clear();
+    }
+
     public IReadOnlyList<GamepadSlotStatus> GetStatuses() =>
         _slots.Values.OrderBy(s => s.Config.SlotIndex).ToList();
 

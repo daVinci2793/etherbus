@@ -47,12 +47,12 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 ### Implementation for User Story 1
 
-- [ ] T010 [P] [US1] Implement `HidMaestroBackend` (Windows UMDF2 shared-memory adapter with startup availability probe and XInput slot verification) in `windows/src/EtherBus.Service/Gamepads/HidMaestroBackend.cs`
-- [ ] T011 [P] [US1] Implement `LinuxUinputBackend` (pure C# `/dev/uinput` `BUS_USB` `045e:028e` virtual pad adapter with self-capture exclusion) in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`
-- [ ] T012 [P] [US1] Implement optional detect-only `ViGEmCompatBackend` fallback in `windows/src/EtherBus.Service/Gamepads/ViGEmCompatBackend.cs`
-- [ ] T013 [US1] Implement `GamepadSlotWorker` hosted `BackgroundService` (mounts configured slots on startup, listens on authenticated UDP port `3245`, feeds decoded `GamepadInputState` to `IVirtualGamepadBackend`) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
-- [ ] T014 [US1] Register OS-appropriate `IVirtualGamepadBackend` and `GamepadSlotWorker` in `windows/src/EtherBus.Service/Program.cs`
-- [ ] T015 [US1] Implement Android `GamepadUdpBridge.kt` (raw USB XInput interrupt-IN reader inside `UsbIpServerService`, 100 ms idle full-state heartbeat, HMAC-SHA256 signing, and exclusion of slot-bound devices from `OP_REQ_DEVLIST`) in `android/app/src/main/java/com/usbanywhere/server/GamepadUdpBridge.kt`
+- [x] T010 [P] [US1] Implement `HidMaestroBackend` (Windows UMDF2 shared-memory adapter with startup availability probe and XInput slot verification) in `windows/src/EtherBus.Service/Gamepads/HidMaestroBackend.cs`
+- [x] T011 [P] [US1] Implement `LinuxUinputBackend` (pure C# `/dev/uinput` `BUS_USB` `045e:028e` virtual pad adapter with self-capture exclusion) in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`
+- [x] T012 [P] [US1] Implement optional detect-only `ViGEmCompatBackend` fallback in `windows/src/EtherBus.Service/Gamepads/ViGEmCompatBackend.cs`
+- [x] T013 [US1] Implement `GamepadSlotWorker` hosted `BackgroundService` (mounts configured slots on startup, listens on authenticated UDP port `3245`, feeds decoded `GamepadInputState` to `IVirtualGamepadBackend`) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
+- [x] T014 [US1] Register OS-appropriate `IVirtualGamepadBackend` and `GamepadSlotWorker` in `windows/src/EtherBus.Service/Program.cs`
+- [x] T015 [US1] Implement Android `GamepadUdpBridge.kt` (raw USB XInput interrupt-IN reader inside `UsbIpServerService`, 100 ms idle full-state heartbeat, HMAC-SHA256 signing, and exclusion of slot-bound devices from `OP_REQ_DEVLIST`) in `android/app/src/main/java/com/usbanywhere/server/GamepadUdpBridge.kt`
 
 **Checkpoint**: User Story 1 is independently functional end-to-end (MVP).
 
@@ -66,10 +66,10 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 ### Implementation for User Story 2
 
-- [ ] T016 [US2] Add `GetGamepadSlots`, `ConfigureGamepadSlots`, and `NeutralizeSlot` IPC command constants and payload records per `contracts/ipc-and-udp-protocol.md` in `windows/src/EtherBus.Core/IpcProtocol.cs`
-- [ ] T017 [US2] Handle `GetGamepadSlots`, `ConfigureGamepadSlots`, and `NeutralizeSlot` in `windows/src/EtherBus.Service/NamedPipeIpcServer.cs`
-- [ ] T018 [US2] Add `GetGamepadSlotsAsync`, `ConfigureGamepadSlotsAsync`, and `NeutralizeSlotAsync` client methods in `windows/src/EtherBus.UI/EtherBusIpcClient.cs`
-- [ ] T019 [US2] Add Fluent `Gamepads` navigation tab (slot count selector 0..4, custom label editor, profile picker, physical controller binding dropdown, ambiguity warning, and OS slot conflict banner) in `windows/src/EtherBus.UI/MainWindow.xaml` and `windows/src/EtherBus.UI/MainWindow.xaml.cs`
+- [x] T016 [US2] Add `GetGamepadSlots`, `ConfigureGamepadSlots`, and `NeutralizeSlot` IPC command constants and payload records per `contracts/ipc-and-udp-protocol.md` in `windows/src/EtherBus.Core/IpcProtocol.cs`
+- [x] T017 [US2] Handle `GetGamepadSlots`, `ConfigureGamepadSlots`, and `NeutralizeSlot` in `windows/src/EtherBus.Service/NamedPipeIpcServer.cs`
+- [x] T018 [US2] Add `GetGamepadSlotsAsync`, `ConfigureGamepadSlotsAsync`, and `NeutralizeSlotAsync` client methods in `windows/src/EtherBus.UI/EtherBusIpcClient.cs`
+- [x] T019 [US2] Add Fluent `Gamepads` navigation tab (slot count selector 0..4, custom label editor, profile picker, physical controller binding dropdown, ambiguity warning, and OS slot conflict banner) in `windows/src/EtherBus.UI/MainWindow.xaml` and `windows/src/EtherBus.UI/MainWindow.xaml.cs`
 
 **Checkpoint**: User Stories 1 and 2 are both independently functional and configurable without editing JSON files.
 
@@ -83,11 +83,11 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 ### Implementation for User Story 3
 
-- [ ] T020 [US3] Implement dead-man neutralizer ticker (configurable `GamepadSlotConfig.DeadManTimeoutMs` per `data-model.md`, default 500 ms, immediate neutralize on explicit `Disconnect` frame) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
-- [ ] T021 [US3] Wire reverse authenticated 36-byte rumble forwarding (`IVirtualGamepadBackend.RumbleReceived` -> 30 Hz rate-limiter -> zero-motor shutoff on disconnect/timeout) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
-- [ ] T022 [P] [US3] Implement Linux `EV_FF` effect upload/erase/playback handling in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`
-- [ ] T023 [P] [US3] Receive authenticated rumble frames and write 8-byte XInput interrupt-OUT rumble packets (with automatic motor-zero expiry) in `android/app/src/main/java/com/usbanywhere/server/GamepadUdpBridge.kt`
-- [ ] T024 [P] [US3] Add dead-man timeout neutralization and rumble rate-limit / disconnect shutoff unit tests in `windows/tests/EtherBus.Tests/GamepadSlotTests.cs`
+- [x] T020 [US3] Implement dead-man neutralizer ticker (configurable `GamepadSlotConfig.DeadManTimeoutMs` per `data-model.md`, default 500 ms, immediate neutralize on explicit `Disconnect` frame) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
+- [x] T021 [US3] Wire reverse authenticated 36-byte rumble forwarding (`IVirtualGamepadBackend.RumbleReceived` -> 30 Hz rate-limiter -> zero-motor shutoff on disconnect/timeout) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
+- [x] T022 [P] [US3] Implement Linux `EV_FF` effect upload/erase/playback handling in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`
+- [x] T023 [P] [US3] Receive authenticated rumble frames and write 8-byte XInput interrupt-OUT rumble packets (with automatic motor-zero expiry) in `android/app/src/main/java/com/usbanywhere/server/GamepadUdpBridge.kt`
+- [x] T024 [P] [US3] Add dead-man timeout neutralization and rumble rate-limit / disconnect shutoff unit tests in `windows/tests/EtherBus.Tests/GamepadSlotTests.cs`
 
 **Checkpoint**: All 3 user stories are independently functional and verified.
 
@@ -97,8 +97,8 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 **Purpose**: Documentation, cross-platform Docker verification, and end-to-end validation
 
-- [ ] T025 [P] Update `docs/ARCHITECTURE.md` and `docs/SECURITY.md` with Persistent Virtual Gamepad Slots, UDP port `3245` HMAC authentication, and Sunshine/Moonlight coexistence notes
-- [ ] T026 Run full validation suite (`.\dev.ps1 test-all`, `.\dev.ps1 win-build`, `.\dev.ps1 linux-docker-test`, and `specs/001-persistent-gamepad-slots/quickstart.md` scenarios)
+- [x] T025 [P] Update `docs/ARCHITECTURE.md` and `docs/SECURITY.md` with Persistent Virtual Gamepad Slots, UDP port `3245` HMAC authentication, and Sunshine/Moonlight coexistence notes
+- [x] T026 Run full validation suite (`.\dev.ps1 test-all`, `.\dev.ps1 win-build`, `.\dev.ps1 linux-docker-test`, and `specs/001-persistent-gamepad-slots/quickstart.md` scenarios)
 
 ---
 
@@ -111,9 +111,11 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 - **Phase 6 (Polish, T025–T026)**: Depends on Phases 3–5.
 
 ### Parallel Opportunities
+
 - **Phase 2**: T003, T004, T005 can run in parallel.
 - **Phase 3 (US1)**: T010 (`HidMaestroBackend`), T011 (`LinuxUinputBackend`), T012 (`ViGEmCompatBackend`), and T015 (`GamepadUdpBridge.kt`) touch separate files and can run in parallel.
 - **Phase 5 (US3)**: T022 (Linux `EV_FF`), T023 (Android rumble OUT), and T024 (unit tests) can run in parallel.
 
 ### Suggested MVP Scope
+
 Complete **Phases 1–3 (T001–T015)** first to validate persistent Player 1 / Player 2 slot ownership across real 8BitDo sleep/wake cycles before building the UI configuration tab (Phase 4) and rumble/dead-man polish (Phase 5).

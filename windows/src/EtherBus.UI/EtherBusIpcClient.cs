@@ -47,6 +47,15 @@ public sealed class EtherBusIpcClient
     public Task<Result<DriverStatus>> GetDriverStatusAsync(CancellationToken ct = default) =>
         SendAsync<DriverStatus>(IpcCommands.GetDriverStatus, null, ct);
 
+    public Task<Result<GamepadSlotsResponse>> GetGamepadSlotsAsync(CancellationToken ct = default) =>
+        SendAsync<GamepadSlotsResponse>(IpcCommands.GetGamepadSlots, null, ct);
+
+    public Task<Result<GamepadSlotsResponse>> ConfigureGamepadSlotsAsync(IReadOnlyList<GamepadSlotConfig> slots, CancellationToken ct = default) =>
+        SendAsync<GamepadSlotsResponse>(IpcCommands.ConfigureGamepadSlots, new ConfigureGamepadSlotsPayload(slots), ct);
+
+    public Task<Result<JsonElement>> NeutralizeSlotAsync(int slotIndex, CancellationToken ct = default) =>
+        SendAsync<JsonElement>(IpcCommands.NeutralizeSlot, new NeutralizeSlotPayload(slotIndex), ct);
+
     private async Task<Result<T>> SendAsync<T>(string command, object? payload, CancellationToken ct)
     {
         try

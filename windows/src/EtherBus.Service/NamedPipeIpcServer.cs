@@ -21,6 +21,7 @@ public sealed class NamedPipeIpcServer
     private readonly ServiceStateStore _stateStore;
     private readonly LanHostDiscovery _lanDiscovery;
     private readonly DriverHealthChecker _driverChecker;
+    private readonly Gamepads.GamepadSlotWorker _gamepadWorker;
     private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
     private readonly ConcurrentDictionary<string, DiscoveredHost> _hosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<int, AttachedUsbDevice> _attached = new();
@@ -36,13 +37,15 @@ public sealed class NamedPipeIpcServer
         UsbIpBackend backend,
         ServiceStateStore stateStore,
         LanHostDiscovery lanDiscovery,
-        DriverHealthChecker driverChecker)
+        DriverHealthChecker driverChecker,
+        Gamepads.GamepadSlotWorker gamepadWorker)
     {
         _logger = logger;
         _backend = backend;
         _stateStore = stateStore;
         _lanDiscovery = lanDiscovery;
         _driverChecker = driverChecker;
+        _gamepadWorker = gamepadWorker;
 
         var loaded = _stateStore.Load();
         lock (_stateLock)
@@ -231,13 +234,16 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.GetHealth:
                 {
                     var (account, isElevated) = ResolveServiceIdentity();
+                    bool isWinSvc = OperatingSystem.IsWindows() &&
+                        Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService();
                     var health = new ServiceHealth(
                         Pid: Environment.ProcessId,
                         ServiceAccount: account,
                         Version: "4.0.0",
                         IsElevated: isElevated,
                         AttachedPortCount: _attached.Count,
-                        StartedAtUtc: _startedAtUtc);
+                        StartedAtUtc: _startedAtUtc,
+                        IsWindowsService: isWinSvc);
                     return Ok(req.RequestId, health);
                 }
 
@@ -429,6 +435,34 @@ public sealed class NamedPipeIpcServer
 
                 case IpcCommands.GetDriverStatus:
                     return Ok(req.RequestId, _driverChecker.Check());
+
+                case IpcCommands.GetGamepadSlots:
+                    return Ok(req.RequestId, _gamepadWorker.GetSlotsResponse());
+
+                case IpcCommands.ConfigureGamepadSlots:
+                {
+                    var payload = Deserialize<ConfigureGamepadSlotsPayload>(req.PayloadJson);
+                    if (payload is null)
+                        return Fail(req.RequestId, "BAD_PAYLOAD", "ConfigureGamepadSlots payload is required.");
+
+                    var res = await _gamepadWorker.ConfigureSlotsAsync(payload.Slots, ct).ConfigureAwait(false);
+                    if (!res.IsSuccess)
+                        return Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
+
+                    lock (_stateLock) _config = _config with { GamepadSlots = payload.Slots };
+                    Interlocked.Increment(ref _snapshotVersion);
+                    return Ok(req.RequestId, res.Value!);
+                }
+
+                case IpcCommands.NeutralizeSlot:
+                {
+                    var payload = Deserialize<NeutralizeSlotPayload>(req.PayloadJson);
+                    if (payload is null)
+                        return Fail(req.RequestId, "BAD_PAYLOAD", "NeutralizeSlot payload is required.");
+
+                    var res = await _gamepadWorker.NeutralizeSlotAsync(payload.SlotIndex, ct).ConfigureAwait(false);
+                    return res.IsSuccess ? Ok(req.RequestId, new { ok = true }) : Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
+                }
 
                 default:
                     return Fail(req.RequestId, "UNKNOWN_COMMAND", $"Unknown command '{req.Command}'.");

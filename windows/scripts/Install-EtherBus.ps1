@@ -20,7 +20,7 @@ if ($existingSvc -and $existingSvc.Status -ne "Stopped") {
 
 New-Item -ItemType Directory -Force -Path $InstallDir, (Join-Path $InstallDir "drivers") | Out-Null
 
-foreach ($f in @("EtherBus.Service.exe", "EtherBus.UI.exe", "usbip.exe", "libusbip.dll", "resources.dll", "devnode.exe", "usb.ids", "LICENSE", "Uninstall-EtherBus.ps1")) {
+foreach ($f in @("EtherBus.Service.exe", "EtherBus.UI.exe", "HIDMaestro.Core.dll", "usbip.exe", "libusbip.dll", "resources.dll", "devnode.exe", "usb.ids", "LICENSE", "Uninstall-EtherBus.ps1")) {
     $src = Join-Path $SourceDir $f
     if (Test-Path $src) { Copy-Item $src $InstallDir -Force }
 }

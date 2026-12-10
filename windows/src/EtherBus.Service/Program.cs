@@ -71,9 +71,21 @@ builder.Services.AddSingleton<ServiceStateStore>();
 builder.Services.AddSingleton<LanHostDiscovery>();
 builder.Services.AddSingleton<DriverHealthChecker>();
 builder.Services.AddSingleton<UsbIpBackend>();
+builder.Services.AddSingleton<IVirtualGamepadBackend>(sp =>
+{
+    if (OperatingSystem.IsWindows())
+    {
+        return new EtherBus.Service.Gamepads.HidMaestroBackend(
+            sp.GetRequiredService<ILogger<EtherBus.Service.Gamepads.HidMaestroBackend>>());
+    }
+    return new EtherBus.Service.Gamepads.LinuxUinputBackend(
+        sp.GetRequiredService<ILogger<EtherBus.Service.Gamepads.LinuxUinputBackend>>());
+});
+builder.Services.AddSingleton<EtherBus.Service.Gamepads.GamepadSlotWorker>();
 builder.Services.AddSingleton<NamedPipeIpcServer>();
 builder.Services.AddHostedService<WindowsServiceWorker>();
 builder.Services.AddHostedService<ReconcilerWorker>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.Gamepads.GamepadSlotWorker>());
 
 IHost host = builder.Build();
 host.Run();
