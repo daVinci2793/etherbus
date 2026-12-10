@@ -579,7 +579,7 @@ fun ClientInstructionsCard() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Start USBAnywhere on your PC or Linux host on the same network, then tap 'Auto-Scan' or enter its IP address to view and attach shared USB peripherals.",
+                text = "Start EtherBus on your PC or Linux host on the same network, then tap 'Auto-Scan' or enter its IP address to view and attach shared USB peripherals.",
                 color = Color.LightGray,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center,

@@ -30,7 +30,7 @@ public sealed class UsbIpBackend
         var host = validated.Value!;
         var sw = Stopwatch.StartNew();
 
-        // Query USBAnywhere Control API (TCP 3241) first for structured JSON device list.
+        // Query EtherBus Control API (TCP 3241) first for structured JSON device list.
         try
         {
             using var tcp = new TcpClient();

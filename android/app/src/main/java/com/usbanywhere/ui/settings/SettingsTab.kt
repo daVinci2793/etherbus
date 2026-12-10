@@ -565,7 +565,7 @@ fun SettingsTab(viewModel: SettingsViewModel) {
                                 IconButton(
                                     onClick = {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("USBAnywhere Diagnostics", viewModel.buildClipboardDiagnosticText()))
+                                        cm?.setPrimaryClip(ClipData.newPlainText("EtherBus Diagnostics", viewModel.buildClipboardDiagnosticText()))
                                         viewModel.addLog("Diagnostics summary copied to clipboard.")
                                     },
                                     modifier = Modifier.tvFocusRing(CircleShape)
@@ -799,7 +799,7 @@ fun WanMeshCard() {
         WanPairingToken.PairingData(
             host = host,
             port = 3240,
-            serverName = "USBAnywhere-Android",
+            serverName = "EtherBus-Android",
             isTlsEnabled = true,
             tlsPort = 3243,
             pairingCode = pairingCode,

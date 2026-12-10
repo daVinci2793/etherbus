@@ -94,7 +94,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     init {
         checkRootAccess()
-        addLog("USBAnywhere initialized.")
+        addLog("EtherBus initialized.")
         addLog("Non-Intrusive Engine: Boot=${_isAutostartOnBootEnabled.value}, USB=${_isAutostartOnUsbEnabled.value}")
         addLog("Ports: USB/IP=${_serverPort.value}, Sunshine=${_sunshinePort.value}")
         addLog("Low-Latency WSK / 8000Hz Engine: ${if (_isEsports8000HzEnabled.value) "Active" else "Standard"}")
@@ -264,7 +264,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private fun buildCurrentSnapshot(usbDevices: List<String>, logcatLines: List<String>): DiagnosticSnapshot {
         return DiagnosticSnapshot(
-            appName = "USBAnywhere",
+            appName = "EtherBus",
             appVersion = BuildConfig.VERSION_NAME,
             versionCode = BuildConfig.VERSION_CODE,
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",

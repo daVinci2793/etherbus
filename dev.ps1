@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Deterministic DevX runner for USBAnywhere (Windows .NET 9) and USBAnywhere-Android (Kotlin/Gradle).
+Deterministic DevX runner for EtherBus (Windows/Linux .NET 10 LTS and Android TV Kotlin/Gradle).
 Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
@@ -87,7 +87,7 @@ function Invoke-ShieldMirror {
     Write-Host "=== [scrcpy] Connecting to Shield at $ShieldIp`:5555 ===" -ForegroundColor Cyan
     $env:ADB = $AdbExe
     & $AdbExe connect "$ShieldIp`:5555"
-    & $scrcpyExe --serial="$ShieldIp`:5555" --max-size=1280 --video-bit-rate=8M --no-audio --window-title="Shield-TV-USBAnywhere"
+    & $scrcpyExe --serial="$ShieldIp`:5555" --max-size=1280 --video-bit-rate=8M --no-audio --stay-awake --window-title="Shield-TV-EtherBus"
 }
 
 function Invoke-Doctor {

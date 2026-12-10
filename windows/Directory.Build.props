@@ -6,11 +6,10 @@
     <Deterministic>true</Deterministic>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
-    <Authors>EtherBus Contributors (derived from USBAnywhere by SnakeFoxu)</Authors>
+    <Authors>EtherBus Contributors</Authors>
     <Company>EtherBus</Company>
     <Product>EtherBus</Product>
-    <Copyright>Copyright © 2025-2026 EtherBus Contributors &amp; SnakeFoxu - GPL v3</Copyright>
-    <RepositoryUrl>https://github.com/oscarlosu-lab/USBAnywhere</RepositoryUrl>
+    <Copyright>Copyright © 2025-2026 EtherBus Contributors - GNU GPL v3.0</Copyright>
     <NeutralLanguage>en</NeutralLanguage>
   </PropertyGroup>
 </Project>
