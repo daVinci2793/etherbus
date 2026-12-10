@@ -26,7 +26,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - name: Publish EtherBus.Service (linux-x64 systemd)
-        run: dotnet publish windows/client/src/EtherBus.Service/EtherBus.Service.csproj -c Release -r linux-x64 --self-contained false --nologo
+        run: dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj -c Release -r linux-x64 --self-contained false --nologo
 
   android-tv:
     runs-on: ubuntu-latest

@@ -3,10 +3,10 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY windows/global.json windows/Directory.Build.props windows/Directory.Packages.props ./windows/
-COPY windows/client/src/EtherBus.Core/ ./windows/client/src/EtherBus.Core/
-COPY windows/client/src/EtherBus.Service/ ./windows/client/src/EtherBus.Service/
+COPY windows/src/EtherBus.Core/ ./windows/src/EtherBus.Core/
+COPY windows/src/EtherBus.Service/ ./windows/src/EtherBus.Service/
 
-RUN dotnet publish windows/client/src/EtherBus.Service/EtherBus.Service.csproj \
+RUN dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj \
     -c Release -r linux-x64 --self-contained false -o /app/publish --nologo
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
