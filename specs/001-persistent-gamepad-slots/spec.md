@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-09
 
-**Status**: Draft
+**Status**: In Progress (Phase 1–2 Complete; HIDMaestro locked as primary Windows backend)
 
 **Input**: User description: "Persistent virtual gamepad slots that remain mounted while the background service runs, allow deterministic Player 1 / Player 2 slot assignment and custom labels, and allow physical remote controllers to take over their assigned slot seamlessly across sleep/wake cycles without hotplug re-indexing."
 

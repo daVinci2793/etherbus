@@ -1,0 +1,125 @@
+using System.Security.Cryptography;
+using EtherBus.Core;
+using Xunit;
+
+namespace EtherBus.Tests;
+
+public class GamepadSlotTests
+{
+    private static byte[] CreateTestKey() => RandomNumberGenerator.GetBytes(32);
+
+    [Fact]
+    public void GamepadUdpCodec_InputFrame_RoundTripsAndRejectsTampering()
+    {
+        var key = CreateTestKey();
+        var state = new GamepadInputState(Buttons: 0x1001, LeftTrigger: 200, RightTrigger: 255, LeftStickX: -12000, LeftStickY: 32000, RightStickX: 4000, RightStickY: -500);
+        var frame = new GamepadUdpInputFrame(GamepadUdpMessageType.State, SlotIndex: 1, SessionEpoch: 99, SequenceNumber: 7, State: state);
+
+        var enc = GamepadUdpCodec.EncodeInputFrame(frame, key);
+        Assert.True(enc.IsSuccess);
+        Assert.Equal(GamepadUdpCodec.InputFrameLength, enc.Value!.Length);
+
+        var dec = GamepadUdpCodec.DecodeInputFrame(enc.Value!, key);
+        Assert.True(dec.IsSuccess);
+        Assert.Equal(frame, dec.Value);
+
+        // Tamper 1 bit in payload -> must fail HMAC verification
+        var tampered = (byte[])enc.Value!.Clone();
+        tampered[20] ^= 0x01;
+        var bad = GamepadUdpCodec.DecodeInputFrame(tampered, key);
+        Assert.False(bad.IsSuccess);
+        Assert.Equal("AUTH_FAILED", bad.ErrorCode);
+
+        // Wrong key -> must fail HMAC verification
+        var wrongKey = CreateTestKey();
+        Assert.Equal("AUTH_FAILED", GamepadUdpCodec.DecodeInputFrame(enc.Value!, wrongKey).ErrorCode);
+    }
+
+    [Fact]
+    public void GamepadUdpCodec_RumbleFrame_RoundTripsAndAuthenticates()
+    {
+        var key = CreateTestKey();
+        var rumble = new GamepadUdpRumbleFrame(SlotIndex: 2, LargeMotor: 180, SmallMotor: 90, SessionEpoch: 42, SequenceNumber: 3);
+
+        var enc = GamepadUdpCodec.EncodeRumbleFrame(rumble, key);
+        Assert.True(enc.IsSuccess);
+        Assert.Equal(GamepadUdpCodec.RumbleFrameLength, enc.Value!.Length);
+
+        var dec = GamepadUdpCodec.DecodeRumbleFrame(enc.Value!, key);
+        Assert.True(dec.IsSuccess);
+        Assert.Equal(rumble, dec.Value);
+    }
+
+    [Fact]
+    public void GamepadSlotRouter_ValidatesConstraintsAndRejectsDuplicateBindings()
+    {
+        var valid = GamepadSlotRouter.ValidateSlotSet([
+            new GamepadSlotConfig(1, "Player 1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2DC8:310B"),
+            new GamepadSlotConfig(2, "Player 2", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2DC8:3106")
+        ]);
+        Assert.True(valid.IsSuccess);
+        Assert.Equal("2dc8:310b", valid.Value![0].BoundHardwareId);
+
+        // Duplicate binding across two slots must fail
+        var dupBinding = GamepadSlotRouter.ValidateSlotSet([
+            new GamepadSlotConfig(1, "P1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b"),
+            new GamepadSlotConfig(2, "P2", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b")
+        ]);
+        Assert.False(dupBinding.IsSuccess);
+        Assert.Equal("DUPLICATE_BINDING", dupBinding.ErrorCode);
+
+        // Out-of-bounds dead-man timeout must fail
+        Assert.False(GamepadValidation.ValidateSlotConfig(new GamepadSlotConfig(1, "P1", DeadManTimeoutMs: 50)).IsSuccess);
+        Assert.False(GamepadValidation.ValidateSlotConfig(new GamepadSlotConfig(5, "P5")).IsSuccess);
+    }
+
+    [Fact]
+    public void GamepadSlotRouter_EnforcesReplayWindow_DisconnectNeutralize_AndDeadManTimeout()
+    {
+        var router = new GamepadSlotRouter();
+        router.RegisterMountedSlot(new GamepadSlotConfig(1, "P1", DeadManTimeoutMs: 500), observedOsSlotIndex: 0);
+
+        var t0 = DateTimeOffset.UtcNow;
+        var activeState = new GamepadInputState(0x0010, 0, 255, 32767, 0, 0, 0);
+
+        // First packet accepted -> Active
+        var d1 = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100, 1, activeState), t0);
+        Assert.True(d1.Accepted);
+        Assert.Equal(GamepadSlotState.Active, d1.UpdatedStatus.State);
+        Assert.Equal(activeState, d1.StateToEmit);
+
+        // Replay (same epoch, seq <= 1) -> rejected
+        var replay = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100, 1, activeState), t0.AddMilliseconds(50));
+        Assert.False(replay.Accepted);
+        Assert.Equal("REPLAY_OR_OUT_OF_ORDER", replay.DropReason);
+
+        // Dead-man timeout after 501 ms -> slot transitions to Disconnected
+        Assert.Empty(router.EvaluateDeadManTimeouts(t0.AddMilliseconds(400)));
+        var timedOut = router.EvaluateDeadManTimeouts(t0.AddMilliseconds(501));
+        Assert.Equal(new[] { 1 }, timedOut);
+        Assert.Equal(GamepadSlotState.Disconnected, router.GetStatuses()[0].State);
+
+        // Explicit disconnect neutralizes state and zeroes rumble
+        var d2 = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.Disconnect, 1, 100, 2, activeState), t0.AddMilliseconds(600));
+        Assert.True(d2.Accepted);
+        Assert.Equal(GamepadInputState.Neutral, d2.StateToEmit);
+        Assert.True(d2.ZeroRumble);
+    }
+
+    [Fact]
+    public void DeviceLifecycleEngine_ExcludesPersistentSlotDevicesFromRawUsbIpAttach()
+    {
+        var fav = new SavedFavorite("10.10.30.175", "1-96", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.Always);
+        var slots = new[] { new GamepadSlotConfig(1, "Player 1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b") };
+
+        var plan = DeviceLifecycleEngine.Reconcile(
+            Array.Empty<AttachedUsbDevice>(),
+            [fav],
+            isStreamActive: true,
+            isPowerSuspended: false,
+            persistentGamepadSlots: slots);
+
+        Assert.Empty(plan.FavoritesToAttach);
+        Assert.Contains(plan.Diagnostics, d => d.Contains("persistent gamepad slot", StringComparison.OrdinalIgnoreCase));
+    }
+}

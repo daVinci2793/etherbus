@@ -50,7 +50,8 @@ public sealed record ServiceConfig(
     bool SunshineHandoff = true,
     bool AutoDetachOnSleep = true,
     string DefaultHostIp = "10.10.30.175",
-    int SunshinePort = 47989);
+    int SunshinePort = 47989,
+    IReadOnlyList<GamepadSlotConfig>? GamepadSlots = null);
 
 public sealed record ServiceSnapshot(
     long Version,
@@ -62,7 +63,8 @@ public sealed record ServiceSnapshot(
     IReadOnlyList<DiscoveredHost> DiscoveredHosts,
     IReadOnlyList<SavedFavorite> Favorites,
     DateTimeOffset CapturedAtUtc,
-    ServiceConfig? Config = null);
+    ServiceConfig? Config = null,
+    IReadOnlyList<GamepadSlotStatus>? GamepadSlotStatuses = null);
 
 public sealed record DriverStatus(
     bool IsReady,

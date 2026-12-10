@@ -156,7 +156,8 @@ public static partial class DeviceLifecycleEngine
         IReadOnlyList<AttachedUsbDevice> liveVhciPorts,
         IReadOnlyList<SavedFavorite> favorites,
         bool isStreamActive,
-        bool isPowerSuspended)
+        bool isPowerSuspended,
+        IReadOnlyList<GamepadSlotConfig>? persistentGamepadSlots = null)
     {
         var diagnostics = new List<string>();
 
@@ -173,6 +174,17 @@ public static partial class DeviceLifecycleEngine
 
         foreach (var fav in favorites)
         {
+            // Never simultaneously raw-attach a controller owned by a Persistent Virtual Gamepad Slot
+            bool claimedByVirtualSlot = persistentGamepadSlots is not null && persistentGamepadSlots.Any(s =>
+                !string.IsNullOrEmpty(s.BoundHostIp) &&
+                !string.IsNullOrEmpty(s.BoundHardwareId) &&
+                string.Equals(s.BoundHostIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(s.BoundHardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase));
+            if (claimedByVirtualSlot)
+            {
+                diagnostics.Add($"Skipping raw USB/IP attach for '{fav.Description}' ({fav.HardwareId}): owned by a persistent gamepad slot.");
+                continue;
+            }
             var matchingPort = liveVhciPorts.FirstOrDefault(p =>
                 string.Equals(p.ServerIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase) &&
                 (string.Equals(p.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase) ||
