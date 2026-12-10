@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Targeted USB device filter for silent USB_DEVICE_ATTACHED permission persistence.
+  Intentionally excludes USB Mass Storage (class 0x08) to protect Adopted Storage SSDs.
+-->
+<resources>
+    <!-- 8BitDo (0x2dc8 = 11720): Ultimate 2, Ultimate Wireless, Pro 2, adapters -->
+    <usb-device vendor-id="11720" />
+    <!-- Microsoft Xbox controllers / wireless adapters (0x045e = 1118) -->
+    <usb-device vendor-id="1118" />
+    <!-- Sony DualSense / DualShock 4 (0x054c = 1356) -->
+    <usb-device vendor-id="1356" />
+    <!-- Nintendo Pro Controller / Joy-Con grip (0x057e = 1406) -->
+    <usb-device vendor-id="1406" />
+    <!-- Valve Steam Controller / Deck dongles (0x28de = 10462) -->
+    <usb-device vendor-id="10462" />
+</resources>

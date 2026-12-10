@@ -57,6 +57,22 @@
             </intent-filter>
         </activity>
 
+        <!-- Zero-flash trampoline for silent USB_DEVICE_ATTACHED permission persistence -->
+        <activity
+            android:name=".UsbPermissionTrampolineActivity"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter" />
+        </activity>
+
         <!-- Background USB/IP Server Service -->
         <service
             android:name=".server.UsbIpServerService"

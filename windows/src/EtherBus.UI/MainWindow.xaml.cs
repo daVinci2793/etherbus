@@ -342,6 +342,92 @@ public partial class MainWindow : FluentWindow
                 Child = hostStack
             });
         }
+
+        if (snap.Favorites.Count > 0)
+        {
+            var statusInfo = (Brush)FindResource("StatusInfo");
+            panelCards.Children.Add(MakeSectionHeader($"SAVED FAVORITES ({snap.Favorites.Count})", statusWarn));
+            foreach (var fav in snap.Favorites)
+            {
+                var fGrid = new Grid();
+                fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var fLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                fLeft.Children.Add(new System.Windows.Controls.TextBlock { Text = fav.Description, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary });
+                var fMeta = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+                var addrPill = MakePill($"{fav.ServerIp} · {fav.BusId}", fgSecondary, "#222632");
+                addrPill.Margin = new Thickness(0, 0, 6, 0);
+                fMeta.Children.Add(addrPill);
+                if (!string.IsNullOrEmpty(fav.HardwareId))
+                    fMeta.Children.Add(new System.Windows.Controls.TextBlock { Text = fav.HardwareId, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = fgSecondary, VerticalAlignment = VerticalAlignment.Center });
+                fLeft.Children.Add(fMeta);
+                Grid.SetColumn(fLeft, 0);
+                fGrid.Children.Add(fLeft);
+
+                var fRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var policyLabel = fav.Policy switch
+                {
+                    FavoriteAttachPolicy.OnlyDuringStream => "Stream Only",
+                    FavoriteAttachPolicy.Always => "Always",
+                    _ => "Manual"
+                };
+                var btnPolicy = new Wpf.Ui.Controls.Button
+                {
+                    Content = policyLabel,
+                    Appearance = ControlAppearance.Secondary,
+                    Foreground = statusInfo,
+                    Height = 30,
+                    Padding = new Thickness(10, 0, 10, 0),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    ToolTip = "Click to cycle attach policy: Stream Only -> Always -> Manual"
+                };
+                var capturedFav = fav;
+                btnPolicy.Click += async (_, _) =>
+                {
+                    var nextPolicy = capturedFav.Policy switch
+                    {
+                        FavoriteAttachPolicy.OnlyDuringStream => FavoriteAttachPolicy.Always,
+                        FavoriteAttachPolicy.Always => FavoriteAttachPolicy.Manual,
+                        _ => FavoriteAttachPolicy.OnlyDuringStream
+                    };
+                    var res = await _ipc.SaveFavoriteAsync(capturedFav with { Policy = nextPolicy });
+                    SetStatus(res.IsSuccess ? $"Updated '{capturedFav.Description}' policy to {nextPolicy}." : $"Policy update failed: {res.ErrorMessage}");
+                    await RefreshSnapshotAsync();
+                };
+                fRight.Children.Add(btnPolicy);
+
+                var btnRemoveFav = new Wpf.Ui.Controls.Button
+                {
+                    Icon = new SymbolIcon(SymbolRegular.Delete20),
+                    Appearance = ControlAppearance.Transparent,
+                    ToolTip = "Remove from Favorites",
+                    Height = 30,
+                    Width = 34,
+                    Padding = new Thickness(0)
+                };
+                btnRemoveFav.Click += async (_, _) =>
+                {
+                    await _ipc.RemoveFavoriteAsync(capturedFav.ServerIp, capturedFav.BusId);
+                    await RefreshSnapshotAsync();
+                };
+                fRight.Children.Add(btnRemoveFav);
+
+                Grid.SetColumn(fRight, 1);
+                fGrid.Children.Add(fRight);
+
+                panelCards.Children.Add(new Border
+                {
+                    Background = bgPanel,
+                    BorderBrush = border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, 0, 0, 8),
+                    Child = fGrid
+                });
+            }
+        }
     }
 
     private static System.Windows.Controls.TextBlock MakeSectionHeader(string text, Brush fg) =>
