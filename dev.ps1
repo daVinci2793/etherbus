@@ -5,7 +5,7 @@ Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("win-test", "win-build", "win-publish", "android-test", "android-build", "android-publish", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
+    [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "android-test", "android-build", "android-publish", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
     [string]$Task = "test-all",
     [string]$ShieldIp = "10.10.30.175"
 )
@@ -206,10 +206,30 @@ function Invoke-Doctor {
     Write-Host "Git branch  : $(git -C $Root rev-parse --abbrev-ref HEAD 2>$null)"
 }
 
+function Invoke-WinMsi {
+    $propsXml = [xml](Get-Content (Join-Path $Root "windows\Directory.Build.props"))
+    $ver = ($propsXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
+    if (-not $ver) { $ver = "1.1.1" }
+    $pubDir = Join-Path $Root "dist\EtherBus-win-x64"
+    if (-not (Test-Path (Join-Path $pubDir "EtherBus.Service.exe"))) { Invoke-WinPublish }
+
+    Write-Host "=== [Windows] Building WiX v5 MSI Installer (v$ver) ===" -ForegroundColor Cyan
+    $wixProj = Join-Path $Root "packaging\windows\EtherBus.Installer.wixproj"
+    dotnet build $wixProj -c Release "-p:EtherBusVersion=$ver" "-p:PublishDir=$pubDir" --nologo
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    $msiSrc = Join-Path $Root "packaging\windows\bin\Release\EtherBus-v$ver-win-x64.msi"
+    $msiDst = Join-Path $Root "dist\EtherBus-v$ver-win-x64.msi"
+    Copy-Item $msiSrc $msiDst -Force
+    $sizeMb = [math]::Round((Get-Item $msiDst).Length / 1MB, 2)
+    Write-Host "Published WiX v5 MSI : $msiDst ($sizeMb MB)" -ForegroundColor Green
+}
+
 switch ($Task) {
     "win-test"          { Invoke-WinTest }
     "win-build"         { Invoke-WinBuild }
     "win-publish"       { Invoke-WinPublish }
+    "win-msi"           { Invoke-WinMsi }
     "android-test"      { Invoke-AndroidTest }
     "android-build"     { Invoke-AndroidBuild }
     "android-publish"   { Invoke-AndroidPublish }

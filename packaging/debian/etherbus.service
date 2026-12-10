@@ -1,0 +1,30 @@
+[Unit]
+Description=EtherBus USB over IP & Persistent Virtual Gamepad Service
+Documentation=https://github.com/daVinci2793/etherbus
+After=network-online.target systemd-udev-settle.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+# Root privileges are required on Linux for kernel usbip attach/detach and /dev/uinput management;
+# systemd sandboxing restricts filesystem exposure strictly to EtherBus FHS directories.
+User=root
+ExecStart=/usr/lib/etherbus/EtherBus.Service
+Restart=on-failure
+RestartSec=3s
+
+# FHS runtime, state, and configuration directories
+RuntimeDirectory=etherbus
+RuntimeDirectoryMode=0750
+StateDirectory=etherbus
+StateDirectoryMode=0750
+ConfigurationDirectory=etherbus
+ConfigurationDirectoryMode=0750
+
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/etc/etherbus /var/lib/etherbus /run/etherbus
+
+[Install]
+WantedBy=multi-user.target

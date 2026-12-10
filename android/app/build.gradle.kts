@@ -11,8 +11,8 @@ android {
         applicationId = "com.etherbus.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.1.0"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 14
+        versionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.1.0"
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
