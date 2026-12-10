@@ -88,6 +88,8 @@ class UsbIpServerService : Service() {
     private var udpResponderSocket: DatagramSocket? = null
     private var tcpControlJob: Job? = null
     private var tcpControlSocket: ServerSocket? = null
+    private var gamepadWatchJob: Job? = null
+    private val gamepadStreamManager by lazy { UsbGamepadStreamManager(applicationContext) }
 
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
@@ -398,7 +400,7 @@ class UsbIpServerService : Service() {
                             val cmd = parts.firstOrNull()?.uppercase() ?: ""
                             val arg = parts.getOrNull(1)?.trim() ?: ""
                             val hm = UsbHostManager.get(applicationContext)
-                            val mutating = cmd == "BIND" || cmd == "UNBIND" || cmd == "PAIR" || cmd == "SET_POLICY"
+                            val mutating = cmd == "BIND" || cmd == "UNBIND" || cmd == "PAIR" || cmd == "SET_POLICY" || cmd == "SET_GAMEPAD_SLOTS"
                             val response = if (mutating && !isTrustedControlPeer(client.inetAddress)) {
                                 Log.w(TAG, "Rejected $cmd from untrusted peer ${client.inetAddress}")
                                 org.json.JSONObject().put("status", "ERROR").put("message", "Forbidden").toString()
@@ -440,6 +442,48 @@ class UsbIpServerService : Service() {
                                         arr.put(obj)
                                     }
                                     org.json.JSONObject().put("devices", arr).toString()
+                                }
+                                "SET_GAMEPAD_SLOTS" -> {
+                                    try {
+                                        val obj = org.json.JSONObject(arg)
+                                        val targetIp = obj.optString("targetIp", "").trim()
+                                        val udpPort = obj.optInt("udpPort", GamepadUdpBridge.DEFAULT_UDP_PORT)
+                                        val keyB64 = obj.optString("keyBase64", "")
+                                        val keyBytes = android.util.Base64.decode(keyB64, android.util.Base64.DEFAULT)
+                                        val configHash = obj.optString("configHash", "")
+                                        val leaseTtlMs = obj.optLong("leaseTtlMs", GamepadLeaseReducer.DEFAULT_LEASE_TTL_MS)
+                                        val arr = obj.optJSONArray("bindings") ?: org.json.JSONArray()
+                                        val list = mutableListOf<BoundGamepadSlotSpec>()
+                                        for (i in 0 until arr.length()) {
+                                            val item = arr.getJSONObject(i)
+                                            val hw = item.optString("hardwareId", "").trim().lowercase()
+                                            val slotIdx = item.optInt("slotIndex", 0)
+                                            val label = item.optString("label", "Virtual Pad $slotIdx")
+                                            val profile = item.optString("profile", "Xbox360")
+                                            if (hw.isNotEmpty() && slotIdx in 1..4) {
+                                                list.add(BoundGamepadSlotSpec(slotIdx, hw, label, profile))
+                                            }
+                                        }
+                                        gamepadStreamManager.applySlotBindings(
+                                            targetIp = targetIp,
+                                            udpPort = udpPort,
+                                            key = keyBytes,
+                                            configHash = configHash,
+                                            leaseTtlMs = leaseTtlMs,
+                                            bindings = list
+                                        )
+                                        if (gamepadWatchJob == null || gamepadWatchJob?.isActive != true) {
+                                            gamepadWatchJob = serviceScope.launch {
+                                                hm.connectedDevices.collect {
+                                                    gamepadStreamManager.reconcileDevices()
+                                                }
+                                            }
+                                        }
+                                        org.json.JSONObject().put("status", "OK").put("boundCount", list.size).toString()
+                                    } catch (e: Exception) {
+                                        Log.w(TAG, "Invalid SET_GAMEPAD_SLOTS payload: ${e.message}")
+                                        org.json.JSONObject().put("status", "ERROR").put("message", "Invalid SET_GAMEPAD_SLOTS payload").toString()
+                                    }
                                 }
                                 "SET_POLICY" -> {
                                     val sub = arg.split(" ", limit = 2)
@@ -546,6 +590,9 @@ class UsbIpServerService : Service() {
     private fun stopServer() {
         unregisterNsdService()
         stopUdpResponder()
+        gamepadWatchJob?.cancel()
+        gamepadWatchJob = null
+        gamepadStreamManager.stopAllStreams()
         acceptJob?.cancel()
         statsJob?.cancel()
         for (w in activeWorkers) {

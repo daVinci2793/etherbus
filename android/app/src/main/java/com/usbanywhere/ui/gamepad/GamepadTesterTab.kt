@@ -1,8 +1,5 @@
 package com.usbanywhere.ui.gamepad
 
-import com.usbanywhere.ui.components.tvFocusRing
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,7 +7,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,899 +15,410 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.SettingsRemote
-import androidx.compose.material.icons.filled.Group
-import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.usbanywhere.gamepad.GamepadInputManager
-import com.usbanywhere.gamepad.GamepadState
-import com.usbanywhere.gamepad.PollingRateStats
-import com.usbanywhere.gaming.multiplayer.GamepadSlot
-import com.usbanywhere.gaming.multiplayer.MultiplayerHubManager
-import com.usbanywhere.gaming.sunshine.HandoffMode
-import com.usbanywhere.gaming.sunshine.SunshineHandoffManager
+import com.usbanywhere.server.GamepadLeaseSnapshot
+import com.usbanywhere.server.GamepadLeaseStatus
+import com.usbanywhere.server.SlotRuntimeTelemetry
+import com.usbanywhere.server.SlotStreamStatus
+import com.usbanywhere.server.UsbGamepadStreamManager
 import com.usbanywhere.theme.AccentError
 import com.usbanywhere.theme.CardBorder
 import com.usbanywhere.theme.DeepDarkBg
 import com.usbanywhere.theme.ElectricBlue
-import com.usbanywhere.theme.NeonCyan
 import com.usbanywhere.theme.NeonGreen
 import com.usbanywhere.theme.SurfaceDark
+import com.usbanywhere.theme.TextSecondary
+import com.usbanywhere.ui.components.tvFocusRing
+
+private val AmberStatus = Color(0xFFF59E0B)
 
 @Composable
 fun GamepadTesterTab() {
-    val gamepadState by GamepadInputManager.gamepadState.collectAsStateWithLifecycle()
-    val stats by GamepadInputManager.pollingStats.collectAsStateWithLifecycle()
-    val isSimulating by GamepadInputManager.isSimulating.collectAsStateWithLifecycle()
-    val activeProfile by GamepadInputManager.activeProfile.collectAsStateWithLifecycle()
-    val handoffMode by SunshineHandoffManager.currentMode.collectAsStateWithLifecycle()
-    val activeProvider by SunshineHandoffManager.activeProvider.collectAsStateWithLifecycle()
-    val comboProgress by SunshineHandoffManager.comboProgress.collectAsStateWithLifecycle()
-    val multiplayerSlots by MultiplayerHubManager.slots.collectAsStateWithLifecycle()
+    val lease by UsbGamepadStreamManager.leaseState.collectAsStateWithLifecycle()
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepDarkBg)
-            .padding(16.dp),
+            .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Hero Header & Polling Rate Meter
         item {
-            PollingRateHeroCard(
-                stats = stats,
-                gamepadState = gamepadState,
-                isSimulating = isSimulating,
-                onToggleSim = { GamepadInputManager.toggleSimulation() },
-                onReset = { GamepadInputManager.resetStats() }
-            )
+            HostLeaseHeroCard(lease = lease)
         }
 
-        // Esports Active Profile Badge
-        item {
-            EsportsProfileCard(profileName = activeProfile)
-        }
-
-        // Sunshine Synergy & Auto-Handoff Card
-        item {
-            SunshineHandoffCard(
-                mode = handoffMode,
-                activeProvider = activeProvider?.id,
-                comboProgress = comboProgress,
-                onToggle = { SunshineHandoffManager.toggleMode() }
-            )
-        }
-
-        // Multiplayer Hub Slots (P1 - P4)
-        item {
-            MultiplayerSlotsCard(slots = multiplayerSlots)
-        }
-
-        // Live Visual Gamepad Display
-        item {
-            GamepadVisualizerCard(state = gamepadState)
+        if (lease.status != GamepadLeaseStatus.SYNCED || lease.slots.isEmpty()) {
+            item {
+                EmptySlotsCard(lease = lease)
+            }
+        } else {
+            items(lease.slots, key = { it.spec.slotIndex }) { slot ->
+                PersistentSlotTelemetryCard(slot = slot)
+            }
         }
     }
 }
 
 @Composable
-fun PollingRateHeroCard(
-    stats: PollingRateStats,
-    gamepadState: GamepadState,
-    isSimulating: Boolean,
-    onToggleSim: () -> Unit,
-    onReset: () -> Unit
-) {
-    var isSimBtnFocused by remember { mutableStateOf(false) }
-    var isResetBtnFocused by remember { mutableStateOf(false) }
-
-    val rateColor = when {
-        stats.currentHz >= 7000.0 -> Color(0xFFD946EF) // Electric Violet
-        stats.currentHz >= 3500.0 -> ElectricBlue
-        stats.currentHz >= 900.0 -> NeonCyan
-        stats.currentHz >= 450.0 -> NeonGreen
-        else -> Color(0xFFFFB300)
+private fun HostLeaseHeroCard(lease: GamepadLeaseSnapshot) {
+    val (statusLabel, statusColor, statusIcon) = when (lease.status) {
+        GamepadLeaseStatus.SYNCED -> Triple("SYNCED", NeonGreen, Icons.Default.CheckCircle)
+        GamepadLeaseStatus.EXPIRED -> Triple("PC OFFLINE", AmberStatus, Icons.Default.CloudOff)
+        GamepadLeaseStatus.IDLE -> Triple("WAITING FOR PC", ElectricBlue, Icons.Default.HourglassEmpty)
     }
 
+    val totalPps = lease.slots.sumOf { it.packetsPerSecond }
+    val activeCount = lease.slots.count { it.status == SlotStreamStatus.STREAMING }
+
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+            .tvFocusRing()
+            .focusable(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark)
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            // Device Name & Status
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(statusColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(if (gamepadState.isConnected) NeonGreen else Color.Gray)
+                    Icon(
+                        imageVector = Icons.Default.SportsEsports,
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(24.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Persistent Virtual Gamepads",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        StatusPill(label = statusLabel, color = statusColor, icon = statusIcon)
+                    }
+                    val subtitle = when (lease.status) {
+                        GamepadLeaseStatus.SYNCED ->
+                            "Connected to Gaming PC (${lease.hostIp}) · $activeCount/${lease.slots.size} streaming · $totalPps pkt/s"
+                        GamepadLeaseStatus.EXPIRED ->
+                            "Disconnected from Gaming PC (${lease.hostIp ?: "offline"}); controllers returned to local TV mode."
+                        GamepadLeaseStatus.IDLE ->
+                            "Slot assignments and emulated profiles are managed from EtherBus on your gaming PC."
+                    }
                     Text(
-                        text = gamepadState.deviceName,
-                        color = Color.White,
+                        text = subtitle,
+                        color = TextSecondary,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
-                        onClick = onToggleSim,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isSimulating) AccentError else ElectricBlue,
-                            contentColor = if (isSimulating) Color.White else Color.Black
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .tvFocusRing(RoundedCornerShape(8.dp))
-                    ) {
-                        Icon(
-                            imageVector = if (isSimulating) Icons.Default.Stop else Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isSimulating) "Stop" else "1000 Hz",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-
-                    Button(
-                        onClick = onReset,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF21262D),
-                            contentColor = Color.LightGray
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .tvFocusRing(RoundedCornerShape(8.dp))
-                    ) {
-                        Icon(imageVector = Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Reset", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
-                }
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(16.dp))
+@Composable
+private fun EmptySlotsCard(lease: GamepadLeaseSnapshot) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, CardBorder, RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = if (lease.status == GamepadLeaseStatus.EXPIRED)
+                    "Gaming PC lease expired"
+                else
+                    "No persistent gamepad slots assigned yet",
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Open EtherBus on your gaming PC, go to the Gamepads tab, choose how many virtual slots to mount (1-4), bind your controllers, and click Apply. This Shield will sync automatically within 10 seconds.",
+                color = TextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp
+            )
+        }
+    }
+}
 
-            // Giant Speedometer Readout
+@Composable
+private fun PersistentSlotTelemetryCard(slot: SlotRuntimeTelemetry) {
+    val (stateText, stateColor) = when (slot.status) {
+        SlotStreamStatus.STREAMING -> "STREAMING · ${slot.packetsPerSecond} Hz" to NeonGreen
+        SlotStreamStatus.WAITING_FOR_CONTROLLER -> "ASLEEP / WAITING" to AmberStatus
+        SlotStreamStatus.MISSING_PERMISSION -> "NEEDS USB PERMISSION" to AccentError
+    }
+
+    val rumbleActive = slot.rumbleLarge > 0 || slot.rumbleSmall > 0
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (slot.status == SlotStreamStatus.STREAMING) ElectricBlue.copy(alpha = 0.55f) else CardBorder,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .tvFocusRing()
+            .focusable(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Left Zone: Slot identity + bound hardware
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Column {
-                    Text(
-                        text = "LIVE POLLING RATE",
-                        color = Color.Gray,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(
-                            text = String.format("%.0f", stats.currentHz),
-                            color = rateColor,
-                            fontSize = 44.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Hz",
-                            color = rateColor.copy(alpha = 0.8f),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                // Latency Badge
-                val latencyUs = if (stats.currentHz > 0) (1_000_000.0 / stats.currentHz) else 0.0
                 Box(
                     modifier = Modifier
-                        .background(Color(0xFF0F261B), RoundedCornerShape(8.dp))
-                        .border(1.dp, NeonGreen.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ElectricBlue.copy(alpha = 0.18f))
+                        .border(1.dp, ElectricBlue.copy(alpha = 0.5f), RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = String.format("LATENCY: %.2f ms", latencyUs / 1000.0),
-                        color = NeonGreen,
-                        fontSize = 12.sp,
+                        text = "P${slot.spec.slotIndex}",
+                        color = ElectricBlue,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
                 }
-            }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Sub-metrics Grid
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0D1117), RoundedCornerShape(10.dp))
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceAround
-            ) {
-                StatColumn(label = "AVERAGE", value = String.format("%.0f Hz", stats.avgHz), color = Color.White)
-                StatColumn(label = "PEAK MAX", value = String.format("%.0f Hz", stats.maxHz), color = NeonCyan)
-                StatColumn(label = "JITTER", value = String.format("±%.2f ms", stats.jitterMs), color = Color(0xFFFFB300))
-                StatColumn(label = "REPORTS", value = "${stats.totalReports}", color = Color.LightGray)
-            }
-        }
-    }
-}
-
-@Composable
-fun StatColumn(label: String, value: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text = label, color = Color.Gray, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(text = value, color = color, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-    }
-}
-
-@Composable
-fun GamepadVisualizerCard(state: GamepadState) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Text(
-                text = "VISUAL INPUT TESTER",
-                color = Color.White,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.sp
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Bumpers & Triggers Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // Left Trigger / Bumper
-                TriggerBumperModule(
-                    bumperName = "LB (L1)",
-                    isBumperPressed = state.btnL1,
-                    triggerName = "LT (L2)",
-                    triggerValue = state.leftTrigger
-                )
-
-                // Right Trigger / Bumper
-                TriggerBumperModule(
-                    bumperName = "RB (R1)",
-                    isBumperPressed = state.btnR1,
-                    triggerName = "RT (R2)",
-                    triggerValue = state.rightTrigger
-                )
-            }
-
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Main Body: Sticks, D-Pad, Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceAround,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Left Stick
-                AnalogStickView(
-                    label = "LEFT STICK",
-                    stickX = state.leftStickX,
-                    stickY = state.leftStickY,
-                    isPressed = state.btnL3
-                )
-
-                // D-Pad Cross
-                DPadCrossView(
-                    up = state.dpadUp,
-                    down = state.dpadDown,
-                    left = state.dpadLeft,
-                    right = state.dpadRight
-                )
-
-                // Center Buttons (Back / Guide / Start)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    MiniButton(label = "BACK", isPressed = state.btnSelect)
-                    MiniButton(label = "GUIDE", isPressed = state.btnGuide, isGuide = true)
-                    MiniButton(label = "START", isPressed = state.btnStart)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = slot.spec.label,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        ProfileChip(profile = slot.spec.profile)
+                        StatusPill(
+                            label = stateText,
+                            color = stateColor,
+                            icon = if (slot.status == SlotStreamStatus.MISSING_PERMISSION) Icons.Default.Warning else null
+                        )
+                    }
+                    val hwLabel = buildString {
+                        append("Hardware ")
+                        append(slot.spec.hardwareId)
+                        if (!slot.deviceName.isNullOrBlank()) {
+                            append(" · ")
+                            append(slot.deviceName)
+                        }
+                    }
+                    Text(
+                        text = hwLabel,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
 
-                // ABXY Diamond
-                AbxyDiamondView(
-                    btnA = state.btnA,
-                    btnB = state.btnB,
-                    btnX = state.btnX,
-                    btnY = state.btnY
-                )
+            Spacer(modifier = Modifier.width(12.dp))
 
-                // Right Stick
-                AnalogStickView(
-                    label = "RIGHT STICK",
-                    stickX = state.rightStickX,
-                    stickY = state.rightStickY,
-                    isPressed = state.btnR3
-                )
+            // Right Zone: Compact live stick + face button + rumble strip
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MiniStickDot(x = slot.leftStickX, y = slot.leftStickY, active = slot.status == SlotStreamStatus.STREAMING)
+                MiniStickDot(x = slot.rightStickX, y = slot.rightStickY, active = slot.status == SlotStreamStatus.STREAMING)
+                FaceButtonCluster(buttons = slot.activeButtons)
+                if (rumbleActive) {
+                    Icon(
+                        imageVector = Icons.Default.Vibration,
+                        contentDescription = "Rumble Active",
+                        tint = ElectricBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-fun TriggerBumperModule(
-    bumperName: String,
-    isBumperPressed: Boolean,
-    triggerName: String,
-    triggerValue: Float
+private fun StatusPill(
+    label: String,
+    color: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
-    val bumperBg by animateColorAsState(if (isBumperPressed) NeonCyan else Color(0xFF21262D))
-    val bumperText by animateColorAsState(if (isBumperPressed) Color.Black else Color.White)
-
-    Column(modifier = Modifier.width(140.dp)) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(bumperBg, RoundedCornerShape(6.dp))
-                .border(1.dp, if (isBumperPressed) NeonCyan else CardBorder, RoundedCornerShape(6.dp))
-                .padding(vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(text = bumperName, color = bumperText, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(text = triggerName, color = Color.Gray, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Text(
-                text = String.format("%.0f%%", triggerValue * 100),
-                color = if (triggerValue > 0.05f) NeonGreen else Color.LightGray,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.16f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size(12.dp)
             )
         }
-        Spacer(modifier = Modifier.height(4.dp))
-        LinearProgressIndicator(
-            progress = { triggerValue },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp)),
-            color = NeonGreen,
-            trackColor = Color(0xFF1B222D)
-        )
-    }
-}
-
-@Composable
-fun AnalogStickView(
-    label: String,
-    stickX: Float,
-    stickY: Float,
-    isPressed: Boolean
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(text = label, color = Color.Gray, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Box(
-            modifier = Modifier
-                .size(110.dp)
-                .background(Color(0xFF0F141C), CircleShape)
-                .border(2.dp, if (isPressed) NeonCyan else CardBorder, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val center = Offset(size.width / 2, size.height / 2)
-                val maxRadius = (size.width / 2) * 0.7f
-
-                // Crosshairs
-                drawLine(
-                    color = Color(0xFF2A3649),
-                    start = Offset(center.x, center.y - maxRadius),
-                    end = Offset(center.x, center.y + maxRadius),
-                    strokeWidth = 1.dp.toPx()
-                )
-                drawLine(
-                    color = Color(0xFF2A3649),
-                    start = Offset(center.x - maxRadius, center.y),
-                    end = Offset(center.x + maxRadius, center.y),
-                    strokeWidth = 1.dp.toPx()
-                )
-
-                // Stick dot position
-                val dotX = center.x + (stickX.coerceIn(-1f, 1f) * maxRadius)
-                val dotY = center.y + (stickY.coerceIn(-1f, 1f) * maxRadius)
-
-                // Glow ring
-                drawCircle(
-                    color = if (isPressed) NeonCyan.copy(alpha = 0.4f) else ElectricBlue.copy(alpha = 0.3f),
-                    radius = 16.dp.toPx(),
-                    center = Offset(dotX, dotY)
-                )
-
-                // Center stick head
-                drawCircle(
-                    color = if (isPressed) NeonCyan else ElectricBlue,
-                    radius = 10.dp.toPx(),
-                    center = Offset(dotX, dotY)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
         Text(
-            text = String.format("X:%+.2f Y:%+.2f", stickX, stickY),
-            color = Color.LightGray,
-            fontSize = 10.sp,
+            text = label,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace
         )
     }
 }
 
 @Composable
-fun DPadCrossView(
-    up: Boolean,
-    down: Boolean,
-    left: Boolean,
-    right: Boolean
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        DPadButton(label = "▲", isPressed = up)
-        Row {
-            DPadButton(label = "◀", isPressed = left)
-            Box(modifier = Modifier.size(32.dp).background(Color(0xFF1B222D)))
-            DPadButton(label = "▶", isPressed = right)
-        }
-        DPadButton(label = "▼", isPressed = down)
+private fun ProfileChip(profile: String) {
+    val label = when (profile) {
+        "Xbox360" -> "Xbox 360"
+        "XboxOne" -> "Xbox One"
+        "DualSense" -> "DualSense"
+        "SwitchPro" -> "Switch Pro"
+        else -> profile
     }
-}
-
-@Composable
-fun DPadButton(label: String, isPressed: Boolean) {
-    val bg by animateColorAsState(if (isPressed) NeonCyan else Color(0xFF21262D))
-    val text by animateColorAsState(if (isPressed) Color.Black else Color.White)
-
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .background(bg, RoundedCornerShape(4.dp))
-            .border(1.dp, if (isPressed) NeonCyan else CardBorder, RoundedCornerShape(4.dp)),
-        contentAlignment = Alignment.Center
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
-        Text(text = label, color = text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        Text(
+            text = label,
+            color = Color(0xFFCBD5E1),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
 @Composable
-fun AbxyDiamondView(
-    btnA: Boolean,
-    btnB: Boolean,
-    btnX: Boolean,
-    btnY: Boolean
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        FaceButton(label = "Y", isPressed = btnY, activeColor = Color(0xFFFFB300))
-        Row {
-            FaceButton(label = "X", isPressed = btnX, activeColor = ElectricBlue)
-            Spacer(modifier = Modifier.width(32.dp))
-            FaceButton(label = "B", isPressed = btnB, activeColor = AccentError)
-        }
-        FaceButton(label = "A", isPressed = btnA, activeColor = NeonGreen)
+private fun MiniStickDot(x: Short, y: Short, active: Boolean) {
+    val nx = (x.toFloat() / 32767f).coerceIn(-1f, 1f)
+    val ny = (-y.toFloat() / 32767f).coerceIn(-1f, 1f)
+    Canvas(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF0F172A))
+            .border(1.dp, if (active) ElectricBlue.copy(alpha = 0.45f) else CardBorder, CircleShape)
+    ) {
+        val radius = size.minDimension / 2f
+        val cx = radius + nx * (radius - 5.dp.toPx())
+        val cy = radius + ny * (radius - 5.dp.toPx())
+        drawCircle(
+            color = if (active) ElectricBlue else TextSecondary.copy(alpha = 0.5f),
+            radius = 4.dp.toPx(),
+            center = Offset(cx, cy)
+        )
     }
 }
 
 @Composable
-fun FaceButton(label: String, isPressed: Boolean, activeColor: Color) {
-    val bg by animateColorAsState(if (isPressed) activeColor else Color(0xFF21262D))
-    val text by animateColorAsState(if (isPressed) Color.Black else activeColor)
+private fun FaceButtonCluster(buttons: Int) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        MiniBtn("A", (buttons and 0x0001) != 0)
+        MiniBtn("B", (buttons and 0x0002) != 0)
+        MiniBtn("X", (buttons and 0x0004) != 0)
+        MiniBtn("Y", (buttons and 0x0008) != 0)
+    }
+}
 
+@Composable
+private fun MiniBtn(letter: String, pressed: Boolean) {
     Box(
         modifier = Modifier
-            .size(36.dp)
-            .background(bg, CircleShape)
-            .border(1.5.dp, if (isPressed) activeColor else CardBorder, CircleShape),
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(if (pressed) ElectricBlue else Color(0xFF1E293B))
+            .border(1.dp, if (pressed) ElectricBlue else CardBorder, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        Text(text = label, color = text, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
-    }
-}
-
-@Composable
-fun MiniButton(label: String, isPressed: Boolean, isGuide: Boolean = false) {
-    val bg by animateColorAsState(if (isPressed) NeonCyan else Color(0xFF21262D))
-    val text by animateColorAsState(if (isPressed) Color.Black else Color.LightGray)
-
-    Box(
-        modifier = Modifier
-            .background(bg, RoundedCornerShape(6.dp))
-            .border(1.dp, if (isPressed) NeonCyan else CardBorder, RoundedCornerShape(6.dp))
-            .padding(horizontal = if (isGuide) 14.dp else 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(text = label, color = text, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-fun EsportsProfileCard(profileName: String) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Default.Bolt,
-                contentDescription = null,
-                tint = ElectricBlue,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "ACTIVE ESPORTS PROFILE",
-                    color = Color.Gray,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = profileName,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .background(Color(0xFF1E293B), RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = "HARDWARE TUNED",
-                    color = NeonCyan,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SunshineHandoffCard(
-    mode: HandoffMode,
-    activeProvider: String? = null,
-    comboProgress: Float,
-    onToggle: () -> Unit
-) {
-    var isToggleFocused by remember { mutableStateOf(false) }
-
-    val modeColor = when (mode) {
-        HandoffMode.LOCAL_ANDROID_TV -> NeonGreen
-        HandoffMode.STREAMING_PC -> NeonCyan
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.SettingsRemote,
-                        contentDescription = null,
-                        tint = modeColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "SUNSHINE & MOONLIGHT SYNERGY",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .background(modeColor.copy(alpha = 0.15f), RoundedCornerShape(6.dp))
-                        .border(1.dp, modeColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (mode == HandoffMode.STREAMING_PC && !activeProvider.isNullOrBlank()) {
-                            "${mode.badgeText} • ${activeProvider.uppercase()}"
-                        } else {
-                            mode.badgeText
-                        },
-                        color = modeColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = mode.description,
-                color = Color.LightGray,
-                fontSize = 12.sp
-            )
-
-            if (comboProgress > 0f) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Column {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Quick-Toggle (Hold Guide + Select)",
-                            color = NeonCyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${(comboProgress * 100).toInt()}%",
-                            color = NeonCyan,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { comboProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = NeonCyan,
-                        trackColor = Color(0xFF1E293B)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Webhook Info Box
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF0D1117), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = "SUNSHINE WEBHOOK HOOK:",
-                    color = Color.Gray,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "POST http://<IP>:3242/api/stream/start",
-                    color = ElectricBlue,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Switch Mode Button
-            Button(
-                onClick = onToggle,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (mode == HandoffMode.LOCAL_ANDROID_TV) Color(0xFF1E293B) else Color(0xFF0F3D3E),
-                    contentColor = Color.White
-                ),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .tvFocusRing(RoundedCornerShape(10.dp), zoom = 1.02f)
-                    .border(
-                        width = if (isToggleFocused) 2.dp else 1.dp,
-                        color = if (isToggleFocused) NeonCyan else CardBorder,
-                        shape = RoundedCornerShape(10.dp)
-                    )
-            ) {
-                Icon(
-                    imageVector = Icons.Default.SwapHoriz,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (mode == HandoffMode.LOCAL_ANDROID_TV) "Switch to PC Streaming" else "Switch to TV Navigation",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun MultiplayerSlotsCard(slots: List<GamepadSlot>) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Group,
-                    contentDescription = null,
-                    tint = NeonCyan,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "MULTIPLAYER HUB (P1 - P4)",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
-                    )
-                    Text(
-                        text = "Deterministic Player Slots • Zero Reconnection Scramble",
-                        color = Color.Gray,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                slots.forEach { slot ->
-                    val slotColor = try {
-                        Color(android.graphics.Color.parseColor(slot.slotColorHex))
-                    } catch (e: Exception) {
-                        ElectricBlue
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(Color(0xFF161B22), RoundedCornerShape(10.dp))
-                            .border(
-                                width = 1.dp,
-                                color = if (slot.isConnected) slotColor else CardBorder,
-                                shape = RoundedCornerShape(10.dp)
-                            )
-                            .padding(10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .background(slotColor.copy(alpha = 0.2f), CircleShape)
-                                .border(1.5.dp, slotColor, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "P${slot.slotNumber}",
-                                color = slotColor,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Text(
-                            text = if (slot.isOccupied) slot.deviceName.take(12) else "Empty",
-                            color = if (slot.isOccupied) Color.White else Color.Gray,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        slot.isConnected -> NeonGreen
-                                        slot.isOccupied -> Color(0xFFFFB300)
-                                        else -> Color.DarkGray
-                                    }
-                                )
-                        )
-                    }
-                }
-            }
-        }
+        Text(
+            text = letter,
+            color = if (pressed) Color.White else TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

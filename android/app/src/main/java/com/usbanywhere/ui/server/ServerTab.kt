@@ -426,6 +426,15 @@ fun OtgDeviceCard(
                     if (device.isAttached) {
                         BadgeText("STREAMING", NeonGreen)
                     }
+                    val leaseSnap by com.usbanywhere.server.UsbGamepadStreamManager.leaseState.collectAsStateWithLifecycle()
+                    val boundSlotIdx = if (leaseSnap.status == com.usbanywhere.server.GamepadLeaseStatus.SYNCED) {
+                        leaseSnap.slots.firstOrNull {
+                            it.spec.hardwareId.equals("${device.vendorHex}:${device.productHex}", ignoreCase = true)
+                        }?.spec?.slotIndex
+                    } else null
+                    if (boundSlotIdx != null) {
+                        BadgeText("SLOT $boundSlotIdx (PC)", com.usbanywhere.theme.ElectricBlue)
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

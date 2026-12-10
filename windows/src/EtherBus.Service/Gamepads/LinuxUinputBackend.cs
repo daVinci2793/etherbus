@@ -43,8 +43,8 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     [
         (0x0001, 0x130), // BTN_SOUTH (A)
         (0x0002, 0x131), // BTN_EAST (B)
-        (0x0004, 0x133), // BTN_NORTH (X)
-        (0x0008, 0x134), // BTN_WEST (Y)
+        (0x0004, 0x134), // BTN_WEST (X)
+        (0x0008, 0x133), // BTN_NORTH (Y)
         (0x0010, 0x136), // BTN_TL (LB)
         (0x0020, 0x137), // BTN_TR (RB)
         (0x0040, 0x13a), // BTN_SELECT (Back)
@@ -160,8 +160,6 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
         {
             _ = ioctl(fd, UI_SET_EVBIT, EV_KEY);
             _ = ioctl(fd, UI_SET_EVBIT, EV_ABS);
-            _ = ioctl(fd, UI_SET_EVBIT, EV_FF);
-            _ = ioctl(fd, UI_SET_FFBIT, FF_RUMBLE);
             foreach (var (_, btn) in XboxButtonMap)
                 _ = ioctl(fd, UI_SET_KEYBIT, btn);
 
@@ -177,7 +175,7 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
             var setup = new UinputSetup
             {
                 Id = new InputId { BusType = BUS_USB, Vendor = 0x045E, Product = 0x028E, Version = 0x0110 },
-                FfEffectsMax = 16
+                FfEffectsMax = 0
             };
             var nameBytes = Encoding.UTF8.GetBytes($"EtherBus Virtual Pad {slot.SlotIndex}");
             for (int i = 0; i < Math.Min(nameBytes.Length, 79); i++)
@@ -235,11 +233,12 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
         Emit(fd, EV_ABS, ABS_HAT0X, hatX);
         Emit(fd, EV_ABS, ABS_HAT0Y, hatY);
 
+        // Linux evdev ABS_Y / ABS_RY use top-down polarity (negative = UP, positive = DOWN)
         Emit(fd, EV_ABS, ABS_X, state.LeftStickX);
-        Emit(fd, EV_ABS, ABS_Y, state.LeftStickY);
+        Emit(fd, EV_ABS, ABS_Y, Math.Clamp(-state.LeftStickY, -32768, 32767));
         Emit(fd, EV_ABS, ABS_Z, state.LeftTrigger);
         Emit(fd, EV_ABS, ABS_RX, state.RightStickX);
-        Emit(fd, EV_ABS, ABS_RY, state.RightStickY);
+        Emit(fd, EV_ABS, ABS_RY, Math.Clamp(-state.RightStickY, -32768, 32767));
         Emit(fd, EV_ABS, ABS_RZ, state.RightTrigger);
         Emit(fd, EV_SYN, 0, 0);
         return ValueTask.CompletedTask;

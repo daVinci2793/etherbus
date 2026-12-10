@@ -14,8 +14,10 @@ public sealed record SlotFrameDecision(
 public sealed class GamepadSlotRouter
 {
     private sealed record EpochCursor(ulong Epoch, uint LastSeq);
+    private readonly Lock _gate = new();
     private readonly Dictionary<int, EpochCursor> _cursors = new();
     private readonly Dictionary<int, GamepadSlotStatus> _slots = new();
+    private readonly Dictionary<int, HashSet<ulong>> _retiredEpochs = new();
 
     public static Result<IReadOnlyList<GamepadSlotConfig>> ValidateSlotSet(IReadOnlyList<GamepadSlotConfig> slots)
     {
@@ -51,60 +53,115 @@ public sealed class GamepadSlotRouter
 
     public void RegisterMountedSlot(GamepadSlotConfig config, int? observedOsSlotIndex, string? conflictReason = null)
     {
-        var state = string.IsNullOrWhiteSpace(conflictReason) ? GamepadSlotState.Idle : GamepadSlotState.Conflict;
-        _slots[config.SlotIndex] = new GamepadSlotStatus(config, state, observedOsSlotIndex, conflictReason);
+        lock (_gate)
+        {
+            var state = string.IsNullOrWhiteSpace(conflictReason) ? GamepadSlotState.Idle : GamepadSlotState.Conflict;
+            _slots[config.SlotIndex] = new GamepadSlotStatus(config, state, observedOsSlotIndex, conflictReason);
+        }
     }
 
     public void ClearSlots()
     {
-        _slots.Clear();
-        _cursors.Clear();
+        lock (_gate)
+        {
+            _slots.Clear();
+            _cursors.Clear();
+            _retiredEpochs.Clear();
+        }
     }
 
-    public IReadOnlyList<GamepadSlotStatus> GetStatuses() =>
-        _slots.Values.OrderBy(s => s.Config.SlotIndex).ToList();
+    /// <summary>
+    /// Computes a deterministic SHA-256 hex digest over the authoritative slot bindings,
+    /// target endpoint, and shared key fingerprint so remote Android hosts can perform
+    /// zero-stutter idempotent lease renewals when nothing changed.
+    /// </summary>
+    public static string ComputeSlotSyncHash(
+        string targetIp,
+        int udpPort,
+        ReadOnlySpan<byte> sharedKey,
+        IReadOnlyList<GamepadSlotConfig> hostSlots)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(targetIp.Trim()).Append('|').Append(udpPort).Append('|');
+        sb.Append(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(sharedKey)));
+        foreach (var s in hostSlots.OrderBy(x => x.SlotIndex))
+        {
+            sb.Append('|')
+              .Append(s.SlotIndex).Append(':')
+              .Append(s.BoundHardwareId?.Trim().ToLowerInvariant() ?? string.Empty).Append(':')
+              .Append(s.Label?.Trim() ?? string.Empty).Append(':')
+              .Append((int)s.Profile);
+        }
+        var bytes = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+    }
+
+    public IReadOnlyList<GamepadSlotStatus> GetStatuses()
+    {
+        lock (_gate)
+        {
+            return _slots.Values.OrderBy(s => s.Config.SlotIndex).ToList();
+        }
+    }
 
     public SlotFrameDecision ApplyFrame(GamepadUdpInputFrame frame, DateTimeOffset nowUtc)
     {
-        if (!_slots.TryGetValue(frame.SlotIndex, out var current))
-            return new SlotFrameDecision(false, new GamepadSlotStatus(new GamepadSlotConfig(frame.SlotIndex, $"Slot {frame.SlotIndex}"), GamepadSlotState.Unmounted), null, false, "SLOT_UNMOUNTED");
-
-        if (_cursors.TryGetValue(frame.SlotIndex, out var cursor))
+        lock (_gate)
         {
-            if (frame.SessionEpoch == cursor.Epoch && frame.SequenceNumber <= cursor.LastSeq)
-                return new SlotFrameDecision(false, current, null, false, "REPLAY_OR_OUT_OF_ORDER");
+            if (!_slots.TryGetValue(frame.SlotIndex, out var current))
+                return new SlotFrameDecision(false, new GamepadSlotStatus(new GamepadSlotConfig(frame.SlotIndex, $"Slot {frame.SlotIndex}"), GamepadSlotState.Unmounted), null, false, "SLOT_UNMOUNTED");
+
+            if (!_retiredEpochs.TryGetValue(frame.SlotIndex, out var retired))
+            {
+                retired = new HashSet<ulong>();
+                _retiredEpochs[frame.SlotIndex] = retired;
+            }
+            if (retired.Contains(frame.SessionEpoch))
+                return new SlotFrameDecision(false, current, null, false, "RETIRED_EPOCH");
+
+            if (_cursors.TryGetValue(frame.SlotIndex, out var cursor))
+            {
+                if (frame.SessionEpoch == cursor.Epoch && frame.SequenceNumber <= cursor.LastSeq)
+                    return new SlotFrameDecision(false, current, null, false, "REPLAY_OR_OUT_OF_ORDER");
+                if (frame.SessionEpoch != cursor.Epoch)
+                    retired.Add(cursor.Epoch);
+            }
+
+            _cursors[frame.SlotIndex] = new EpochCursor(frame.SessionEpoch, frame.SequenceNumber);
+
+            if (frame.MessageType == GamepadUdpMessageType.Disconnect)
+            {
+                retired.Add(frame.SessionEpoch);
+                var disconnected = current with { State = GamepadSlotState.Disconnected, LastPacketUtc = nowUtc, PacketsPerSecond = 0 };
+                _slots[frame.SlotIndex] = disconnected;
+                return new SlotFrameDecision(true, disconnected, GamepadInputState.Neutral, ZeroRumble: true);
+            }
+
+            var nextState = current.State == GamepadSlotState.Conflict ? GamepadSlotState.Conflict : GamepadSlotState.Active;
+            var updated = current with { State = nextState, LastPacketUtc = nowUtc };
+            _slots[frame.SlotIndex] = updated;
+            return new SlotFrameDecision(true, updated, frame.State, ZeroRumble: false);
         }
-
-        _cursors[frame.SlotIndex] = new EpochCursor(frame.SessionEpoch, frame.SequenceNumber);
-
-        if (frame.MessageType == GamepadUdpMessageType.Disconnect)
-        {
-            var disconnected = current with { State = GamepadSlotState.Disconnected, LastPacketUtc = nowUtc, PacketsPerSecond = 0 };
-            _slots[frame.SlotIndex] = disconnected;
-            return new SlotFrameDecision(true, disconnected, GamepadInputState.Neutral, ZeroRumble: true);
-        }
-
-        var nextState = current.State == GamepadSlotState.Conflict ? GamepadSlotState.Conflict : GamepadSlotState.Active;
-        var updated = current with { State = nextState, LastPacketUtc = nowUtc };
-        _slots[frame.SlotIndex] = updated;
-        return new SlotFrameDecision(true, updated, frame.State, ZeroRumble: false);
     }
 
     public IReadOnlyList<int> EvaluateDeadManTimeouts(DateTimeOffset nowUtc)
     {
-        var timedOutSlots = new List<int>();
-        foreach (var (slotIndex, status) in _slots.ToList())
+        lock (_gate)
         {
-            if (status.State != GamepadSlotState.Active || status.LastPacketUtc is null)
-                continue;
-
-            var elapsedMs = (nowUtc - status.LastPacketUtc.Value).TotalMilliseconds;
-            if (elapsedMs > status.Config.DeadManTimeoutMs)
+            var timedOutSlots = new List<int>();
+            foreach (var (slotIndex, status) in _slots.ToList())
             {
-                _slots[slotIndex] = status with { State = GamepadSlotState.Disconnected, PacketsPerSecond = 0 };
-                timedOutSlots.Add(slotIndex);
+                if (status.State != GamepadSlotState.Active || status.LastPacketUtc is null)
+                    continue;
+
+                var elapsedMs = (nowUtc - status.LastPacketUtc.Value).TotalMilliseconds;
+                if (elapsedMs > status.Config.DeadManTimeoutMs)
+                {
+                    _slots[slotIndex] = status with { State = GamepadSlotState.Disconnected, PacketsPerSecond = 0 };
+                    timedOutSlots.Add(slotIndex);
+                }
             }
+            return timedOutSlots;
         }
-        return timedOutSlots;
     }
 }

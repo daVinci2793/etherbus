@@ -20,8 +20,9 @@
 ## 3. Authenticated Gamepad UDP Transport (Port 3245)
 
 - All 56-byte controller state frames and 36-byte reverse rumble frames are authenticated with 128-bit truncated **HMAC-SHA256** verified in constant time (`CryptographicOperations.FixedTimeEquals` / `MessageDigest.isEqual`) using a paired 256-bit key (`gamepad.key`).
-- Per-session 64-bit epochs and monotonic 32-bit sequence numbers reject replayed and out-of-order packets.
+- Per-session 64-bit epochs (with retired-epoch tracking) and monotonic 32-bit sequence numbers reject replayed and out-of-order packets.
 - A 100 ms dead-man ticker neutralizes all axes/buttons and zeroes rumble motors if updates stop beyond `DeadManTimeoutMs` (default 500 ms).
+- **Provisioning Scope Note**: In Spec 001, `SET_GAMEPAD_SLOTS` key provisioning travels over the LAN-gated TCP `3241` control channel (`isTrustedControlPeer`). Mutual-TLS (`RFC 8446`) encrypted key provisioning is tracked in Spec 002 (`002-symmetric-node-headless-hub`).
 
 ## 4. Trusted Installation Paths
 

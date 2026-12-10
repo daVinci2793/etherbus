@@ -15,6 +15,7 @@ public interface IVirtualGamepadBackend : IAsyncDisposable
 ```
 
 Implementations:
+
 - `HidMaestroBackend` (Windows UMDF2 primary)
 - `LinuxUinputBackend` (Linux `/dev/uinput` primary)
 - `ViGEmCompatBackend` (Windows detect-only optional fallback)
@@ -23,7 +24,7 @@ Implementations:
 ## 2. Local IPC Commands (`\\.\pipe\EtherBus.Control.v1` / `/run/etherbus/control.sock`)
 
 | Command | Payload | Response |
-|---|---|---|
+| --- | --- | --- |
 | `GetGamepadSlots` | `null` | `IReadOnlyList<GamepadSlotStatus>` + active `BackendName` |
 | `ConfigureGamepadSlots` | `{ slotCount: 0..4, slots: GamepadSlotConfig[] }` | Updated `IReadOnlyList<GamepadSlotStatus>` |
 | `NeutralizeSlot` | `{ slotIndex: 1..4 }` | `{ ok: true }` |
@@ -31,8 +32,9 @@ Implementations:
 ## 3. Authenticated UDP Wire Format (Port `3245`, Little-Endian)
 
 ### Host -> Client Input Frame (56 bytes fixed)
+
 | Offset | Size | Field |
-|---|---|---|
+| --- | --- | --- |
 | 0 | 2 | Magic (`0x45 0x42` = `"EB"`) |
 | 2 | 1 | Version (`0x01`) |
 | 3 | 1 | MessageType (`0x01` = State, `0x02` = Heartbeat, `0x03` = Disconnect) |
@@ -47,8 +49,9 @@ Implementations:
 | 40 | 16 | Truncated HMAC-SHA256 tag (128-bit) over bytes `0..39` using paired 256-bit key |
 
 ### Client -> Host Rumble Frame (36 bytes fixed)
+
 | Offset | Size | Field |
-|---|---|---|
+| --- | --- | --- |
 | 0 | 2 | Magic (`0x45 0x42`) |
 | 2 | 1 | Version (`0x01`) |
 | 3 | 1 | MessageType (`0x10` = Rumble) |
@@ -59,3 +62,27 @@ Implementations:
 | 8 | 8 | SessionEpoch (`ulong`) |
 | 16 | 4 | SequenceNumber (`uint`) |
 | 20 | 16 | Truncated HMAC-SHA256 tag (128-bit) over bytes `0..19` |
+
+## 4. Authoritative PC-to-Android Lease Provisioning (TCP Port `3241`)
+
+To prevent split-brain configuration between the gaming PC and the Android TV host, the gaming PC (`EtherBus.Service`) is the **single source of truth** for virtual gamepad slot bindings, custom labels, emulated profiles, and the 32-byte HMAC shared key. Android holds bindings **in memory only** under a bounded lease.
+
+- **Command**: `SET_GAMEPAD_SLOTS <json>\n` (mutating; gated by `isTrustedControlPeer`)
+- **Payload**:
+
+  ```json
+  {
+    "targetIp": "10.10.10.50",
+    "udpPort": 3245,
+    "keyBase64": "<32-byte base64 HMAC key>",
+    "configHash": "<sha256 hex digest>",
+    "leaseTtlMs": 35000,
+    "bindings": [
+      { "slotIndex": 1, "hardwareId": "2dc8:310b", "label": "Purple Ultimate 2", "profile": "Xbox360" }
+    ]
+  }
+  ```
+
+- **Push Cadence**: Sent immediately on service startup and `ConfigureGamepadSlots`, plus every **10 seconds** while at least one slot is bound (auto-healing Shield reboots within <= 10s).
+- **Idempotency (`NOOP_RENEW`)**: If `configHash`, `targetIp`, and `udpPort` match Android's active lease, Android extends `leaseExpiresAtMs` without interrupting live USB interrupt streams.
+- **Lease Expiry (`35s TTL`)**: If the gaming PC shuts down or `EtherBus.Service` stops renewing, Android expires the lease after 35s, cleanly releases all claimed USB interfaces so controllers return to native Shield control, and transitions the Android Gamepads tab to `PC Offline`.

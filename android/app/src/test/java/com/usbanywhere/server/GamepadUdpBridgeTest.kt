@@ -80,4 +80,29 @@ class GamepadUdpBridgeTest {
         assertEquals(0xFF.toByte(), report[3])
         assertEquals(0x80.toByte(), report[4])
     }
+
+    @Test
+    fun parseXInputReport_decodesButtonsDpadTriggersAndSticks() {
+        val report = ByteArray(20)
+        report[0] = 0x00
+        report[1] = 0x14
+        report[2] = (0x10 or 0x01).toByte() // Start + D-Pad Up
+        report[3] = 0x10.toByte()           // A button
+        report[4] = 200.toByte()            // LT
+        report[5] = 128.toByte()            // RT
+        report[6] = 0x39.toByte()           // LX lo
+        report[7] = 0x30.toByte()           // LX hi -> 12345
+        report[8] = 0xC7.toByte()           // LY lo
+        report[9] = 0xCF.toByte()           // LY hi -> -12345
+
+        val parsed = UsbGamepadStreamManager.parseXInputReport(report, report.size)
+        assertNotNull(parsed)
+        assertEquals(0x0001 or 0x0080 or 0x1000, parsed!!.buttons)
+        assertEquals(200, parsed.leftTrigger)
+        assertEquals(128, parsed.rightTrigger)
+        assertEquals(12345.toShort(), parsed.leftStickX)
+        assertEquals((-12345).toShort(), parsed.leftStickY)
+
+        assertNull(UsbGamepadStreamManager.parseXInputReport(byteArrayOf(0x01, 0x02), 2))
+    }
 }

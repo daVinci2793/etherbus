@@ -9,6 +9,7 @@
     <Authors>EtherBus Contributors</Authors>
     <Company>EtherBus</Company>
     <Product>EtherBus</Product>
+    <Version>1.0.0</Version>
     <Copyright>Copyright © 2025-2026 EtherBus Contributors - GNU GPL v3.0</Copyright>
     <NeutralLanguage>en</NeutralLanguage>
   </PropertyGroup>

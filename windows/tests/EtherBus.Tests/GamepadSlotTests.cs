@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using EtherBus.Core;
+using EtherBus.Service.Gamepads;
 using Xunit;
 
 namespace EtherBus.Tests;
@@ -108,6 +109,64 @@ public class GamepadSlotTests
         // ClearSlots removes all mounted slots cleanly (preventing stale slot snap-back on shrink/0)
         router.ClearSlots();
         Assert.Empty(router.GetStatuses());
+    }
+
+    [Fact]
+    public void Router_RejectsRetiredSessionEpoch_AfterNewEpochOrDisconnect()
+    {
+        var router = new GamepadSlotRouter();
+        router.RegisterMountedSlot(new GamepadSlotConfig(1, "P1"), 0);
+        var now = DateTimeOffset.UtcNow;
+
+        Assert.True(router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 1, GamepadInputState.Neutral), now).Accepted);
+        Assert.True(router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 200UL, 1, GamepadInputState.Neutral), now.AddMilliseconds(5)).Accepted);
+
+        // Old epoch 100 is now retired and MUST be rejected even with a higher sequence number
+        var replay = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 99, GamepadInputState.Neutral), now.AddMilliseconds(10));
+        Assert.False(replay.Accepted);
+        Assert.Equal("RETIRED_EPOCH", replay.DropReason);
+    }
+
+    [Fact]
+    public void Reconcile_ExcludesAndDetaches_BoundPersistentGamepad_FR006()
+    {
+        var fav = new SavedFavorite("10.10.30.175", "1-5", "8BitDo Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.Always);
+        var live = new[] { new AttachedUsbDevice(1, "10.10.30.175", "1-5", "8BitDo Ultimate 2", "2dc8:310b", DateTimeOffset.UtcNow) };
+        var slots = new[] { new GamepadSlotConfig(1, "Purple P1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b") };
+
+        // Already attached raw port must be detached and NOT re-attached
+        var plan = DeviceLifecycleEngine.Reconcile(live, new[] { fav }, isStreamActive: true, isPowerSuspended: false, persistentGamepadSlots: slots);
+        Assert.Contains(1, plan.PortsToDetach);
+        Assert.Empty(plan.FavoritesToAttach);
+    }
+
+    [Fact]
+    public void HidMaestro_TryParseXInputRumbleReport_DecodesValidAndRejectsInvalid()
+    {
+        byte[] valid = [0x00, 0x08, 0x00, 0xC8, 0x40, 0x00, 0x00, 0x00];
+        Assert.True(HidMaestroBackend.TryParseXInputRumbleReport(valid, out var large, out var small));
+        Assert.Equal((byte)0xC8, large);
+        Assert.Equal((byte)0x40, small);
+
+        byte[] invalid = [0x01, 0x02, 0x03];
+        Assert.False(HidMaestroBackend.TryParseXInputRumbleReport(invalid, out _, out _));
+    }
+
+    [Fact]
+    public void ComputeSlotSyncHash_IsDeterministic_AndChangesOnAnyMeaningfulMutation()
+    {
+        var key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        var s1 = new GamepadSlotConfig(1, "Purple P1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b");
+        var s2 = new GamepadSlotConfig(2, "White P2", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:3106");
+
+        var hA = GamepadSlotRouter.ComputeSlotSyncHash("10.10.10.50", 3245, key, new[] { s1, s2 });
+        var hB = GamepadSlotRouter.ComputeSlotSyncHash("10.10.10.50", 3245, key, new[] { s2, s1 }); // order-independent
+        var hLabelChanged = GamepadSlotRouter.ComputeSlotSyncHash("10.10.10.50", 3245, key, new[] { s1 with { Label = "Player 1" }, s2 });
+        var hProfileChanged = GamepadSlotRouter.ComputeSlotSyncHash("10.10.10.50", 3245, key, new[] { s1 with { Profile = VirtualGamepadProfile.DualSense }, s2 });
+
+        Assert.Equal(hA, hB);
+        Assert.NotEqual(hA, hLabelChanged);
+        Assert.NotEqual(hA, hProfileChanged);
     }
 
     [Fact]

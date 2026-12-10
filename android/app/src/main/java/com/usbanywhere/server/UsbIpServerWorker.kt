@@ -59,7 +59,9 @@ class UsbIpServerWorker(
                     when (opCode) {
                         UsbIpConstants.OP_REQ_DEVLIST -> {
                             Log.i(TAG, "Client $clientIp requested device list")
-                            val sharedDevs = hostManager.connectedDevices.value.filter { it.isShared }
+                            val sharedDevs = hostManager.connectedDevices.value.filter {
+                                it.isShared && UsbGamepadStreamManager.getBoundSlotForHardwareId(it.vendorHex, it.productHex) == null
+                            }
                             UsbIpPackets.writeRepDevlist(output, sharedDevs)
                         }
                         UsbIpConstants.OP_REQ_IMPORT -> {
@@ -68,7 +70,8 @@ class UsbIpServerWorker(
 
                             val dev = hostManager.connectedDevices.value.find { it.busId == busId }
                             // Enforce export policy & prevent duplicate concurrent attach of the same BusId
-                            val conn = if (dev != null && dev.isShared && !dev.isAttached) hostManager.openDevice(busId) else null
+                            val claimedBySlot = dev != null && UsbGamepadStreamManager.getBoundSlotForHardwareId(dev.vendorHex, dev.productHex) != null
+                            val conn = if (dev != null && dev.isShared && !dev.isAttached && !claimedBySlot) hostManager.openDevice(busId) else null
 
                             if (conn != null && dev != null) {
                                 attachedBusId = busId

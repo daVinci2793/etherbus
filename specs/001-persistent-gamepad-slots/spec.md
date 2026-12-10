@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-09
 
-**Status**: In Progress (Phase 1–2 Complete; HIDMaestro locked as primary Windows backend)
+**Status**: Complete & Hardware-Verified (Windows HIDMaestro + Linux uinput + Android Shield 1000 Hz Co-op)
 
 **Input**: User description: "Persistent virtual gamepad slots that remain mounted while the background service runs, allow deterministic Player 1 / Player 2 slot assignment and custom labels, and allow physical remote controllers to take over their assigned slot seamlessly across sleep/wake cycles without hotplug re-indexing."
 
@@ -105,3 +105,4 @@ While playing, in-game rumble effects directed at a virtual slot are delivered b
 - Generic peripheral forwarding (for non-gamepad devices such as 3D printers, storage, or cameras) remains available alongside Persistent Virtual Gamepad Slots.
 - On hosts that also run a game-streaming server, users can disable the streaming server's built-in virtual gamepad creation when using EtherBus persistent slots to avoid duplicate controllers.
 - Initial scope covers 0 to 4 persistent slots matching standard four-player local co-op conventions.
+- Spec 001 physical USB-to-UDP capture on Android supports any standard USB XInput controller (`Class=255, Subclass=93, Protocol=1`, including wired Xbox 360, Xbox 360 wireless receivers, and 8BitDo/GameSir/Flydigi/Gulikit controllers in X-Input mode). Native USB decoders for DualSense/DS4, Switch Pro, and Xbox One GIP, as well as TLS 1.3 control-plane key provisioning, are tracked in Spec 002.

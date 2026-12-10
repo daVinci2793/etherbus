@@ -65,7 +65,8 @@ public sealed class ReconcilerWorker : BackgroundService
             _ipcServer.SetStreamActive(provider is not null);
         }
 
-        if (!cfg.AutoConnectFavorites || snap.Favorites.Count == 0)
+        var hasBoundSlots = cfg.GamepadSlots is { Count: > 0 };
+        if ((!cfg.AutoConnectFavorites || snap.Favorites.Count == 0) && !hasBoundSlots)
             return;
 
         var livePorts = await _backend.ListAttachedPortsAsync(ct).ConfigureAwait(false);
@@ -74,7 +75,8 @@ public sealed class ReconcilerWorker : BackgroundService
             livePorts,
             updatedSnap.Favorites,
             isStreamActive: updatedSnap.IsStreamActive,
-            isPowerSuspended: updatedSnap.IsPowerSuspended && cfg.AutoDetachOnSleep);
+            isPowerSuspended: updatedSnap.IsPowerSuspended && cfg.AutoDetachOnSleep,
+            persistentGamepadSlots: cfg.GamepadSlots);
 
         foreach (var port in plan.PortsToDetach)
         {

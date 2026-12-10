@@ -172,24 +172,53 @@ public static partial class DeviceLifecycleEngine
         var portsToDetach = new List<int>();
         var favoritesToAttach = new List<SavedFavorite>();
 
+        // FR-006: Detach any live raw USB/IP port whose HardwareId is claimed by a persistent virtual gamepad slot
+        // (even if not in Favorites or manually attached).
+        if (persistentGamepadSlots is { Count: > 0 })
+        {
+            foreach (var livePort in liveVhciPorts)
+            {
+                bool claimed = persistentGamepadSlots.Any(s =>
+                    !string.IsNullOrEmpty(s.BoundHardwareId) &&
+                    !string.IsNullOrEmpty(livePort.HardwareId) &&
+                    string.Equals(s.BoundHardwareId, livePort.HardwareId, StringComparison.OrdinalIgnoreCase) &&
+                    (string.IsNullOrEmpty(s.BoundHostIp) ||
+                     string.Equals(s.BoundHostIp, livePort.ServerIp, StringComparison.OrdinalIgnoreCase)));
+                if (claimed)
+                {
+                    portsToDetach.Add(livePort.Port);
+                    diagnostics.Add($"Detaching raw USB/IP port {livePort.Port} ({livePort.HardwareId}): claimed by a persistent gamepad slot.");
+                }
+            }
+        }
+
         foreach (var fav in favorites)
         {
-            // Never simultaneously raw-attach a controller owned by a Persistent Virtual Gamepad Slot
-            bool claimedByVirtualSlot = persistentGamepadSlots is not null && persistentGamepadSlots.Any(s =>
-                !string.IsNullOrEmpty(s.BoundHostIp) &&
-                !string.IsNullOrEmpty(s.BoundHardwareId) &&
-                string.Equals(s.BoundHostIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(s.BoundHardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase));
-            if (claimedByVirtualSlot)
-            {
-                diagnostics.Add($"Skipping raw USB/IP attach for '{fav.Description}' ({fav.HardwareId}): owned by a persistent gamepad slot.");
-                continue;
-            }
             var matchingPort = liveVhciPorts.FirstOrDefault(p =>
                 string.Equals(p.ServerIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase) &&
                 (string.Equals(p.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase) ||
                  (!string.IsNullOrEmpty(fav.HardwareId) &&
                   string.Equals(p.HardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase))));
+
+            // FR-006: Never simultaneously raw-attach a controller owned by a Persistent Virtual Gamepad Slot
+            bool claimedByVirtualSlot = persistentGamepadSlots is not null && persistentGamepadSlots.Any(s =>
+                !string.IsNullOrEmpty(s.BoundHardwareId) &&
+                string.Equals(s.BoundHardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrEmpty(s.BoundHostIp) ||
+                 string.Equals(s.BoundHostIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase)));
+            if (claimedByVirtualSlot)
+            {
+                if (matchingPort is not null)
+                {
+                    portsToDetach.Add(matchingPort.Port);
+                    diagnostics.Add($"Detaching raw USB/IP port {matchingPort.Port} for '{fav.Description}' ({fav.HardwareId}): claimed by a persistent gamepad slot.");
+                }
+                else
+                {
+                    diagnostics.Add($"Skipping raw USB/IP attach for '{fav.Description}' ({fav.HardwareId}): owned by a persistent gamepad slot.");
+                }
+                continue;
+            }
 
             var shouldBeAttached = fav.Policy switch
             {

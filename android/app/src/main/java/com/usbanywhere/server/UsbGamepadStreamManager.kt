@@ -1,0 +1,488 @@
+package com.usbanywhere.server
+
+import android.content.Context
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbDeviceConnection
+import android.hardware.usb.UsbEndpoint
+import android.hardware.usb.UsbInterface
+import android.hardware.usb.UsbManager
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.net.InetAddress
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+data class DecodedXInputReport(
+    val buttons: Int,
+    val leftTrigger: Int,
+    val rightTrigger: Int,
+    val leftStickX: Short,
+    val leftStickY: Short,
+    val rightStickX: Short,
+    val rightStickY: Short
+)
+
+/**
+ * Manages live USB-to-UDP streaming for physical gamepads bound to EtherBus Persistent Virtual
+ * Gamepad Slots. Reads 20-byte XInput USB interrupt IN reports directly via UsbManager (bypassing
+ * Android InputManager so it keeps working while Moonlight occupies the foreground, FR-011),
+ * streams HMAC-SHA256 authenticated frames to UDP 3245, and delivers verified reverse rumble
+ * back to the USB interrupt OUT endpoint (FR-009).
+ */
+class UsbGamepadStreamManager(private val context: Context) {
+
+    companion object {
+        private const val TAG = "UsbGamepadStream"
+        private const val HEARTBEAT_INTERVAL_MS = 100L
+        private const val RUMBLE_WATCHDOG_TIMEOUT_MS = 500L
+        private const val UI_TELEMETRY_INTERVAL_MS = 66L // ~15 Hz smooth TV UI updates
+
+        private val _leaseState = MutableStateFlow(GamepadLeaseSnapshot())
+        val leaseState: StateFlow<GamepadLeaseSnapshot> = _leaseState.asStateFlow()
+
+        /**
+         * Returns the PC-assigned slot index (1..4) if this VID:PID is currently claimed by an active lease.
+         */
+        fun getBoundSlotForHardwareId(vidHex: String, pidHex: String): Int? {
+            val snap = _leaseState.value
+            if (snap.status != GamepadLeaseStatus.SYNCED) return null
+            val key = "${vidHex.lowercase(Locale.US)}:${pidHex.lowercase(Locale.US)}"
+            return snap.slots.firstOrNull { it.spec.hardwareId == key }?.spec?.slotIndex
+        }
+
+        /**
+         * Pure parser for standard 20-byte XInput USB interrupt IN reports:
+         * [0]=0x00, [1]=0x14, [2]=dpad/start/back/sticks, [3]=lb/rb/guide/a/b/x/y,
+         * [4]=LT, [5]=RT, [6..7]=LX, [8..9]=LY, [10..11]=RX, [12..13]=RY.
+         * Maps buttons into EtherBus's canonical bitmask matching Windows/Linux backends.
+         */
+        fun parseXInputReport(data: ByteArray, length: Int): DecodedXInputReport? {
+            if (length < 14) return null
+            if (data[0] != 0x00.toByte() || data[1] != 0x14.toByte()) return null
+
+            val b2 = data[2].toInt() and 0xFF
+            val b3 = data[3].toInt() and 0xFF
+
+            var buttons = 0
+            // Face & shoulder buttons (byte 3)
+            if ((b3 and 0x10) != 0) buttons = buttons or 0x0001 // A
+            if ((b3 and 0x20) != 0) buttons = buttons or 0x0002 // B
+            if ((b3 and 0x40) != 0) buttons = buttons or 0x0004 // X
+            if ((b3 and 0x80) != 0) buttons = buttons or 0x0008 // Y
+            if ((b3 and 0x01) != 0) buttons = buttons or 0x0010 // LB
+            if ((b3 and 0x02) != 0) buttons = buttons or 0x0020 // RB
+            if ((b3 and 0x04) != 0) buttons = buttons or 0x0100 // Guide
+            // Start, Back, Stick clicks, D-Pad (byte 2)
+            if ((b2 and 0x20) != 0) buttons = buttons or 0x0040 // Back
+            if ((b2 and 0x10) != 0) buttons = buttons or 0x0080 // Start
+            if ((b2 and 0x40) != 0) buttons = buttons or 0x0200 // LS
+            if ((b2 and 0x80) != 0) buttons = buttons or 0x0400 // RS
+            if ((b2 and 0x01) != 0) buttons = buttons or 0x1000 // D-Pad Up
+            if ((b2 and 0x02) != 0) buttons = buttons or 0x2000 // D-Pad Down
+            if ((b2 and 0x04) != 0) buttons = buttons or 0x4000 // D-Pad Left
+            if ((b2 and 0x08) != 0) buttons = buttons or 0x8000 // D-Pad Right
+
+            val lt = data[4].toInt() and 0xFF
+            val rt = data[5].toInt() and 0xFF
+            val lx = ((data[6].toInt() and 0xFF) or ((data[7].toInt() and 0xFF) shl 8)).toShort()
+            val ly = ((data[8].toInt() and 0xFF) or ((data[9].toInt() and 0xFF) shl 8)).toShort()
+            val rx = ((data[10].toInt() and 0xFF) or ((data[11].toInt() and 0xFF) shl 8)).toShort()
+            val ry = ((data[12].toInt() and 0xFF) or ((data[13].toInt() and 0xFF) shl 8)).toShort()
+
+            return DecodedXInputReport(buttons, lt, rt, lx, ly, rx, ry)
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeStreams = ConcurrentHashMap<String, Job>()
+    private val slotBindings = ConcurrentHashMap<String, BoundGamepadSlotSpec>()
+    private var leaseWatchdogJob: Job? = null
+
+    @Volatile private var targetHost: InetAddress? = null
+    @Volatile private var targetPort: Int = GamepadUdpBridge.DEFAULT_UDP_PORT
+    @Volatile private var sharedKey: ByteArray? = null
+
+    fun isHardwareIdBound(vidHex: String, pidHex: String): Boolean {
+        val key = "${vidHex.lowercase(Locale.US)}:${pidHex.lowercase(Locale.US)}"
+        return slotBindings.containsKey(key)
+    }
+
+    @Synchronized
+    fun applySlotBindings(
+        targetIp: String,
+        udpPort: Int,
+        key: ByteArray,
+        configHash: String,
+        leaseTtlMs: Long,
+        bindings: List<BoundGamepadSlotSpec>
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val effectiveBindings = if (key.size == 32) bindings else emptyList()
+        val decision = GamepadLeaseReducer.applyLease(
+            current = _leaseState.value,
+            targetIp = targetIp,
+            udpPort = udpPort,
+            configHash = configHash,
+            leaseTtlMs = leaseTtlMs,
+            bindings = effectiveBindings,
+            nowMs = nowMs
+        )
+        _leaseState.value = decision.nextSnapshot
+
+        when (decision.action) {
+            LeaseApplyAction.NOOP_RENEW -> {
+                if (slotBindings.isNotEmpty() && targetHost != null && sharedKey != null) {
+                    // Zero-stutter idempotent lease renewal: keep active USB streams untouched
+                    reconcileDevices()
+                    return
+                }
+                // Fresh manager instance after Android service restart: fall through and reconfigure
+                stopAllStreams()
+                slotBindings.clear()
+                targetHost = InetAddress.getByName(targetIp.trim())
+                targetPort = udpPort
+                sharedKey = key.copyOf()
+                for (slot in decision.nextSnapshot.slots) {
+                    slotBindings[slot.spec.hardwareId] = slot.spec
+                }
+                ensureLeaseWatchdogRunning()
+                reconcileDevices()
+                return
+            }
+            LeaseApplyAction.CLEAR -> {
+                stopAllStreams()
+                slotBindings.clear()
+                targetHost = null
+                sharedKey = null
+                Log.i(TAG, "Cleared all persistent gamepad slot bindings.")
+                return
+            }
+            LeaseApplyAction.RECONFIGURE -> {
+                stopAllStreams()
+                slotBindings.clear()
+                targetHost = InetAddress.getByName(targetIp.trim())
+                targetPort = udpPort
+                sharedKey = key.copyOf()
+                for (slot in decision.nextSnapshot.slots) {
+                    slotBindings[slot.spec.hardwareId] = slot.spec
+                }
+                ensureLeaseWatchdogRunning()
+                Log.i(TAG, "Applied ${slotBindings.size} persistent gamepad slot binding(s) -> $targetIp:$udpPort (ttl=${leaseTtlMs}ms)")
+                reconcileDevices()
+            }
+        }
+    }
+
+    private fun ensureLeaseWatchdogRunning() {
+        if (leaseWatchdogJob?.isActive == true) return
+        leaseWatchdogJob = scope.launch {
+            while (isActive) {
+                delay(2000L)
+                synchronized(this@UsbGamepadStreamManager) {
+                    val res = GamepadLeaseReducer.tickExpiry(_leaseState.value, System.currentTimeMillis())
+                    if (res.expired) {
+                        Log.w(TAG, "Authoritative PC lease expired; releasing claimed USB gamepads.")
+                        stopAllStreams()
+                        slotBindings.clear()
+                        targetHost = null
+                        sharedKey = null
+                        _leaseState.value = res.nextSnapshot
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateSlotTelemetry(slotIndex: Int, transform: (SlotRuntimeTelemetry) -> SlotRuntimeTelemetry) {
+        _leaseState.update { snap ->
+            snap.copy(slots = snap.slots.map { if (it.spec.slotIndex == slotIndex) transform(it) else it })
+        }
+    }
+
+    @Synchronized
+    fun reconcileDevices() {
+        val host = targetHost ?: return
+        val key = sharedKey ?: return
+        if (slotBindings.isEmpty()) return
+
+        val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return
+        val attachedByHw = mutableMapOf<String, UsbDevice>()
+        for (dev in usbManager.deviceList.values) {
+            val hw = String.format(Locale.US, "%04x:%04x", dev.vendorId, dev.productId)
+            if (slotBindings.containsKey(hw)) {
+                attachedByHw[hw] = dev
+            }
+        }
+
+        // Stop streams for detached or unbound devices
+        for ((hw, job) in activeStreams.entries.toList()) {
+            if (!attachedByHw.containsKey(hw) || !slotBindings.containsKey(hw)) {
+                job.cancel()
+                activeStreams.remove(hw)
+                slotBindings[hw]?.let { spec ->
+                    updateSlotTelemetry(spec.slotIndex) {
+                        it.copy(status = SlotStreamStatus.WAITING_FOR_CONTROLLER, packetsPerSecond = 0, activeButtons = 0)
+                    }
+                }
+            }
+        }
+
+        // Start streams for newly attached bound devices
+        for ((hw, dev) in attachedByHw) {
+            if (activeStreams.containsKey(hw)) continue
+            val spec = slotBindings[hw] ?: continue
+            val friendlyName = try { dev.productName?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
+            if (!usbManager.hasPermission(dev)) {
+                Log.w(TAG, "Missing USB permission for bound gamepad $hw (slot ${spec.slotIndex}); waiting for permission.")
+                updateSlotTelemetry(spec.slotIndex) {
+                    it.copy(status = SlotStreamStatus.MISSING_PERMISSION, deviceName = friendlyName, packetsPerSecond = 0)
+                }
+                continue
+            }
+            val job = scope.launch {
+                runDeviceStreamLoop(usbManager, dev, hw, friendlyName, spec.slotIndex, host, targetPort, key)
+            }
+            activeStreams[hw] = job
+        }
+    }
+
+    private fun findGamepadEndpoints(device: UsbDevice): Triple<UsbInterface, UsbEndpoint, UsbEndpoint?>? {
+        for (i in 0 until device.interfaceCount) {
+            val iface = device.getInterface(i)
+            // Only claim standard USB XInput interfaces (Class=255, Subclass=93, Protocol=1)
+            // so non-XInput HID/audio/keyboard interfaces are never misclaimed or sent Xbox 360 LED packets.
+            if (iface.interfaceClass != 255 || iface.interfaceSubclass != 93 || iface.interfaceProtocol != 1) {
+                continue
+            }
+            var epIn: UsbEndpoint? = null
+            var epOut: UsbEndpoint? = null
+            for (e in 0 until iface.endpointCount) {
+                val ep = iface.getEndpoint(e)
+                if (ep.type == UsbConstants.USB_ENDPOINT_XFER_INT) {
+                    if (ep.direction == UsbConstants.USB_DIR_IN && epIn == null) epIn = ep
+                    if (ep.direction == UsbConstants.USB_DIR_OUT && epOut == null) epOut = ep
+                }
+            }
+            if (epIn != null) return Triple(iface, epIn, epOut)
+        }
+        return null
+    }
+
+    private suspend fun runDeviceStreamLoop(
+        usbManager: UsbManager,
+        device: UsbDevice,
+        hwId: String,
+        friendlyName: String?,
+        slotIndex: Int,
+        host: InetAddress,
+        port: Int,
+        key: ByteArray
+    ) {
+        val myJob = currentCoroutineContext()[Job]
+        var conn: UsbDeviceConnection? = null
+        var claimedIface: UsbInterface? = null
+        var epOutRef: UsbEndpoint? = null
+        var bridge: GamepadUdpBridge? = null
+        var rumbleJob: Job? = null
+
+        try {
+            val found = findGamepadEndpoints(device)
+            if (found == null) {
+                Log.w(TAG, "No interrupt IN endpoint found on $hwId (slot $slotIndex).")
+                return
+            }
+            val (iface, epIn, epOut) = found
+            epOutRef = epOut
+            conn = usbManager.openDevice(device) ?: return
+            if (!conn.claimInterface(iface, true)) {
+                return
+            }
+            claimedIface = iface
+
+            val sessionEpoch = System.nanoTime()
+            val udpBridge = GamepadUdpBridge(host, port, key, sessionEpoch)
+            bridge = udpBridge
+
+            updateSlotTelemetry(slotIndex) {
+                it.copy(status = SlotStreamStatus.STREAMING, deviceName = friendlyName)
+            }
+
+            var lastState = DecodedXInputReport(0, 0, 0, 0, 0, 0, 0)
+            var lastSentMs = 0L
+            var lastUiPushMs = 0L
+            var windowPackets = 0
+            var windowStartMs = System.currentTimeMillis()
+            var currentPps = 0
+
+            // Companion reverse rumble receiver coroutine with monotonic seq/epoch + timeout shutoff (FR-009)
+            rumbleJob = scope.launch {
+                var lastRumbleSeq = 0
+                var rumbleActive = false
+                var lastRumbleRxMs = 0L
+                while (isActive) {
+                    val rumble = udpBridge.receiveRumble(timeoutMs = 100)
+                    val now = System.currentTimeMillis()
+                    if (rumble != null &&
+                        rumble.slotIndex == slotIndex &&
+                        rumble.sessionEpoch == sessionEpoch &&
+                        rumble.sequenceNumber > lastRumbleSeq
+                    ) {
+                        lastRumbleSeq = rumble.sequenceNumber
+                        lastRumbleRxMs = now
+                        rumbleActive = rumble.largeMotor > 0 || rumble.smallMotor > 0
+                        if (epOut != null) {
+                            val report = GamepadUdpBridge.buildXInputRumbleReport(rumble.largeMotor, rumble.smallMotor)
+                            conn.bulkTransfer(epOut, report, report.size, 25)
+                        }
+                        updateSlotTelemetry(slotIndex) {
+                            it.copy(rumbleLarge = rumble.largeMotor, rumbleSmall = rumble.smallMotor)
+                        }
+                    } else if (rumbleActive && now - lastRumbleRxMs >= RUMBLE_WATCHDOG_TIMEOUT_MS) {
+                        rumbleActive = false
+                        if (epOut != null) {
+                            val zero = GamepadUdpBridge.buildXInputRumbleReport(0, 0)
+                            conn.bulkTransfer(epOut, zero, zero.size, 25)
+                        }
+                        updateSlotTelemetry(slotIndex) {
+                            it.copy(rumbleLarge = 0, rumbleSmall = 0)
+                        }
+                    }
+                }
+            }
+
+            // Wake XInput dongles (like 8BitDo) after detaching kernel xpad by sending the standard Xbox 360 LED-on packet
+            if (epOut != null) {
+                val ledPattern = (0x05 + slotIndex).toByte() // 0x06=P1, 0x07=P2, 0x08=P3, 0x09=P4 solid LED
+                val initLed = byteArrayOf(0x01, 0x03, ledPattern)
+                val ledRes = conn.bulkTransfer(epOut, initLed, initLed.size, 50)
+                Log.i(TAG, "Sent XInput LED init to $hwId (slot $slotIndex): res=$ledRes")
+            }
+
+            Log.i(TAG, "Started live UDP gamepad stream: $hwId -> Slot $slotIndex ($host:$port) iface=${iface.id} epIn=0x${epIn.address.toString(16)}")
+            val buf = ByteArray(maxOf(epIn.maxPacketSize, 32))
+            var loggedFirstRead = false
+            var loggedFirstTimeout = false
+            while (currentCoroutineContext().isActive) {
+                val read = conn.bulkTransfer(epIn, buf, buf.size, 50)
+                val now = System.currentTimeMillis()
+                if (read > 0) {
+                    if (!loggedFirstRead) {
+                        loggedFirstRead = true
+                        val hex = buf.take(minOf(read, 20)).joinToString(" ") { "%02X".format(it) }
+                        Log.i(TAG, "First USB IN report on $hwId (len=$read): $hex")
+                    }
+                    val parsed = parseXInputReport(buf, read)
+                    if (parsed != null) {
+                        lastState = parsed
+                        udpBridge.sendState(
+                            slotIndex, parsed.buttons, parsed.leftTrigger, parsed.rightTrigger,
+                            parsed.leftStickX, parsed.leftStickY, parsed.rightStickX, parsed.rightStickY,
+                            isHeartbeat = false
+                        )
+                        lastSentMs = now
+                        windowPackets += 1
+                    }
+                } else {
+                    if (!loggedFirstTimeout) {
+                        loggedFirstTimeout = true
+                        Log.i(TAG, "USB IN read returned $read on $hwId (slot $slotIndex); waiting for controller reports...")
+                    }
+                    if (now - lastSentMs >= HEARTBEAT_INTERVAL_MS) {
+                        udpBridge.sendState(
+                            slotIndex, lastState.buttons, lastState.leftTrigger, lastState.rightTrigger,
+                            lastState.leftStickX, lastState.leftStickY, lastState.rightStickX, lastState.rightStickY,
+                            isHeartbeat = true
+                        )
+                        lastSentMs = now
+                    }
+                }
+
+                if (now - windowStartMs >= 1000L) {
+                    currentPps = windowPackets
+                    windowPackets = 0
+                    windowStartMs = now
+                }
+
+                if (now - lastUiPushMs >= UI_TELEMETRY_INTERVAL_MS) {
+                    lastUiPushMs = now
+                    val st = lastState
+                    val pps = currentPps
+                    updateSlotTelemetry(slotIndex) {
+                        it.copy(
+                            status = SlotStreamStatus.STREAMING,
+                            packetsPerSecond = pps,
+                            activeButtons = st.buttons,
+                            leftStickX = st.leftStickX,
+                            leftStickY = st.leftStickY,
+                            rightStickX = st.rightStickX,
+                            rightStickY = st.rightStickY,
+                            leftTrigger = st.leftTrigger,
+                            rightTrigger = st.rightTrigger
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "Gamepad stream ended for $hwId (slot $slotIndex): ${e.message}")
+        } finally {
+            rumbleJob?.cancel()
+            try { bridge?.sendDisconnect(slotIndex) } catch (_: Exception) {}
+            if (epOutRef != null && conn != null) {
+                try {
+                    val zero = GamepadUdpBridge.buildXInputRumbleReport(0, 0)
+                    conn.bulkTransfer(epOutRef, zero, zero.size, 25)
+                } catch (_: Exception) {}
+            }
+            bridge?.close()
+            if (claimedIface != null && conn != null) {
+                try { conn.releaseInterface(claimedIface) } catch (_: Exception) {}
+            }
+            try { conn?.close() } catch (_: Exception) {}
+            if (myJob != null) {
+                activeStreams.remove(hwId, myJob)
+            } else {
+                activeStreams.remove(hwId)
+            }
+            updateSlotTelemetry(slotIndex) {
+                it.copy(
+                    status = SlotStreamStatus.WAITING_FOR_CONTROLLER,
+                    packetsPerSecond = 0,
+                    activeButtons = 0,
+                    leftStickX = 0,
+                    leftStickY = 0,
+                    rightStickX = 0,
+                    rightStickY = 0,
+                    leftTrigger = 0,
+                    rightTrigger = 0,
+                    rumbleLarge = 0,
+                    rumbleSmall = 0
+                )
+            }
+            Log.i(TAG, "Stopped UDP gamepad stream for $hwId (slot $slotIndex).")
+        }
+    }
+
+    @Synchronized
+    fun stopAllStreams() {
+        for (job in activeStreams.values) job.cancel()
+        activeStreams.clear()
+    }
+
+    fun shutdown() {
+        stopAllStreams()
+        scope.cancel()
+    }
+}

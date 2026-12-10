@@ -446,6 +446,16 @@ public partial class MainWindow : FluentWindow
                 fMeta.Children.Add(addrPill);
                 if (!string.IsNullOrEmpty(fav.HardwareId))
                     fMeta.Children.Add(new System.Windows.Controls.TextBlock { Text = fav.HardwareId, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = fgSecondary, VerticalAlignment = VerticalAlignment.Center });
+                var boundSlot = snap.Config?.GamepadSlots?.FirstOrDefault(s =>
+                    !string.IsNullOrEmpty(s.BoundHardwareId) &&
+                    string.Equals(s.BoundHardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase) &&
+                    (string.IsNullOrEmpty(s.BoundHostIp) || string.Equals(s.BoundHostIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase)));
+                if (boundSlot is not null)
+                {
+                    var slotPill = MakePill($"Virtual Slot {boundSlot.SlotIndex}", statusInfo, "#1B2A44");
+                    slotPill.Margin = new Thickness(8, 0, 0, 0);
+                    fMeta.Children.Add(slotPill);
+                }
                 fLeft.Children.Add(fMeta);
                 Grid.SetColumn(fLeft, 0);
                 fGrid.Children.Add(fLeft);

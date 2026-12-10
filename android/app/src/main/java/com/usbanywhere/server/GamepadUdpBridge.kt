@@ -157,6 +157,19 @@ class GamepadUdpBridge(
         socket.send(DatagramPacket(payload, payload.size, targetHost, targetPort))
     }
 
+    fun receiveRumble(timeoutMs: Int = 50): DecodedRumbleFrame? {
+        return try {
+            socket.soTimeout = timeoutMs
+            val buf = ByteArray(RUMBLE_FRAME_LENGTH)
+            val pkt = DatagramPacket(buf, buf.size)
+            socket.receive(pkt)
+            if (pkt.length != RUMBLE_FRAME_LENGTH) return null
+            decodeRumbleFrame(buf, sharedKey)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override fun close() {
         try { socket.close() } catch (_: Exception) {}
     }
