@@ -196,8 +196,26 @@ public partial class MainWindow : FluentWindow
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+                var displayName = dev.Description;
+                if (displayName.Contains("unknown", StringComparison.OrdinalIgnoreCase))
+                {
+                    var betterName = snap.DiscoveredHosts
+                        .SelectMany(h => h.Devices)
+                        .FirstOrDefault(d =>
+                            string.Equals(d.ServerIp, dev.ServerIp, StringComparison.OrdinalIgnoreCase) &&
+                            (string.Equals(d.BusId, dev.BusId, StringComparison.OrdinalIgnoreCase) ||
+                             (!string.IsNullOrEmpty(dev.HardwareId) && string.Equals(d.HardwareId, dev.HardwareId, StringComparison.OrdinalIgnoreCase))))
+                        ?.Description
+                        ?? snap.Favorites.FirstOrDefault(f =>
+                            !string.IsNullOrEmpty(dev.HardwareId) &&
+                            string.Equals(f.HardwareId, dev.HardwareId, StringComparison.OrdinalIgnoreCase))
+                        ?.Description;
+                    if (!string.IsNullOrWhiteSpace(betterName))
+                        displayName = betterName;
+                }
+
                 var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new System.Windows.Controls.TextBlock { Text = dev.Description, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, VerticalAlignment = VerticalAlignment.Center });
+                info.Children.Add(new System.Windows.Controls.TextBlock { Text = displayName, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, VerticalAlignment = VerticalAlignment.Center });
                 info.Children.Add(MakePill($"PORT {dev.Port}", statusOk, "#142B22"));
                 info.Children.Add(MakePill($"{dev.ServerIp} · {dev.BusId}", fgSecondary, "#222632"));
                 Grid.SetColumn(info, 0);
@@ -261,7 +279,13 @@ public partial class MainWindow : FluentWindow
             {
                 bool isFav = snap.Favorites.Any(f =>
                     string.Equals(f.ServerIp, host.ServerIp, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(f.BusId, dev.BusId, StringComparison.OrdinalIgnoreCase));
+                    (string.Equals(f.BusId, dev.BusId, StringComparison.OrdinalIgnoreCase) ||
+                     (!string.IsNullOrEmpty(dev.HardwareId) &&
+                      string.Equals(f.HardwareId, dev.HardwareId, StringComparison.OrdinalIgnoreCase))));
+
+                bool isAttached = snap.AttachedDevices.Any(a =>
+                    string.Equals(a.ServerIp, host.ServerIp, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(a.BusId, dev.BusId, StringComparison.OrdinalIgnoreCase));
 
                 var rowGrid = new Grid();
                 rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -303,8 +327,9 @@ public partial class MainWindow : FluentWindow
 
                 var btnAttach = new Wpf.Ui.Controls.Button
                 {
-                    Content = "Attach",
-                    Appearance = ControlAppearance.Primary,
+                    Content = isAttached ? "Attached" : "Attach",
+                    Appearance = isAttached ? ControlAppearance.Secondary : ControlAppearance.Primary,
+                    IsEnabled = !isAttached,
                     Height = 30,
                     MinWidth = 76
                 };

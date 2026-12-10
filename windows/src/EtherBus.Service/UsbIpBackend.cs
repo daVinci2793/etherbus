@@ -89,6 +89,17 @@ public sealed class UsbIpBackend
         await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            var existingPorts = await ListAttachedPortsUnlockedAsync(usbipExe, ct).ConfigureAwait(false);
+            var alreadyAttached = existingPorts.FirstOrDefault(p =>
+                string.Equals(p.ServerIp, hostRes.Value!, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(p.BusId, busRes.Value!, StringComparison.OrdinalIgnoreCase));
+            if (alreadyAttached is not null)
+            {
+                _logger.LogInformation("Device {Host}/{BusId} is already attached on VHCI port {Port}; skipping duplicate attach.",
+                    hostRes.Value!, busRes.Value!, alreadyAttached.Port);
+                return Result<string>.Ok($"Already attached on port {alreadyAttached.Port}.");
+            }
+
             return await RunUsbipProcessAsync(usbipExe, ["attach", "-r", hostRes.Value!, "-b", busRes.Value!], ct).ConfigureAwait(false);
         }
         finally
@@ -123,6 +134,11 @@ public sealed class UsbIpBackend
         if (usbipExe is null)
             return Array.Empty<AttachedUsbDevice>();
 
+        return await ListAttachedPortsUnlockedAsync(usbipExe, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<AttachedUsbDevice>> ListAttachedPortsUnlockedAsync(string usbipExe, CancellationToken ct)
+    {
         var res = await RunUsbipProcessAsync(usbipExe, ["port"], ct).ConfigureAwait(false);
         return res.IsSuccess
             ? DeviceLifecycleEngine.ParseAttachedPorts(res.Value, DateTimeOffset.UtcNow)

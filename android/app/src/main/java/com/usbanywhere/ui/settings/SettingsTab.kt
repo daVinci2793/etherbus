@@ -204,6 +204,52 @@ fun SettingsTab(viewModel: SettingsViewModel) {
                         checked = autostartOnUsb,
                         onCheckedChange = { viewModel.toggleAutostartOnUsb() }
                     )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(CardBorder))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    val pm = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager }
+                    var isIgnoringBattery by remember { mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(imageVector = Icons.Default.Shield, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(22.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text("Unrestricted Background", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (isIgnoringBattery) "Exempt from Android Doze throttling" else "Allow background sockets during sleep",
+                                    color = com.usbanywhere.theme.TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        if (isIgnoringBattery) {
+                            Text("Active", color = NeonGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Button(
+                                onClick = {
+                                    try {
+                                        val intent = android.content.Intent(
+                                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                            android.net.Uri.parse("package:${context.packageName}")
+                                        )
+                                        context.startActivity(intent)
+                                        isIgnoringBattery = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                                    } catch (_: Exception) {}
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue, contentColor = Color.White),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.tvFocusRing(RoundedCornerShape(8.dp), zoom = 1.03f)
+                            ) {
+                                Text("Allow", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
                 }
             }
         }

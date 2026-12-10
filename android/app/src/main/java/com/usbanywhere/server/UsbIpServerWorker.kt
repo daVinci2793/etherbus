@@ -67,8 +67,8 @@ class UsbIpServerWorker(
                             Log.i(TAG, "Client ${socket.inetAddress} requested attach of device $busId")
 
                             val dev = hostManager.connectedDevices.value.find { it.busId == busId }
-                            // Enforce export policy: only devices explicitly shared may be imported
-                            val conn = if (dev != null && dev.isShared) hostManager.openDevice(busId) else null
+                            // Enforce export policy & prevent duplicate concurrent attach of the same BusId
+                            val conn = if (dev != null && dev.isShared && !dev.isAttached) hostManager.openDevice(busId) else null
 
                             if (conn != null && dev != null) {
                                 attachedBusId = busId
