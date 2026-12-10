@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="client/src/EtherBus.Core/EtherBus.Core.csproj" />
+    <Project Path="client/src/EtherBus.Service/EtherBus.Service.csproj" />
+    <Project Path="client/src/EtherBus.UI/EtherBus.UI.csproj" />
+    <Project Path="client/src/USBAnywhere/USBAnywhere.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="client/tests/USBAnywhere.Tests/USBAnywhere.Tests.csproj" />
+  </Folder>
+</Solution>

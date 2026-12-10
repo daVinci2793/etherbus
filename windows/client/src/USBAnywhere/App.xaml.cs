@@ -1,0 +1,506 @@
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Threading;
+using System.Windows;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using USBAnywhere.Services;
+using USBAnywhere.Services.Interfaces;
+using USBAnywhere.ViewModels;
+
+namespace USBAnywhere;
+
+/// <summary>
+/// App entry — Auto-elevation + Single instance (Mutex) + DI container
+/// Uses programmatic elevation to avoid .NET 9 WPF crash with requireAdministrator manifest.
+/// </summary>
+public partial class App : System.Windows.Application
+{
+    private static Mutex? _mutex;
+    private static bool _ownsMutex;
+    private const string MutexName = "USBAnywhere_SingleInstance_Mutex";
+    public const string DisconnectAllEventName = @"Local\USBAnywhere_DisconnectAll_Event";
+    public const string GracefulExitEventName = @"Local\USBAnywhere_GracefulExit_Event";
+    public const string IpcPipeName = "USBAnywhere_IpcPipe";
+    public IServiceProvider ServiceProvider { get; private set; } = null!;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        // ── STEP 0: Global Unhandled Exception Handlers ──────────────────
+        DispatcherUnhandledException += (s, args) =>
+        {
+            var logger = ServiceProvider?.GetService<ILoggerService>();
+            logger?.Error("Unhandled Dispatcher Exception", args.Exception);
+            args.Handled = true;
+        };
+
+        AppDomain.CurrentDomain.UnhandledException += (s, args) =>
+        {
+            var logger = ServiceProvider?.GetService<ILoggerService>();
+            if (args.ExceptionObject is Exception ex)
+            {
+                logger?.Error("Unhandled AppDomain Exception", ex);
+            }
+        };
+
+        TaskScheduler.UnobservedTaskException += (s, args) =>
+        {
+            var logger = ServiceProvider?.GetService<ILoggerService>();
+            logger?.Error("Unobserved Task Exception", args.Exception);
+            args.SetObserved();
+        };
+
+        try
+        {
+            // ── STEP 1: Headless CLI commands before UAC so non-admin queries (--status/--doctor/--pair) never block ──
+            if (IsHeadlessCliInvocation(e.Args))
+            {
+                bool handled = Task.Run(() => TryHandleHeadlessCliAsync(e.Args)).GetAwaiter().GetResult();
+                if (handled)
+                {
+                    Shutdown(0);
+                    return;
+                }
+            }
+
+            // ── STEP 1.5: Auto-elevate if not admin ──────────────────────────
+            if (!IsRunningAsAdmin())
+            {
+                try
+                {
+                    var exePath = Process.GetCurrentProcess().MainModule?.FileName
+                                  ?? System.Environment.ProcessPath
+                                  ?? throw new InvalidOperationException("Cannot determine executable path.");
+
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = exePath,
+                        Arguments = string.Join(" ", e.Args.Select(a => $"\"{a}\"")),
+                        Verb = "runas",
+                        UseShellExecute = true
+                    };
+                    Process.Start(psi);
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    // User declined UAC — exit silently
+                }
+                catch (Exception ex)
+                {
+                    bool isEs = System.Globalization.CultureInfo.CurrentCulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase);
+                    string adminMsg = isEs
+                        ? $"No se pudo elevar a administrador:\n{ex.Message}"
+                        : $"Could not elevate to administrator:\n{ex.Message}";
+                    System.Windows.MessageBox.Show(adminMsg, "USBAnywhere", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+
+                Shutdown();
+                return;
+            }
+
+            // ── STEP 2: Single instance guard (forward --connect/--attach if already running) ──
+            _mutex = new Mutex(true, MutexName, out bool createdNew);
+            _ownsMutex = createdNew;
+            if (!createdNew)
+            {
+                if (TryParseConnectArgs(e.Args, out string ipcIp, out string ipcBusId) &&
+                    Task.Run(() => TrySendIpcConnectAsync(ipcIp, ipcBusId)).GetAwaiter().GetResult())
+                {
+                    Shutdown(0);
+                    return;
+                }
+
+                bool isEs = System.Globalization.CultureInfo.CurrentCulture.TwoLetterISOLanguageName.Equals("es", StringComparison.OrdinalIgnoreCase);
+                string runningMsg = isEs
+                    ? "USBAnywhere ya está en ejecución.\nRevisa la bandeja del sistema."
+                    : "USBAnywhere is already running.\nCheck the system tray.";
+                System.Windows.MessageBox.Show(runningMsg, "USBAnywhere", MessageBoxButton.OK, MessageBoxImage.Information);
+                Shutdown();
+                return;
+            }
+
+            // ── STEP 3: Build DI container ─────────────────────────────────
+            var services = new ServiceCollection();
+            ConfigureServices(services);
+            ServiceProvider = services.BuildServiceProvider();
+
+            // Initialize core services — order matters
+            ServiceProvider.GetRequiredService<IEnvironmentService>().Initialize();
+            ServiceProvider.GetRequiredService<ILoggerService>().Initialize();
+
+            // Create and show MainWindow via DI
+            var configService = ServiceProvider.GetRequiredService<IConfigService>();
+            var appConfig = configService.Load();
+
+            bool startMinimized = appConfig.StartMinimized
+                || e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase) || a.Equals("-m", StringComparison.OrdinalIgnoreCase));
+
+            var mainWindow = ServiceProvider.GetRequiredService<MainWindow>();
+            if (startMinimized)
+            {
+                mainWindow.WindowState = WindowState.Minimized;
+                mainWindow.Hide();
+                _ = mainWindow.EnsureStartedAsync();
+            }
+            else
+            {
+                mainWindow.Show();
+            }
+
+            base.OnStartup(e);
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(
+                $"Critical Startup Error: {ex.Message}\n\n{ex.InnerException?.Message}\n\n{ex.StackTrace}",
+                "Fatal Error",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            Shutdown();
+        }
+    }
+
+    internal static bool TryParseConnectArgs(string[]? args, out string ip, out string busId)
+    {
+        ip = string.Empty;
+        busId = string.Empty;
+        if (args == null || args.Length < 3) return false;
+        for (int i = 0; i < args.Length - 2; i++)
+        {
+            if (args[i].Equals("--connect", StringComparison.OrdinalIgnoreCase) ||
+                args[i].Equals("--attach", StringComparison.OrdinalIgnoreCase))
+            {
+                string candIp = args[i + 1].Trim();
+                string candBusId = args[i + 2].Trim();
+                if (USBAnywhere.Utils.InputValidator.IsValidHost(candIp) &&
+                    USBAnywhere.Utils.InputValidator.IsValidBusId(candBusId))
+                {
+                    ip = candIp;
+                    busId = candBusId;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static async Task<bool> TrySendIpcConnectAsync(string ip, string busId)
+    {
+        try
+        {
+            using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", IpcPipeName, System.IO.Pipes.PipeDirection.Out);
+            await pipe.ConnectAsync(1500);
+            using var writer = new System.IO.StreamWriter(pipe, System.Text.Encoding.UTF8) { AutoFlush = true };
+            await writer.WriteLineAsync($"CONNECT|{ip}|{busId}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[IPC Connect] {ex.Message}");
+            return false;
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool AttachConsole(int dwProcessId);
+
+    internal static bool IsHeadlessCliInvocation(string[]? args)
+    {
+        if (args == null || args.Length == 0) return false;
+        return args.Any(a =>
+            a.Equals("--disconnect-all", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--disconnect", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--quit", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--exit", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--status", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--doctor", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--export-diagnostics", StringComparison.OrdinalIgnoreCase) ||
+            a.Equals("--pair", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static string BuildHeadlessReportJson(
+        bool isDoctor,
+        string version,
+        Models.DriverStatus driver,
+        IReadOnlyList<Models.ConnectedDevice> connected,
+        int favoritesCount,
+        bool autoDetachOnSleep,
+        bool isPortableOs)
+    {
+        if (isDoctor)
+        {
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                mode = "doctor",
+                version,
+                driverInstalled = driver.Installed,
+                driverStatus = driver.Status,
+                isPortableOs,
+                connectedCount = connected.Count,
+                favoritesCount,
+                autoDetachOnSleep,
+                healthy = driver.Installed
+            }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        }
+
+        return System.Text.Json.JsonSerializer.Serialize(new
+        {
+            mode = "status",
+            version,
+            driver = new { installed = driver.Installed, status = driver.Status },
+            connectedCount = connected.Count,
+            favoritesCount,
+            connected = connected.Select(d => new
+            {
+                port = d.Port,
+                serverIp = d.ServerIP,
+                busId = d.BusId,
+                vid = d.VendorId,
+                pid = d.ProductId,
+                serial = d.Serial,
+                description = d.Description
+            })
+        }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private static async Task<bool> TryHandleHeadlessCliAsync(string[] args)
+    {
+        bool disconnectAll = args.Any(a => a.Equals("--disconnect-all", StringComparison.OrdinalIgnoreCase));
+        bool quitApp = args.Any(a => a.Equals("--quit", StringComparison.OrdinalIgnoreCase) || a.Equals("--exit", StringComparison.OrdinalIgnoreCase));
+        bool statusCmd = args.Any(a => a.Equals("--status", StringComparison.OrdinalIgnoreCase));
+        bool doctorCmd = args.Any(a => a.Equals("--doctor", StringComparison.OrdinalIgnoreCase));
+        bool exportDiagCmd = args.Any(a => a.Equals("--export-diagnostics", StringComparison.OrdinalIgnoreCase));
+        string? exportDiagPath = null;
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--export-diagnostics", StringComparison.OrdinalIgnoreCase) && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            {
+                exportDiagPath = args[i + 1];
+                break;
+            }
+        }
+        bool jsonOut = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
+        string? pairHost = null;
+        string? pairCode = null;
+        for (int i = 0; i < args.Length - 2; i++)
+        {
+            if (args[i].Equals("--pair", StringComparison.OrdinalIgnoreCase))
+            {
+                pairHost = args[i + 1];
+                pairCode = args[i + 2];
+                break;
+            }
+        }
+        string? disconnectPort = null;
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--disconnect", StringComparison.OrdinalIgnoreCase))
+            {
+                disconnectPort = args[i + 1];
+                break;
+            }
+        }
+
+        if (!disconnectAll && !quitApp && !statusCmd && !doctorCmd && !exportDiagCmd && string.IsNullOrWhiteSpace(pairHost) && string.IsNullOrWhiteSpace(disconnectPort))
+            return false;
+
+        try
+        {
+            if ((statusCmd || doctorCmd || exportDiagCmd || !string.IsNullOrWhiteSpace(pairHost)) && !Console.IsOutputRedirected)
+            {
+                try { AttachConsole(-1); } catch { }
+            }
+
+            if (quitApp)
+            {
+                try
+                {
+                    if (EventWaitHandle.TryOpenExisting(GracefulExitEventName, out var exitEvent))
+                    {
+                        using (exitEvent)
+                            exitEvent.Set();
+                    }
+                }
+                catch { }
+            }
+            else if (disconnectAll)
+            {
+                try
+                {
+                    if (EventWaitHandle.TryOpenExisting(DisconnectAllEventName, out var disconnectEvent))
+                    {
+                        using (disconnectEvent)
+                            disconnectEvent.Set();
+                        await Task.Delay(75);
+                    }
+                }
+                catch { }
+            }
+
+            var services = new ServiceCollection();
+            ConfigureServices(services, suppressConsoleLogging: true);
+            using var sp = services.BuildServiceProvider();
+            sp.GetRequiredService<IEnvironmentService>().Initialize();
+            var logger = sp.GetRequiredService<ILoggerService>();
+            logger.Initialize();
+            sp.GetRequiredService<IConfigService>().Load();
+            var usbip = sp.GetRequiredService<IUsbipService>();
+
+            if (!string.IsNullOrWhiteSpace(pairHost) && !string.IsNullOrWhiteSpace(pairCode))
+            {
+                var pairSvc = new PairingClientService(sp.GetRequiredService<IConfigService>());
+                var (ok, entry, msg) = await pairSvc.PairWithServerAsync(pairHost, pairCode);
+                Console.WriteLine(ok ? $"Paired with {entry?.ServerName} ({entry?.Host})" : $"Pairing failed: {msg}");
+            }
+            else if (exportDiagCmd)
+            {
+                var env = sp.GetRequiredService<IEnvironmentService>();
+                var cfg = sp.GetRequiredService<IConfigService>().Load();
+                var drvSvc = sp.GetRequiredService<IDriverService>();
+                string drvStatus = drvSvc.GetDriverStatus();
+                var connected = await usbip.GetConnectedDevicesAsync();
+                var persistent = await usbip.GetKernelPersistentDevicesAsync();
+                var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "3.6.6";
+                var extraLines = new[]
+                {
+                    $"ReceiveMode: {cfg.DefaultReceiveMode}",
+                    $"AutoDetachOnSleep: {cfg.AutoDetachOnSleep}",
+                    $"LocalApiEnabled: {cfg.LocalApiEnabled}",
+                    $"EnforceSessionIsolation: {cfg.EnforceSessionIsolation}",
+                    $"FavoritesCount: {cfg.Favorites?.Count ?? 0}",
+                    $"PairedServersCount: {cfg.PairedServers?.Count ?? 0}"
+                };
+                string zipPath = KernelDiagnosticsService.ExportDiagnosticBundle(
+                    outputZipPath: exportDiagPath,
+                    recentUiLogs: null,
+                    driverStatusText: drvStatus,
+                    connectedDevices: connected,
+                    persistentDevices: persistent,
+                    logsDirectory: env.LogsPath,
+                    appVersion: ver,
+                    isPortableMode: env.IsPortableMode,
+                    extraSummaryLines: extraLines);
+                Console.WriteLine(jsonOut
+                    ? System.Text.Json.JsonSerializer.Serialize(new { zipPath })
+                    : zipPath);
+            }
+            else if (statusCmd || doctorCmd)
+            {
+                var cfg = sp.GetRequiredService<IConfigService>().Load();
+                var drvSvc = sp.GetRequiredService<IDriverService>();
+                var drv = new Models.DriverStatus
+                {
+                    Installed = await drvSvc.IsDriverInstalledAsync(),
+                    Status = drvSvc.GetDriverStatus()
+                };
+                var connected = await usbip.GetConnectedDevicesAsync();
+                var favCount = cfg.Favorites?.Count ?? 0;
+                var ver = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "3.6.6";
+                bool portable = false;
+                try
+                {
+                    using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control");
+                    portable = Convert.ToInt32(key?.GetValue("PortableOperatingSystem", 0)) != 0;
+                }
+                catch { }
+
+                if (jsonOut)
+                {
+                    Console.WriteLine(BuildHeadlessReportJson(doctorCmd, ver, drv, connected, favCount, cfg.AutoDetachOnSleep, portable));
+                }
+                else if (doctorCmd)
+                {
+                    Console.WriteLine($"USBAnywhere Doctor v{ver}");
+                    Console.WriteLine($"  Driver Installed : {drv.Installed} ({drv.Status})");
+                    Console.WriteLine($"  Portable OS (WTG): {portable}");
+                    Console.WriteLine($"  Connected Ports  : {connected.Count}");
+                    Console.WriteLine($"  Saved Favorites  : {favCount}");
+                    Console.WriteLine($"  Sleep AutoDetach : {cfg.AutoDetachOnSleep}");
+                }
+                else
+                {
+                    Console.WriteLine($"USBAnywhere v{ver} | Driver: {drv.Status} | Connected: {connected.Count} | Favorites: {favCount}");
+                    foreach (var d in connected)
+                        Console.WriteLine($"  Port {d.Port}: {d.ServerIP}/{d.BusId} ({d.VendorId}:{d.ProductId}) {d.Description}");
+                }
+            }
+            else if (disconnectAll || quitApp)
+            {
+                int detached = await usbip.DetachAllConnectedDevicesAsync();
+                logger.Info($"CLI headless {(quitApp ? "--quit" : "--disconnect-all")}: detached {detached} device(s).");
+            }
+            else if (!string.IsNullOrWhiteSpace(disconnectPort))
+            {
+                bool ok = await usbip.DetachDeviceAsync(disconnectPort.Trim());
+                logger.Info($"CLI headless --disconnect {disconnectPort}: {(ok ? "OK" : "FAILED")}.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[HeadlessCli] {ex.Message}");
+        }
+        finally
+        {
+            try { Console.Out.Flush(); } catch { }
+        }
+
+        return true;
+    }
+
+    private static void ConfigureServices(IServiceCollection services) =>
+        ConfigureServices(services, suppressConsoleLogging: false);
+
+    private static void ConfigureServices(IServiceCollection services, bool suppressConsoleLogging)
+    {
+        // Core infrastructure
+        services.AddSingleton<IEnvironmentService, EnvironmentService>();
+        services.AddSingleton<ILoggerService, LoggerService>();
+        services.AddSingleton<IConfigService, ConfigService>();
+
+        // Microsoft.Extensions.Logging (bridged to file logger for WinExe mode)
+        services.AddSingleton<ILoggerProvider, FileLoggerProvider>();
+        services.AddLogging(b =>
+        {
+            if (!suppressConsoleLogging)
+                b.AddConsole();
+            // FileLoggerProvider already registered as Singleton above
+            b.SetMinimumLevel(LogLevel.Information);
+        });
+
+        // Domain services
+        services.AddSingleton<IUsbipService, UsbipService>();
+        services.AddSingleton<IUpdateService, UpdateService>();
+        services.AddSingleton<IVpnService, VpnService>();
+        services.AddSingleton<IDriverService, DriverService>();
+        services.AddSingleton<IUsbIdsService, UsbIdsService>();
+        services.AddSingleton<ILocalizationService, LocalizationService>();
+        services.AddSingleton<IFavoritesService, FavoritesService>();
+        services.AddSingleton<IConnectionMonitorService, ConnectionMonitorService>();
+        services.AddSingleton<INetworkScanner, NetworkScanner>();
+        services.AddSingleton<INotificationService, NotificationService>();
+
+        // ViewModels
+        services.AddSingleton<MainViewModel>();
+
+        // UI
+        services.AddTransient<MainWindow>();
+    }
+
+    /// <summary>
+    /// Check if the current process is running with administrator privileges.
+    /// </summary>
+    private static bool IsRunningAsAdmin()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var principal = new WindowsPrincipal(identity);
+        return principal.IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { if (_ownsMutex) _mutex?.ReleaseMutex(); } catch { }
+        _mutex?.Dispose();
+        base.OnExit(e);
+    }
+}
+
