@@ -62,15 +62,18 @@ Generic USB/IP remains the right transport for arbitrary USB peripherals (3D pri
 
 ## 3.5 Virtual Gamepad Backend Strategy (2026 Trade Study & Pluggable Interface)
 
-Because Windows virtual gamepad drivers are fragmented in 2026 (`ViGEmBus` was archived Nov 2023; Sunshine's `Virtual HID Driver` requires a paid machine license as of Aug 2026), `EtherBus.Core` defines a clean **`IVirtualGamepadBackend`** abstraction so no single driver locks in the architecture:
+Why so many Windows virtual HID drivers went paid in 2026: **KMDF kernel drivers** (like `WinUHid` / VHF and `libvirtualhid`'s Windows driver) require an EV Code Signing certificate and Microsoft Hardware Dev Center attestation signing to load under Secure Boot. Meanwhile, `ViGEmBus` was archived in November 2023.
 
-| Backend | License / Status | Role in EtherBus |
-|---|---|---|
-| **Loopback USB/IP Virtual X360 Gadget** (`127.0.0.1` -> `usbip-win2` / Linux `vhci_hcd`) | 100% FOSS (reuses `usbip-win2` already shipped by EtherBus; zero paid/archived drivers) | **Primary target**, gated behind **Spike 002-A** below |
-| **Linux `/dev/uinput`** (`BUS_USB` `045e:028e` + `EV_FF` rumble) | Native Linux kernel subsystem (100% FOSS) | **Primary Linux backend** |
-| **`HIDMaestro`** (MIT, UMDF2 user-mode minidriver) | Active 2026 FOSS | **Secondary Windows backend** if Loopback USB/IP hits driver edge cases |
-| **`ViGEmBus`** (archived v1.22) | EOL / Free | **Optional detect-only compat fallback** when already installed; never bundled |
-| **Commercial / Paid Drivers** | Proprietary | **Explicitly rejected** under GNU GPL v3.0 constitution |
+To avoid vendor lock-in while staying 100% GNU GPL v3.0 / FOSS, `EtherBus.Core` defines a pure **`IVirtualGamepadBackend`** interface with explicit backend priority:
+
+| Backend | Driver Model & Signing | License / Cost | Role in EtherBus |
+|---|---|---|---|
+| **1. Loopback USB/IP Virtual X360 Gadget** (`127.0.0.1` -> `usbip-win2` / `vhci_hcd`) | Reuses signed `usbip-win2` UDE driver already shipped by EtherBus (no new driver, no local root cert) | **100% FOSS (GPL v3)** | **Primary target**, gated behind **Spike 002-A** below |
+| **2. `hifihedgehog/HIDMaestro`** | **UMDF2 user-mode minidriver** (`mshidumdf.sys` + `xinputhid`, shared memory, cannot BSOD, locally trusted cert, no `testsigning`) | **MIT (Active 2026)** | **Secondary Windows backend** (especially for DualSense / custom hardware profiles or if Loopback USB/IP hits UDE quirks) |
+| **3. Linux `/dev/uinput`** | Native Linux kernel subsystem (`BUS_USB` `045e:028e` + `EV_FF` rumble) | **100% FOSS (Kernel)** | **Primary Linux backend** |
+| **4. `ViGEmBus` v1.22** | Archived KMDF driver (pre-signed) | **EOL / Free** | **Optional detect-only compat fallback** when already installed; never bundled |
+| **`cgutman/WinUHid`** | KMDF VHF framework (MIT source, requires EV attestation signing for binaries) | **MIT (unsigned)** | **Not used directly** (signing burden) |
+| **`LizardByte/libvirtualhid`** | Commercial Windows driver (free `uinput` on Linux) | **Paid Windows license** | **Explicitly rejected** under GPL v3 constitution |
 
 ### Mandatory Feasibility Gate (Spike 002-A)
 Before implementing the Android UDP bridge or UI slot editor, a standalone spike MUST empirically verify on Windows 11 with our pinned signed `usbip-win2` driver:
