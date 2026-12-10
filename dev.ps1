@@ -5,7 +5,7 @@ Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("win-test", "win-build", "android-test", "android-build", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
+    [ValidateSet("win-test", "win-build", "win-publish", "android-test", "android-build", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
     [string]$Task = "test-all",
     [string]$ShieldIp = "10.10.30.175"
 )
@@ -39,6 +39,45 @@ function Invoke-WinBuild {
     Write-Host "=== [Windows] Building Release solution (.NET 10 LTS) ===" -ForegroundColor Cyan
     dotnet build $WinSlnx -c Release --nologo --verbosity minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+function Invoke-WinPublish {
+    $distDir = Join-Path $Root "dist\EtherBus-win-x64"
+    $zipPath = Join-Path $Root "dist\EtherBus-win-x64-portable.zip"
+    Remove-Item $distDir, $zipPath -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $distDir, (Join-Path $distDir "drivers") | Out-Null
+
+    Write-Host "=== [Windows] Publishing optimized ReadyToRun EtherBus.Service (no PDBs) ===" -ForegroundColor Cyan
+    dotnet publish (Join-Path $Root "windows\src\EtherBus.Service\EtherBus.Service.csproj") `
+        -c Release -r win-x64 --self-contained true `
+        -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false `
+        -o $distDir --nologo --verbosity minimal
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    Write-Host "=== [Windows] Publishing optimized ReadyToRun EtherBus.UI (no PDBs) ===" -ForegroundColor Cyan
+    dotnet publish (Join-Path $Root "windows\src\EtherBus.UI\EtherBus.UI.csproj") `
+        -c Release -r win-x64 --self-contained true `
+        -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:DebugType=none -p:DebugSymbols=false `
+        -o $distDir --nologo --verbosity minimal
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    # Copy verified usbip-win2 runtime binaries and drivers
+    $vendor = Join-Path $Root "windows\vendor\usbip-win2"
+    foreach ($f in @("usbip.exe", "libusbip.dll", "resources.dll", "devnode.exe", "usb.ids")) {
+        Copy-Item (Join-Path $vendor $f) $distDir -Force
+    }
+    Copy-Item (Join-Path $vendor "drivers\*") (Join-Path $distDir "drivers") -Force
+    Copy-Item (Join-Path $Root "windows\scripts\Install-EtherBus.ps1") $distDir -Force
+    Copy-Item (Join-Path $Root "windows\scripts\Uninstall-EtherBus.ps1") $distDir -Force
+    Copy-Item (Join-Path $Root "LICENSE") $distDir -Force
+
+    # Strip any stray PDBs
+    Get-ChildItem $distDir -Recurse -Filter "*.pdb" | Remove-Item -Force -ErrorAction SilentlyContinue
+
+    Compress-Archive -Path "$distDir\*" -DestinationPath $zipPath -Force
+    Write-Host "Published release folder : $distDir" -ForegroundColor Green
+    Write-Host "Published portable ZIP   : $zipPath" -ForegroundColor Green
 }
 
 function Invoke-AndroidTest {
@@ -123,8 +162,9 @@ function Invoke-Doctor {
 }
 
 switch ($Task) {
-    "win-test"      { Invoke-WinTest }
-    "win-build"     { Invoke-WinBuild }
+    "win-test"          { Invoke-WinTest }
+    "win-build"         { Invoke-WinBuild }
+    "win-publish"       { Invoke-WinPublish }
     "android-test"  { Invoke-AndroidTest }
     "android-build" { Invoke-AndroidBuild }
     "test-all"      { Invoke-WinTest; Invoke-AndroidTest }

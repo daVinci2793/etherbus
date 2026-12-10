@@ -1,5 +1,6 @@
 # Portable toolchain & local dev state
 .tools/
+dist/
 *.log
 USBAnywhere-Android/
 
