@@ -19,14 +19,35 @@
             <RowDefinition Height="34"/>
         </Grid.RowDefinitions>
 
-        <ui:TitleBar Grid.Row="0" Title="EtherBus" ShowMaximize="True" ShowMinimize="True" ShowClose="True">
+        <ui:TitleBar Grid.Row="0" ShowMaximize="True" ShowMinimize="True" ShowClose="True" Padding="0">
             <ui:TitleBar.Header>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Image Source="Assets/etherbus-icon-32.png" Width="18" Height="18" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="EtherBus" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center"/>
-                    <Border x:Name="badgeService" CornerRadius="4" Padding="8,2" Margin="12,0,0,0" Background="#1B263B" VerticalAlignment="Center"
+                    <!-- Tightly cropped vector Circuit-Bus EB glyph (viewBox 5.5..55.5 x 3.5..60.5) -->
+                    <Viewbox Width="16" Height="18" Margin="0,0,7,0" VerticalAlignment="Center" Stretch="Uniform">
+                        <Canvas Width="50" Height="57">
+                            <!-- Top Cobalt Loop -->
+                            <Path Data="M 14,8 L 39,8 A 10.25,10.25 0 0 1 39,28.5"
+                                  Stroke="#3B82F6" StrokeThickness="6.2" StrokeLineJoin="Round"/>
+                            <!-- Bottom Cobalt Loop -->
+                            <Path Data="M 14,49 L 39,49 A 10.25,10.25 0 0 0 39,28.5"
+                                  Stroke="#3B82F6" StrokeThickness="6.2" StrokeLineJoin="Round"/>
+                            <!-- Upper inner signal trace -->
+                            <Line X1="19" Y1="18.3" X2="38" Y2="18.3"
+                                  Stroke="#3B82F6" StrokeThickness="4.6" StrokeEndLineCap="Round"/>
+                            <!-- Middle Brushed Titanium bus trace -->
+                            <Path Data="M 14,25.3 L 38.5,25.3 Q 44,25.3 48,28.5 Q 44,31.7 38.5,31.7 L 14,31.7 Z"
+                                  Fill="#64748B"/>
+                            <!-- 3 Hollow Terminal Rings -->
+                            <Ellipse Canvas.Left="2.4" Canvas.Top="2.4" Width="11.2" Height="11.2" Stroke="#3B82F6" StrokeThickness="4.5"/>
+                            <Ellipse Canvas.Left="2.4" Canvas.Top="22.9" Width="11.2" Height="11.2" Stroke="#64748B" StrokeThickness="4.5"/>
+                            <Ellipse Canvas.Left="2.4" Canvas.Top="43.4" Width="11.2" Height="11.2" Stroke="#3B82F6" StrokeThickness="4.5"/>
+                        </Canvas>
+                    </Viewbox>
+                    <TextBlock Text="EtherBus" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"
+                               VerticalAlignment="Center" Margin="0,0,0,1.5"/>
+                    <Border x:Name="badgeService" CornerRadius="4" Padding="8,2" Margin="10,0,0,0" Background="#1B263B" VerticalAlignment="Center"
                             ToolTip="Connection status to the local EtherBus background daemon">
-                        <TextBlock x:Name="txtServiceBadge" Text="Connecting..." FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource StatusInfo}"/>
+                        <TextBlock x:Name="txtServiceBadge" Text="Connecting..." FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource StatusInfo}" VerticalAlignment="Center"/>
                     </Border>
                 </StackPanel>
             </ui:TitleBar.Header>
