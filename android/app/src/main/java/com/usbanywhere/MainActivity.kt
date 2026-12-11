@@ -85,16 +85,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        GamepadInputManager.handleMotionEvent(event)
-        return super.dispatchGenericMotionEvent(event)
-    }
-
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (SunshineHandoffManager.processKeyEvent(event)) {
             return true
         }
-        GamepadInputManager.handleKeyEvent(event)
         return super.dispatchKeyEvent(event)
     }
 

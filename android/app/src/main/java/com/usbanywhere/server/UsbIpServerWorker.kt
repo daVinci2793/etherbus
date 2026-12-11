@@ -30,6 +30,7 @@ class UsbIpServerWorker(
     @Volatile
     private var isRunning = true
     private var attachedBusId: String? = null
+    private var attachedConnection: UsbDeviceConnection? = null
 
     override fun run() {
         try {
@@ -75,6 +76,7 @@ class UsbIpServerWorker(
 
                             if (conn != null && dev != null) {
                                 attachedBusId = busId
+                                attachedConnection = conn
                                 dev.isAttached = true
                                 val refined = hostManager.refineDevice(busId, conn) ?: dev
                                 UsbIpPackets.writeRepImport(output, UsbIpConstants.USBIP_STATUS_OK, refined)
@@ -202,12 +204,17 @@ class UsbIpServerWorker(
         }
     }
 
+    @Synchronized
     fun close() {
         isRunning = false
-        attachedBusId?.let { busId ->
-            hostManager.connectedDevices.value.find { it.busId == busId }?.isAttached = false
-            hostManager.closeDevice(busId)
-            attachedBusId = null
+        val busId = attachedBusId
+        val conn = attachedConnection
+        attachedBusId = null
+        attachedConnection = null
+        if (busId != null) {
+            hostManager.closeDevice(busId, expectedConnection = conn)
+            hostManager.connectedDevices.value.find { it.busId == busId }?.isAttached =
+                hostManager.isDeviceAttached(busId)
         }
         try { socket.close() } catch (_: Exception) {}
         onClientDisconnected(this)

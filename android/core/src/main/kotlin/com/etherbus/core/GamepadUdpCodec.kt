@@ -55,6 +55,32 @@ object GamepadUdpCodec {
         )
     }
 
+    fun encodeInputFrameResult(
+        msgType: Byte,
+        slotIndex: Int,
+        sessionEpoch: Long,
+        sequenceNumber: Int,
+        buttons: Int,
+        leftTrigger: Int,
+        rightTrigger: Int,
+        lx: Short,
+        ly: Short,
+        rx: Short,
+        ry: Short,
+        sharedKey: ByteArray
+    ): CoreResult<ByteArray> {
+        if (sharedKey.size != 32)
+            return CoreResult.Fail("INVALID_KEY", "Shared key must be 32 bytes.")
+        if (slotIndex !in 1..4)
+            return CoreResult.Fail("INVALID_SLOT", "SlotIndex must be 1..4.")
+        return CoreResult.Ok(
+            encodeInputFrame(
+                msgType, slotIndex, sessionEpoch, sequenceNumber,
+                buttons, leftTrigger, rightTrigger, lx, ly, rx, ry, sharedKey
+            )
+        )
+    }
+
     fun encodeInputFrame(
         msgType: Byte,
         slotIndex: Int,

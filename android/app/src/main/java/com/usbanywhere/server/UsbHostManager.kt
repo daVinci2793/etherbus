@@ -110,10 +110,13 @@ class UsbHostManager private constructor(private val context: Context) {
          * Excludes USB Mass Storage devices (class 0x08) at either the device or interface
          * level so Android TV Adopted Storage SSDs are never exposed, prompted, or claimed.
          */
-        fun isMassStorageDevice(deviceClass: Int, interfaceClasses: List<Int>): Boolean {
-            if (deviceClass == UsbConstants.USB_CLASS_MASS_STORAGE) return true
-            return interfaceClasses.any { it == UsbConstants.USB_CLASS_MASS_STORAGE }
-        }
+        fun isMassStorageDevice(deviceClass: Int, interfaceClasses: List<Int>): Boolean =
+            !com.etherbus.core.UsbStoragePolicy.evaluateExportPolicy(
+                usbDeviceClass = deviceClass,
+                interfaceClasses = interfaceClasses,
+                isCatalogStorage = false,
+                isLocallyShared = false
+            ).allowedDefaultShare
     }
 
     /** Extra device-descriptor data that is only available once the device is opened. */
@@ -499,8 +502,14 @@ class UsbHostManager private constructor(private val context: Context) {
         currentAlt[busId]?.replaceAll { _, _ -> 0 }
     }
 
+    fun isDeviceAttached(busId: String): Boolean = activeConnections.containsKey(busId)
+
     @Synchronized
-    fun closeDevice(busId: String) {
+    fun closeDevice(busId: String, expectedConnection: UsbDeviceConnection? = null) {
+        if (expectedConnection != null && activeConnections[busId] !== expectedConnection) {
+            Log.d(TAG, "Ignoring stale closeDevice($busId): handle already owned by a newer worker")
+            return
+        }
         val conn = activeConnections.remove(busId)
         val claimed = claimedInterfaces.remove(busId)
         currentAlt.remove(busId)

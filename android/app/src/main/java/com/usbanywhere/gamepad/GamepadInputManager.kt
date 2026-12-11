@@ -34,7 +34,7 @@ object GamepadInputManager {
     val activeProfile: StateFlow<String> = _activeProfile.asStateFlow()
 
     private var simulationJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Default)
+    private val scope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
 
     fun handleMotionEvent(event: MotionEvent): Boolean {
         val isGamepad = (event.source and InputDevice.SOURCE_JOYSTICK != 0) ||

@@ -78,7 +78,7 @@ class UsbGamepadStreamManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeStreams = ConcurrentHashMap<String, Job>()
-    private val slotBindings = ConcurrentHashMap<String, BoundGamepadSlotSpec>()
+    private val slotBindings = ConcurrentHashMap<Int, BoundGamepadSlotSpec>()
     private var leaseWatchdogJob: Job? = null
 
     @Volatile private var targetHost: InetAddress? = null
@@ -87,7 +87,7 @@ class UsbGamepadStreamManager(private val context: Context) {
 
     fun isHardwareIdBound(vidHex: String, pidHex: String): Boolean {
         val key = "${vidHex.lowercase(Locale.US)}:${pidHex.lowercase(Locale.US)}"
-        return slotBindings.containsKey(key)
+        return slotBindings.values.any { it.hardwareId.equals(key, ignoreCase = true) }
     }
 
     @Synchronized
@@ -126,7 +126,7 @@ class UsbGamepadStreamManager(private val context: Context) {
                 targetPort = udpPort
                 sharedKey = key.copyOf()
                 for (slot in decision.nextSnapshot.slots) {
-                    slotBindings[slot.spec.hardwareId] = slot.spec
+                    slotBindings[slot.spec.slotIndex] = slot.spec
                 }
                 ensureLeaseWatchdogRunning()
                 reconcileDevices()
@@ -147,7 +147,7 @@ class UsbGamepadStreamManager(private val context: Context) {
                 targetPort = udpPort
                 sharedKey = key.copyOf()
                 for (slot in decision.nextSnapshot.slots) {
-                    slotBindings[slot.spec.hardwareId] = slot.spec
+                    slotBindings[slot.spec.slotIndex] = slot.spec
                 }
                 ensureLeaseWatchdogRunning()
                 Log.i(TAG, "Applied ${slotBindings.size} persistent gamepad slot binding(s) -> $targetIp:$udpPort (ttl=${leaseTtlMs}ms)")
@@ -381,11 +381,11 @@ class UsbGamepadStreamManager(private val context: Context) {
                         break
                     }
                     if (now - lastSentMs >= HEARTBEAT_INTERVAL_MS) {
-                        // Only heartbeat neutral state if inputs were held without any USB packet for > 2s (stale-input safety)
-                        val isStaleHeld = consecutiveReadErrors >= 40 &&
-                            (lastState.buttons != 0 || lastState.leftTrigger != 0 || lastState.rightTrigger != 0 ||
-                                kotlin.math.abs(lastState.leftStickX.toInt()) > 8000 || kotlin.math.abs(lastState.leftStickY.toInt()) > 8000)
-                        if (isStaleHeld) {
+                        val coreState = com.etherbus.core.DecodedXInputReport(
+                            lastState.buttons, lastState.leftTrigger, lastState.rightTrigger,
+                            lastState.leftStickX, lastState.leftStickY, lastState.rightStickX, lastState.rightStickY
+                        )
+                        if (com.etherbus.core.XInputReportParser.isStaleHeldInput(coreState, consecutiveReadErrors)) {
                             Log.w(TAG, "Stale held input detected on $hwId (slot $slotIndex); neutralizing.")
                             lastState = DecodedXInputReport(0, 0, 0, 0, 0, 0, 0)
                         }

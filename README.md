@@ -13,14 +13,15 @@ EtherBus is a functional-first, least-privilege architectural continuation and h
   - **Linux `systemd` Service** (`AddSystemd()`, Unix Domain Socket `/run/etherbus/control.sock`, native `usbip`, `/dev/uinput`).
   - **Ephemeral Sidecar Mode** (`--ephemeral --parent-pid <pid>`) for portable non-service desktop execution without duplicating backend code.
 - **Windows Fluent UI** (`net10.0-windows10.0.19041.0`, `asInvoker`, `WPF-UI 4.3.0`): Non-elevated Windows 11 Fluent desktop client (`Devices`, `Gamepads`, `Settings`).
-- **Android TV Server** (Kotlin / Jetpack Compose): 10-foot TV UI with Left `NavigationRail`, authoritative PC-leased **Persistent Virtual Gamepads** view (`UsbGamepadStreamManager` + `GamepadLeaseReducer`), NN/g Progressive Disclosure, and fail-closed Adopted Storage protection.
+- **Android Pure Core (`android:core`) + TV Shell (`android:app`, `com.etherbus.android`)**: Pure Kotlin JVM domain core (`CoreResult<T>`, `GamepadLeaseReducer`, `GamepadUdpCodec`, `XInputReportParser`, `UsbStoragePolicy`) paired with a 3-tab 10-foot Material 3 TV shell (`Server`, `Gamepad`, `Settings`), `AppContainer` DI, atomic USB handle ownership, fail-closed TLS, and Adopted Storage protection.
 
 ## Development (`dev.ps1`)
 
 ```powershell
 .\dev.ps1 doctor            # Verify portable toolchain (.NET 10, JDK 21, Android SDK, adb, scrcpy)
-.\dev.ps1 test-all          # Run all Windows (.NET 10 xUnit) and Android (JVM) unit tests
+.\dev.ps1 test-all          # Run all Windows (.NET 10 xUnit) and Android (:core + :app JVM) unit tests
 .\dev.ps1 win-publish       # Build optimized ReadyToRun Windows release + portable ZIP
+.\dev.ps1 win-msi           # Build WinGet-compliant WiX v5 MSI installer
 .\dev.ps1 android-publish   # Build R8-minified Android Release APK
 .\dev.ps1 linux-docker-test # Build and smoke-test EtherBus.Service in Linux Docker
 .\dev.ps1 adb-deploy        # Deploy APK to NVIDIA Shield TV
@@ -29,7 +30,11 @@ EtherBus is a functional-first, least-privilege architectural continuation and h
 
 ## SpecKit Specifications
 
-Engineering constitution and feature specifications live under `.specify\memory\constitution.md` and `specs\` (`001-persistent-gamepad-slots` complete; `002-symmetric-node-headless-hub` backlog seed).
+Engineering constitution and feature specifications live under `.specify\memory\constitution.md` and `specs\`:
+- `001-persistent-gamepad-slots`: Complete & hardware-verified
+- `002-symmetric-node-headless-hub`: Backlog seed (Linux/SBC USB Host + Protobuf/TLS 1.3 control plane)
+- `003-release-code-signing`: Backlog seed (BYOCA / AKV + OIDC + `dotnet/sign`)
+- `004-android-functional-core-hardening`: Pure Kotlin `android:core` refactor & security hardening
 
 ## License & Attribution
 

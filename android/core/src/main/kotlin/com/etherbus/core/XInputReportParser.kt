@@ -51,4 +51,25 @@ object XInputReportParser {
 
         return DecodedXInputReport(buttons, lt, rt, lx, ly, rx, ry)
     }
+
+    /**
+     * Pure safety predicate: returns true if a physical USB gamepad has stopped sending reports
+     * for at least [staleReadThreshold] consecutive reads while buttons, triggers, or sticks
+     * remain deflected beyond the resting deadzone.
+     */
+    fun isStaleHeldInput(
+        state: DecodedXInputReport,
+        consecutiveReadErrors: Int,
+        staleReadThreshold: Int = 40,
+        stickThreshold: Int = 8000
+    ): Boolean {
+        if (consecutiveReadErrors < staleReadThreshold) return false
+        return state.buttons != 0 ||
+            state.leftTrigger != 0 ||
+            state.rightTrigger != 0 ||
+            kotlin.math.abs(state.leftStickX.toInt()) > stickThreshold ||
+            kotlin.math.abs(state.leftStickY.toInt()) > stickThreshold ||
+            kotlin.math.abs(state.rightStickX.toInt()) > stickThreshold ||
+            kotlin.math.abs(state.rightStickY.toInt()) > stickThreshold
+    }
 }

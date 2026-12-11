@@ -48,10 +48,8 @@ import com.usbanywhere.theme.ElectricBlue
 import com.usbanywhere.theme.NeonCyan
 import com.usbanywhere.theme.NeonGreen
 import com.usbanywhere.theme.SurfaceDark
-import com.usbanywhere.ui.client.ClientTab
 import com.usbanywhere.ui.components.TvFocusHighlight
 import com.usbanywhere.ui.components.tvFocusRing
-import com.usbanywhere.ui.client.ClientViewModel
 import com.usbanywhere.ui.gamepad.GamepadTesterTab
 import com.usbanywhere.ui.server.ServerTab
 import com.usbanywhere.ui.server.ServerViewModel
@@ -60,7 +58,6 @@ import com.usbanywhere.ui.settings.SettingsViewModel
 
 enum class AppTab(val title: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
     SERVER("Server", Icons.Default.Usb),
-    CLIENT("Client", Icons.Default.Computer),
     GAMEPAD("Gamepad", Icons.Default.SportsEsports),
     SETTINGS("Settings", Icons.Default.Tune)
 }
@@ -70,7 +67,6 @@ enum class AppTab(val title: String, val icon: androidx.compose.ui.graphics.vect
 fun AppNavHost(
     isTvMode: Boolean = false,
     serverViewModel: ServerViewModel = viewModel(),
-    clientViewModel: ClientViewModel = viewModel(),
     settingsViewModel: SettingsViewModel = viewModel()
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -204,9 +200,8 @@ fun AppNavHost(
             ) {
                 when (selectedTab) {
                     0 -> ServerTab(viewModel = serverViewModel)
-                    1 -> ClientTab(viewModel = clientViewModel)
-                    2 -> GamepadTesterTab()
-                    3 -> SettingsTab(viewModel = settingsViewModel)
+                    1 -> GamepadTesterTab()
+                    2 -> SettingsTab(viewModel = settingsViewModel)
                 }
             }
         }

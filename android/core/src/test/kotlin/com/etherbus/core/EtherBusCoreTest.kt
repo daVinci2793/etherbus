@@ -53,4 +53,34 @@ class EtherBusCoreTest {
         assertTrue("2dc8:310b" in amb.ambiguousHardwareIds)
         assertTrue(amb.matchedByDeviceKey.isEmpty())
     }
+
+    @Test
+    fun coreResultAndStoragePolicy_failClosedOnInvalidInputAndUnsharedStorage() {
+        val badKey = GamepadUdpCodec.encodeInputFrameResult(
+            GamepadUdpCodec.MSG_STATE, 1, 1L, 1, 0, 0, 0, 0, 0, 0, 0, ByteArray(16)
+        )
+        assertTrue(badKey is CoreResult.Fail)
+        assertEquals("INVALID_KEY", (badKey as CoreResult.Fail).errorCode)
+
+        val storageBlocked = UsbStoragePolicy.evaluateExportPolicy(0x08, emptyList(), false, isLocallyShared = false)
+        assertEquals(false, storageBlocked.allowedDefaultShare)
+        assertEquals(false, storageBlocked.allowRemoteBind)
+
+        val storageOptIn = UsbStoragePolicy.evaluateExportPolicy(0x00, listOf(0x08), false, isLocallyShared = true)
+        assertEquals(false, storageOptIn.allowedDefaultShare)
+        assertEquals(true, storageOptIn.allowRemoteBind)
+
+        val gamepadAllowed = UsbStoragePolicy.evaluateExportPolicy(0xFF, listOf(0xFF), false, isLocallyShared = false)
+        assertEquals(true, gamepadAllowed.allowedDefaultShare)
+        assertEquals(true, gamepadAllowed.allowRemoteBind)
+    }
+
+    @Test
+    fun isStaleHeldInput_neutralizesOnlyWhenHeldPastThreshold() {
+        val heldStick = DecodedXInputReport(0, 0, 0, 20000, 0, 0, 0)
+        val restingNoise = DecodedXInputReport(0, 0, 0, -800, 150, 0, 0)
+        assertEquals(false, XInputReportParser.isStaleHeldInput(heldStick, consecutiveReadErrors = 10))
+        assertEquals(true, XInputReportParser.isStaleHeldInput(heldStick, consecutiveReadErrors = 40))
+        assertEquals(false, XInputReportParser.isStaleHeldInput(restingNoise, consecutiveReadErrors = 100))
+    }
 }

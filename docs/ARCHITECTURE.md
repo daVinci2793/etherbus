@@ -37,12 +37,18 @@ EtherBus separates **pure domain logic**, **privileged OS daemon execution**, an
 
 - Optional 0–4 persistent virtual slots managed inside `EtherBus.Service` via the pluggable `IVirtualGamepadBackend` interface:
   - **Windows primary**: `HIDMaestro` (MIT, UMDF2 user-mode minidriver, zero BSOD).
-  - **Linux primary**: Native `/dev/uinput` (`BUS_USB` `045e:028e` + `EV_FF` rumble) in pure `.NET 10` C#.
+  - **Linux primary**: Native `/dev/uinput` (`BUS_USB` `045e:028e`, `UI_ABS_SETUP` ranges, D-pad hats, and `EV_KEY` buttons) in pure `.NET 10` C#.
   - **Windows optional compat**: Detect-only `ViGEmBus` v1.22 fallback (never bundled).
 - Coexists cleanly with generic USB/IP (`usbip-win2` / `vhci_hcd`): any controller bound to a persistent slot is automatically excluded from raw USB/IP auto-attach.
 - When using Persistent Virtual Gamepad Slots alongside Sunshine/Moonlight, disable Moonlight's built-in USB driver and Sunshine's virtual gamepad creation to prevent duplicate Player 1 input.
 
 ## Android TV Server (`android/`)
 
-- **10-Foot Material 3 UI**: Left `NavigationRail` on TV, high-density horizontal device cards, `.tvFocusRing()` on every interactive element, and two-tier NN/g Progressive Disclosure on Settings.
-- **Safe Defaults**: Mass storage (`0x08`) and catalog-identified `STORAGE` devices default to `isShared = false`, are omitted from TCP `3241` `LIST`, and block remote `BIND` to protect Android TV Adopted Storage SSDs.
+Mirrors the same **Functional Core, Imperative Shell** architecture as `.NET`:
+
+- **`android:core` (`com.etherbus.core`, pure Kotlin JVM library)**: Zero `android.*` imports on its compile classpath. Contains `CoreResult<T>`, `GamepadLeaseReducer` (idempotent `NOOP_RENEW`, 35s TTL expiry, `FR-010` serial-number disambiguation), `GamepadUdpCodec` (HMAC-SHA256 56-byte input / 36-byte rumble), `XInputReportParser` (20-byte report decoder + stale held-input neutralization predicate), and `UsbStoragePolicy`.
+- **`android:app` (`com.etherbus.android`, imperative Android shell)**:
+  - **Explicit Dependency Wiring (`AppContainer`)** and structured concurrency (`SupervisorJob` / `lifecycleScope` cancelled cleanly in `onDestroy()`).
+  - **Atomic USB Handle Ownership**: `UsbHostManager.tryAcquireExclusiveDevice(busId)` + connection-identity-checked `closeDevice(busId, expectedConnection)` prevent concurrent `OP_REQ_IMPORT` workers from sharing or closing each other's handles.
+  - **Fail-Closed Security**: Platform-verified TLS (`TlsSocketFactoryHelper`, zero permissive trust managers), zero `REQUEST_INSTALL_PACKAGES`, and `UsbStoragePolicy`-enforced Adopted Storage isolation (`isShared = false` by default, omitted from `LIST`, remote `BIND` rejected for nonexistent or unshared storage devices).
+  - **10-Foot Material 3 TV UI**: Clean 3-tab Left `NavigationRail` (`Server`, `Gamepad`, `Settings`), high-density horizontal device cards, `.tvFocusRing()` on every interactive element, live read-only Persistent Virtual Gamepads telemetry view, and NN/g two-tier Progressive Disclosure on Settings.

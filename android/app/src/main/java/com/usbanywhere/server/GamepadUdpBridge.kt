@@ -79,7 +79,7 @@ class GamepadUdpBridge(
         isHeartbeat: Boolean = false
     ) {
         seq += 1
-        val payload = encodeInputFrame(
+        val res = com.etherbus.core.GamepadUdpCodec.encodeInputFrameResult(
             msgType = if (isHeartbeat) MSG_HEARTBEAT else MSG_STATE,
             slotIndex = slotIndex,
             sessionEpoch = sessionEpoch,
@@ -93,13 +93,14 @@ class GamepadUdpBridge(
             ry = ry,
             sharedKey = sharedKey
         )
+        val payload = res.getOrNull() ?: return
         socket.send(DatagramPacket(payload, payload.size, targetHost, targetPort))
     }
 
     @Synchronized
     fun sendDisconnect(slotIndex: Int) {
         seq += 1
-        val payload = encodeInputFrame(
+        val res = com.etherbus.core.GamepadUdpCodec.encodeInputFrameResult(
             msgType = MSG_DISCONNECT,
             slotIndex = slotIndex,
             sessionEpoch = sessionEpoch,
@@ -107,6 +108,7 @@ class GamepadUdpBridge(
             buttons = 0, leftTrigger = 0, rightTrigger = 0, lx = 0, ly = 0, rx = 0, ry = 0,
             sharedKey = sharedKey
         )
+        val payload = res.getOrNull() ?: return
         socket.send(DatagramPacket(payload, payload.size, targetHost, targetPort))
     }
 
