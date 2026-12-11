@@ -2,14 +2,24 @@ name: EtherBus CI
 
 on:
   push:
-    branches: [ main, fix/* ]
+    branches: [ main ]
   pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   windows-dotnet10:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
@@ -22,16 +32,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
       - name: Publish EtherBus.Service (linux-x64 systemd)
-        run: dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj -c Release -r linux-x64 --self-contained false --nologo
+        run: dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj -c Release -r linux-x64 --self-contained false -o publish-amd64 --nologo
+      - name: Validate Debian package build (amd64)
+        run: |
+          chmod +x packaging/debian/build-deb.sh
+          ./packaging/debian/build-deb.sh "0.0.0" "amd64" "publish-amd64" "dist-ci"
+          dpkg-deb --info dist-ci/*.deb
 
   android-tv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'

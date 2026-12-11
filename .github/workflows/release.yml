@@ -2,50 +2,105 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*.*.*'
+    branches: [ main ]
   workflow_dispatch:
     inputs:
-      version:
-        description: 'Release version without leading v (e.g. 1.2.0)'
+      tag:
+        description: 'Existing git tag to rebuild and publish (e.g. v1.3.0)'
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  resolve-version:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+      version: ${{ steps.rp.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        id: rp
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  resolve-release:
+    needs: [ release-please ]
+    if: >-
+      always() &&
+      (
+        (github.event_name == 'push' && needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
+        github.event_name == 'workflow_dispatch'
+      )
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.ver.outputs.version }}
-      tag: ${{ steps.ver.outputs.tag }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
-      - id: ver
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: resolve
         env:
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_VERSION: ${{ inputs.version }}
-          REF_NAME: ${{ github.ref_name }}
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            VER="$INPUT_VERSION"
-            TAG="v${VER}"
+            TAG="$INPUT_TAG"
           else
-            TAG="$REF_NAME"
-            VER="${TAG#v}"
+            TAG="$RP_TAG"
           fi
-          if ! printf '%s' "$VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "ERROR: Invalid SemVer '$VER' (expected X.Y.Z)." >&2
+
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "ERROR: Invalid tag '$TAG' (expected vX.Y.Z)." >&2
             exit 1
           fi
-          echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          VER="${TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VER"
+          if [ "$MAJOR" -gt 255 ] || [ "$MINOR" -gt 99 ] || [ "$PATCH" -gt 99 ]; then
+            echo "ERROR: Version '$VER' exceeds Windows MSI / Android versionCode bounds (major<=255, minor<100, patch<100)." >&2
+            exit 1
+          fi
+
+          git fetch --tags --force
+          SHA="$(git rev-parse "${TAG}^{commit}")"
+          if [ -z "$SHA" ]; then
+            echo "ERROR: Could not resolve commit SHA for tag '$TAG'." >&2
+            exit 1
+          fi
+
+          echo "Resolved release tag=$TAG version=$VER sha=$SHA"
+          {
+            echo "tag=${TAG}"
+            echo "version=${VER}"
+            echo "sha=${SHA}"
+          } >> "$GITHUB_OUTPUT"
 
   build-windows:
-    needs: resolve-version
+    needs: [ resolve-release ]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
@@ -53,37 +108,70 @@ jobs:
       - name: Run Windows xUnit tests
         run: dotnet test windows/tests/EtherBus.Tests/EtherBus.Tests.csproj -c Release --nologo
 
-      - name: Publish ReadyToRun Windows binaries
+      - name: Fetch and verify HIDMaestro.Core.dll (v2.4.2)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipUrl = "https://github.com/hifihedgehog/HIDMaestro/releases/download/v2.4.2/HIDMaestro-v2.4.2.zip"
+          $expectedZipSha = "3ad70c8e93a8984eb340faab3cbc72549432971cb8677b9c5eae5faa51a15f36"
+          $expectedDllSha = "ad4ca788f37a29cc4ef23e4d43e71f7352712cf7593afeee69580c2ead6072b0"
+
+          $stageDir = Join-Path $env:RUNNER_TEMP "hidmaestro"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          $zipPath = Join-Path $stageDir "HIDMaestro-v2.4.2.zip"
+          Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath
+
+          $actualZipSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualZipSha -ne $expectedZipSha) {
+            throw "HIDMaestro ZIP SHA-256 mismatch! Expected $expectedZipSha, got $actualZipSha"
+          }
+
+          Expand-Archive -Path $zipPath -DestinationPath $stageDir -Force
+          $dllPath = (Get-ChildItem -Path $stageDir -Recurse -Filter "HIDMaestro.Core.dll" | Select-Object -First 1).FullName
+          if (-not $dllPath) { throw "HIDMaestro.Core.dll not found inside HIDMaestro-v2.4.2.zip" }
+
+          $actualDllSha = (Get-FileHash -Path $dllPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualDllSha -ne $expectedDllSha) {
+            throw "HIDMaestro.Core.dll SHA-256 mismatch! Expected $expectedDllSha, got $actualDllSha"
+          }
+
+          New-Item -ItemType Directory -Force -Path ".tools\hidmaestro" | Out-Null
+          Copy-Item -Path $dllPath -Destination ".tools\hidmaestro\HIDMaestro.Core.dll" -Force
+          Write-Host "Verified HIDMaestro.Core.dll SHA-256: $actualDllSha"
+
+      - name: Publish ReadyToRun Windows binaries, portable ZIP, and WiX v5 MSI
         shell: pwsh
         env:
-          REL_VER: ${{ needs.resolve-version.outputs.version }}
+          REL_VER: ${{ needs.resolve-release.outputs.version }}
         run: |
+          $ErrorActionPreference = "Stop"
           $ver = $env:REL_VER
           $out = "dist\EtherBus-win-x64"
           New-Item -ItemType Directory -Force -Path "$out\drivers" | Out-Null
+
           dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true -p:DebugType=None -p:DebugSymbols=false -p:Version=$ver -o $out --nologo
           dotnet publish windows/src/EtherBus.UI/EtherBus.UI.csproj -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true -p:DebugType=None -p:DebugSymbols=false -p:Version=$ver -o $out --nologo
-          Copy-Item "windows\vendor\usbip-win2\*.exe", "windows\vendor\usbip-win2\*.dll", "windows\vendor\usbip-win2\usb.ids" $out -Force -ErrorAction SilentlyContinue
-          Copy-Item "windows\vendor\usbip-win2\drivers\*" "$out\drivers" -Force -ErrorAction SilentlyContinue
+
+          foreach ($f in @("usbip.exe", "libusbip.dll", "resources.dll", "devnode.exe", "usb.ids")) {
+            $src = Join-Path "windows\vendor\usbip-win2" $f
+            if (-not (Test-Path $src)) { throw "Missing required runtime asset: $src" }
+            Copy-Item $src $out -Force
+          }
+          Copy-Item "windows\vendor\usbip-win2\drivers\*" "$out\drivers" -Force
           Copy-Item "LICENSE", "windows\scripts\Install-EtherBus.ps1", "windows\scripts\Uninstall-EtherBus.ps1" $out -Force
+          Copy-Item ".tools\hidmaestro\HIDMaestro.Core.dll" $out -Force
+
+          Get-ChildItem $out -Recurse -Filter "*.pdb" | Remove-Item -Force -ErrorAction SilentlyContinue
           Compress-Archive -Path "$out\*" -DestinationPath "dist\EtherBus-v$ver-win-x64-portable.zip" -Force
 
-      - name: Build WiX v5 MSI installer
-        shell: pwsh
-        env:
-          REL_VER: ${{ needs.resolve-version.outputs.version }}
-        run: |
-          $ver = $env:REL_VER
-          $pub = (Resolve-Path "dist\EtherBus-win-x64").Path
-          if (Test-Path "$pub\HIDMaestro.Core.dll") {
-            dotnet build packaging/windows/EtherBus.Installer.wixproj -c Release `
-              -p:EtherBusVersion=$ver -p:PublishDir="$pub" --nologo
-            Copy-Item "packaging\windows\bin\Release\EtherBus-v$ver-win-x64.msi" "dist\" -Force
-          } else {
-            Write-Host "Note: HIDMaestro.Core.dll not present in CI runner; skipping MSI bundle (build locally via .\dev.ps1 win-msi)."
-          }
+          $pub = (Resolve-Path $out).Path
+          dotnet build packaging/windows/EtherBus.Installer.wixproj -c Release `
+            -p:EtherBusVersion=$ver -p:PublishDir="$pub" --nologo
+          $msiSrc = "packaging\windows\bin\Release\EtherBus-v$ver-win-x64.msi"
+          if (-not (Test-Path $msiSrc)) { throw "Expected WiX v5 MSI at $msiSrc" }
+          Copy-Item $msiSrc "dist\" -Force
 
       - uses: actions/upload-artifact@v7
         with:
@@ -91,9 +179,10 @@ jobs:
           path: |
             dist/EtherBus-v*-win-x64-portable.zip
             dist/EtherBus-v*-win-x64.msi
+          if-no-files-found: error
 
   build-linux-deb:
-    needs: resolve-version
+    needs: [ resolve-release ]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -104,6 +193,9 @@ jobs:
             deb_arch: arm64
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
@@ -112,18 +204,18 @@ jobs:
         run: |
           dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj \
             -c Release -r ${{ matrix.rid }} --self-contained false \
-            -p:Version=${{ needs.resolve-version.outputs.version }} \
+            -p:Version=${{ needs.resolve-release.outputs.version }} \
             -o publish-${{ matrix.deb_arch }} --nologo
 
       - name: Build & validate Debian package (${{ matrix.deb_arch }})
         run: |
           chmod +x packaging/debian/build-deb.sh
           ./packaging/debian/build-deb.sh \
-            "${{ needs.resolve-version.outputs.version }}" \
+            "${{ needs.resolve-release.outputs.version }}" \
             "${{ matrix.deb_arch }}" \
             "publish-${{ matrix.deb_arch }}" \
             "dist"
-          DEB="dist/etherbus-service_${{ needs.resolve-version.outputs.version }}-1_${{ matrix.deb_arch }}.deb"
+          DEB="dist/etherbus-service_${{ needs.resolve-release.outputs.version }}-1_${{ matrix.deb_arch }}.deb"
           dpkg-deb --info "$DEB"
           dpkg-deb --contents "$DEB"
 
@@ -131,69 +223,97 @@ jobs:
         with:
           name: linux-deb-${{ matrix.deb_arch }}
           path: dist/*.deb
+          if-no-files-found: error
 
   build-android:
-    needs: resolve-version
+    needs: [ resolve-release ]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Run Android JVM unit tests
+      - name: Run Android core & app JVM unit tests
         working-directory: android
-        run: chmod +x gradlew && ./gradlew testDebugUnitTest --no-daemon
+        run: chmod +x gradlew && ./gradlew :core:test :app:testDebugUnitTest --no-daemon --console=plain
 
-      - name: Assemble signed Android Release APK
+      - name: Assemble and verify signed Android Release APK
         working-directory: android
         env:
-          REL_VER: ${{ needs.resolve-version.outputs.version }}
+          REL_VER: ${{ needs.resolve-release.outputs.version }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "ERROR: Android signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required for signed release APKs." >&2
+            echo "ERROR: Android signing secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are required." >&2
             exit 1
           fi
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
-          ./gradlew assembleRelease -PversionName="$REL_VER" --no-daemon
-          mkdir -p ../dist
+          ./gradlew assembleRelease -PversionName="$REL_VER" --no-daemon --console=plain
           APK="app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK" ]; then
             echo "ERROR: Expected signed release APK at $APK" >&2
             exit 1
           fi
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in Android SDK build-tools." >&2
+            exit 1
+          fi
+          "$APKSIGNER" verify --print-certs "$APK"
+          mkdir -p ../dist
           cp "$APK" "../dist/EtherBus-v${REL_VER}-android-release.apk"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f android/app/release.keystore
 
       - uses: actions/upload-artifact@v7
         with:
           name: android-artifacts
           path: dist/*.apk
+          if-no-files-found: error
 
   publish-release:
-    needs: [resolve-version, build-windows, build-linux-deb, build-android]
+    needs: [ resolve-release, build-windows, build-linux-deb, build-android ]
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate and verify SHA256SUMS.txt
         working-directory: release-assets
-        run: sha256sum * > SHA256SUMS.txt
+        run: |
+          sha256sum -- * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          sha256sum -c SHA256SUMS.txt
+          ls -lh
 
-      - name: Create GitHub Release
+      - name: Upload assets and publish Draft GitHub Release atomically
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          REL_TAG: ${{ needs.resolve-version.outputs.tag }}
+          REL_TAG: ${{ needs.resolve-release.outputs.tag }}
         run: |
-          gh release create "$REL_TAG" release-assets/* \
-            --title "EtherBus $REL_TAG" \
-            --generate-notes
+          IS_DRAFT="$(gh release view "$REL_TAG" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
+          if [ "$IS_DRAFT" = "false" ]; then
+            echo "ERROR: Release $REL_TAG is already published; refusing to overwrite published assets." >&2
+            exit 1
+          fi
+          if [ "$IS_DRAFT" = "missing" ]; then
+            gh release create "$REL_TAG" --draft --title "EtherBus $REL_TAG" --generate-notes
+          fi
+          gh release upload "$REL_TAG" release-assets/* --clobber
+          gh release edit "$REL_TAG" --draft=false
+          echo "Published EtherBus $REL_TAG atomically!"

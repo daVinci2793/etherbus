@@ -11,8 +11,18 @@ android {
         applicationId = "com.etherbus.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 16
-        versionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2.1"
+        val resolvedVersionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2.2" // x-release-please-version
+        val semverParts = resolvedVersionName.split(".").mapNotNull { it.toIntOrNull() }
+        val derivedVersionCode = if (semverParts.size == 3) {
+            require(semverParts[0] in 0..210000 && semverParts[1] in 0..99 && semverParts[2] in 0..99) {
+                "SemVer '$resolvedVersionName' exceeds Android versionCode bounds (minor/patch must be < 100)."
+            }
+            semverParts[0] * 10000 + semverParts[1] * 100 + semverParts[2]
+        } else {
+            16
+        }
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: derivedVersionCode
+        versionName = resolvedVersionName
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
         }
