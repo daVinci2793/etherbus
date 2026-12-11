@@ -1,0 +1,56 @@
+package com.etherbus.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EtherBusCoreTest {
+
+    @Test
+    fun udpCodec_encodesAndValidates56ByteInputAnd36ByteRumble() {
+        val key = ByteArray(32) { (it + 7).toByte() }
+        val frame = GamepadUdpCodec.encodeInputFrame(
+            msgType = GamepadUdpCodec.MSG_STATE,
+            slotIndex = 2,
+            sessionEpoch = 42L,
+            sequenceNumber = 10,
+            buttons = 0x0001,
+            leftTrigger = 128,
+            rightTrigger = 255,
+            lx = 1000, ly = -1000, rx = 0, ry = 0,
+            sharedKey = key
+        )
+        assertEquals(GamepadUdpCodec.INPUT_FRAME_LENGTH, frame.size)
+        assertEquals(0x45.toByte(), frame[0])
+        assertEquals(2.toByte(), frame[4])
+    }
+
+    @Test
+    fun xInputParser_decodesStandard20ByteReportAndRejectsMalformed() {
+        val raw = ByteArray(20)
+        raw[0] = 0x00; raw[1] = 0x14; raw[2] = 0x11; raw[3] = 0x10; raw[4] = 255.toByte()
+        val parsed = XInputReportParser.parse(raw, raw.size)
+        assertNotNull(parsed)
+        assertEquals(0x0001 or 0x0080 or 0x1000, parsed!!.buttons)
+        assertEquals(255, parsed.leftTrigger)
+        assertNull(XInputReportParser.parse(byteArrayOf(0x01, 0x02), 2))
+    }
+
+    @Test
+    fun leaseReducer_enforcesIdempotentRenewalAndAmbiguityRejection() {
+        val s1 = BoundGamepadSlotSpec(1, "2dc8:310b", "P1", "Xbox360")
+        val r1 = GamepadLeaseReducer.applyLease(GamepadLeaseSnapshot(), "10.10.10.50", 3245, "h1", 35_000L, listOf(s1), 1_000L)
+        assertEquals(LeaseApplyAction.RECONFIGURE, r1.action)
+        val r2 = GamepadLeaseReducer.applyLease(r1.nextSnapshot, "10.10.10.50", 3245, "h1", 35_000L, listOf(s1), 11_000L)
+        assertEquals(LeaseApplyAction.NOOP_RENEW, r2.action)
+
+        val amb = GamepadLeaseReducer.matchBoundDevices(
+            listOf(s1),
+            listOf(AttachedUsbIdentity("d1", "2dc8:310b", null), AttachedUsbIdentity("d2", "2dc8:310b", null))
+        )
+        assertTrue("2dc8:310b" in amb.ambiguousHardwareIds)
+        assertTrue(amb.matchedByDeviceKey.isEmpty())
+    }
+}

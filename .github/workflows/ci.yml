@@ -36,6 +36,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-      - name: Run Android JVM unit tests & build Debug APK
+      - name: Run Android pure core & app JVM unit tests and build Debug APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew testDebugUnitTest assembleDebug --no-daemon --console=plain
+        run: chmod +x gradlew && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain

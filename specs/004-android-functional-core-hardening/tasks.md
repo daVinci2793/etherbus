@@ -8,9 +8,9 @@
 - [x] T005 Add unit tests covering TLS fail-closed behavior and stale-input/lease teardown
 
 ## Phase 2: Pure JVM Functional Core (`android:core`)
-- [ ] T006 Add `android:core` pure Kotlin JVM Gradle module (`settings.gradle.kts`, `core/build.gradle.kts`)
-- [ ] T007 Migrate `GamepadLeaseReducer`, `XInputReportParser`, `GamepadUdpCodec`, and `UsbCategoryClassifier` into `android:core` with zero `android.*` imports
-- [ ] T008 Migrate & expand pure JVM unit tests in `android/core/src/test`
+- [x] T006 Add `android:core` pure Kotlin JVM Gradle module (`settings.gradle.kts`, `core/build.gradle.kts`)
+- [x] T007 Migrate `GamepadLeaseReducer`, `XInputReportParser`, `GamepadUdpCodec`, and `UsbCategoryClassifier` into `android:core` with zero `android.*` imports
+- [x] T008 Migrate & expand pure JVM unit tests in `android/core/src/test`
 
 ## Phase 3: Prune Dead Upstream Surface & Structured Concurrency
 - [ ] T009 Retire broken `ClientTab` from `AppNavHost.kt` and remove dead orphaned files (`IsochronousJitterBuffer.kt`, `FfbJitterGuard.kt`, legacy simulator/audio bloat)

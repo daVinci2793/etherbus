@@ -90,7 +90,7 @@ function Invoke-AndroidTest {
     Write-Host "=== [Android] Running JVM unit tests ===" -ForegroundColor Cyan
     Push-Location $AndroidDir
     try {
-        & .\gradlew.bat testDebugUnitTest --no-daemon --console=plain
+        & .\gradlew.bat :core:test :app:testDebugUnitTest --no-daemon --console=plain
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } finally {
         Pop-Location

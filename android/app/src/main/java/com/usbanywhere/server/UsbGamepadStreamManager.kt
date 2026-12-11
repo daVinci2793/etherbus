@@ -70,41 +70,10 @@ class UsbGamepadStreamManager(private val context: Context) {
          * [4]=LT, [5]=RT, [6..7]=LX, [8..9]=LY, [10..11]=RX, [12..13]=RY.
          * Maps buttons into EtherBus's canonical bitmask matching Windows/Linux backends.
          */
-        fun parseXInputReport(data: ByteArray, length: Int): DecodedXInputReport? {
-            if (length < 14) return null
-            if (data[0] != 0x00.toByte() || data[1] != 0x14.toByte()) return null
-
-            val b2 = data[2].toInt() and 0xFF
-            val b3 = data[3].toInt() and 0xFF
-
-            var buttons = 0
-            // Face & shoulder buttons (byte 3)
-            if ((b3 and 0x10) != 0) buttons = buttons or 0x0001 // A
-            if ((b3 and 0x20) != 0) buttons = buttons or 0x0002 // B
-            if ((b3 and 0x40) != 0) buttons = buttons or 0x0004 // X
-            if ((b3 and 0x80) != 0) buttons = buttons or 0x0008 // Y
-            if ((b3 and 0x01) != 0) buttons = buttons or 0x0010 // LB
-            if ((b3 and 0x02) != 0) buttons = buttons or 0x0020 // RB
-            if ((b3 and 0x04) != 0) buttons = buttons or 0x0100 // Guide
-            // Start, Back, Stick clicks, D-Pad (byte 2)
-            if ((b2 and 0x20) != 0) buttons = buttons or 0x0040 // Back
-            if ((b2 and 0x10) != 0) buttons = buttons or 0x0080 // Start
-            if ((b2 and 0x40) != 0) buttons = buttons or 0x0200 // LS
-            if ((b2 and 0x80) != 0) buttons = buttons or 0x0400 // RS
-            if ((b2 and 0x01) != 0) buttons = buttons or 0x1000 // D-Pad Up
-            if ((b2 and 0x02) != 0) buttons = buttons or 0x2000 // D-Pad Down
-            if ((b2 and 0x04) != 0) buttons = buttons or 0x4000 // D-Pad Left
-            if ((b2 and 0x08) != 0) buttons = buttons or 0x8000 // D-Pad Right
-
-            val lt = data[4].toInt() and 0xFF
-            val rt = data[5].toInt() and 0xFF
-            val lx = ((data[6].toInt() and 0xFF) or ((data[7].toInt() and 0xFF) shl 8)).toShort()
-            val ly = ((data[8].toInt() and 0xFF) or ((data[9].toInt() and 0xFF) shl 8)).toShort()
-            val rx = ((data[10].toInt() and 0xFF) or ((data[11].toInt() and 0xFF) shl 8)).toShort()
-            val ry = ((data[12].toInt() and 0xFF) or ((data[13].toInt() and 0xFF) shl 8)).toShort()
-
-            return DecodedXInputReport(buttons, lt, rt, lx, ly, rx, ry)
-        }
+        fun parseXInputReport(data: ByteArray, length: Int): DecodedXInputReport? =
+            com.etherbus.core.XInputReportParser.parse(data, length)?.let {
+                DecodedXInputReport(it.buttons, it.leftTrigger, it.rightTrigger, it.leftStickX, it.leftStickY, it.rightStickX, it.rightStickY)
+            }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
