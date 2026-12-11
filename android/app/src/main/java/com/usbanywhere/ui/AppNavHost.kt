@@ -29,7 +29,14 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,13 +84,19 @@ fun AppNavHost(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "EtherBus",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.2.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        EtherBusGlyphMark(modifier = Modifier.size(26.dp))
+                        Text(
+                            text = "EtherBus",
+                            color = Color.White,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.4).sp
+                        )
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = SurfaceDark
@@ -206,5 +219,67 @@ fun AppNavHost(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun EtherBusGlyphMark(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val s = size.minDimension / 64f
+        val cobalt = Color(0xFF3B82F6)
+        val ice = Color(0xFFF8FAFC)
+        val loopStroke = Stroke(width = 6.2f * s)
+        val ringStroke = Stroke(width = 4.5f * s)
+
+        // Top cobalt loop
+        val topPath = Path().apply {
+            moveTo(19.5f * s, 11.5f * s)
+            lineTo(44.5f * s, 11.5f * s)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(34.25f * s, 11.5f * s, 54.75f * s, 32f * s),
+                startAngleDegrees = -90f,
+                sweepAngleDegrees = 180f,
+                forceMoveTo = false
+            )
+        }
+        drawPath(topPath, color = cobalt, style = loopStroke)
+
+        // Bottom cobalt loop
+        val botPath = Path().apply {
+            moveTo(19.5f * s, 52.5f * s)
+            lineTo(44.5f * s, 52.5f * s)
+            arcTo(
+                rect = androidx.compose.ui.geometry.Rect(34.25f * s, 32f * s, 54.75f * s, 52.5f * s),
+                startAngleDegrees = 90f,
+                sweepAngleDegrees = -180f,
+                forceMoveTo = false
+            )
+        }
+        drawPath(botPath, color = cobalt, style = loopStroke)
+
+        // Inner upper-loop horizontal bus bar
+        drawLine(
+            color = cobalt,
+            start = Offset(24.5f * s, 21.8f * s),
+            end = Offset(43.5f * s, 21.8f * s),
+            strokeWidth = 4.6f * s,
+            cap = StrokeCap.Round
+        )
+
+        // Middle ice-white tapered bus trace
+        val midPath = Path().apply {
+            moveTo(19.5f * s, 28.8f * s)
+            lineTo(44f * s, 28.8f * s)
+            quadraticTo(49.5f * s, 28.8f * s, 53.5f * s, 32f * s)
+            quadraticTo(49.5f * s, 35.2f * s, 44f * s, 35.2f * s)
+            lineTo(19.5f * s, 35.2f * s)
+            close()
+        }
+        drawPath(midPath, color = ice)
+
+        // Three hollow circular terminal pin nodes (100% transparent centers)
+        drawCircle(color = cobalt, radius = 5.6f * s, center = Offset(13.5f * s, 11.5f * s), style = ringStroke)
+        drawCircle(color = ice,    radius = 5.6f * s, center = Offset(13.5f * s, 32f * s),   style = ringStroke)
+        drawCircle(color = cobalt, radius = 5.6f * s, center = Offset(13.5f * s, 52.5f * s), style = ringStroke)
     }
 }
