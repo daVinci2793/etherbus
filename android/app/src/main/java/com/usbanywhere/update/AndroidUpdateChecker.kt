@@ -21,10 +21,10 @@ data class UpdateCheckResult(
 )
 
 object AndroidUpdateChecker {
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/oscarlosu-lab/USBAnywhere-Android/releases/latest"
+    private const val LATEST_RELEASE_API = "https://api.github.com/repos/daVinci2793/etherbus/releases/latest"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 30_000
-    private const val USER_AGENT = "USBAnywhere-Android-Updater/1.0"
+    private const val USER_AGENT = "EtherBus-Android-Updater/1.1"
 
     fun isAllowedDownloadUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false

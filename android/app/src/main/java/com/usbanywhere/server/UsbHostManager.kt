@@ -110,10 +110,13 @@ class UsbHostManager private constructor(private val context: Context) {
          * Excludes USB Mass Storage devices (class 0x08) at either the device or interface
          * level so Android TV Adopted Storage SSDs are never exposed, prompted, or claimed.
          */
-        fun isMassStorageDevice(deviceClass: Int, interfaceClasses: List<Int>): Boolean {
-            if (deviceClass == UsbConstants.USB_CLASS_MASS_STORAGE) return true
-            return interfaceClasses.any { it == UsbConstants.USB_CLASS_MASS_STORAGE }
-        }
+        fun isMassStorageDevice(deviceClass: Int, interfaceClasses: List<Int>): Boolean =
+            !com.etherbus.core.UsbStoragePolicy.evaluateExportPolicy(
+                usbDeviceClass = deviceClass,
+                interfaceClasses = interfaceClasses,
+                isCatalogStorage = false,
+                isLocallyShared = false
+            ).allowedDefaultShare
     }
 
     /** Extra device-descriptor data that is only available once the device is opened. */
@@ -204,9 +207,17 @@ class UsbHostManager private constructor(private val context: Context) {
                         if (remembered == true && !usbManager.hasPermission(device) &&
                             (AppPreferences.isAutostartOnUsb(this@UsbHostManager.context) || UsbIpServerService.serverStats.value.isRunning)
                         ) {
-                            val busId = busIdFor(device.deviceName, device.deviceId)
-                            Log.i(TAG, "Auto-requesting USB permission for remembered device $busId")
-                            requestPermission(busId)
+                            // Yield 1s so UsbPermissionTrampolineActivity ("Always open EtherBus") can grant
+                            // permission silently without spawning a duplicate/queued Android USB prompt.
+                            val devName = device.deviceName
+                            val busId = busIdFor(devName, device.deviceId)
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                val currentDev = usbManager.deviceList[devName]
+                                if (currentDev != null && !usbManager.hasPermission(currentDev)) {
+                                    Log.i(TAG, "Auto-requesting USB permission for remembered device $busId (trampoline did not grant)")
+                                    requestPermission(busId)
+                                }
+                            }, 1000L)
                         }
                     }
                 }
@@ -420,6 +431,19 @@ class UsbHostManager private constructor(private val context: Context) {
         usbManager.deviceList.values.firstOrNull { !isHub(it) && busIdFor(it.deviceName, it.deviceId) == busId }
 
     /**
+     * Atomically acquires exclusive ownership of a USB device for a single USB/IP worker.
+     * Returns null if another worker already holds an active connection for this busId.
+     */
+    @Synchronized
+    fun tryAcquireExclusiveDevice(busId: String): UsbDeviceConnection? {
+        if (activeConnections.containsKey(busId)) {
+            Log.w(TAG, "Refusing duplicate attach on $busId: already exclusively owned")
+            return null
+        }
+        return openDevice(busId)
+    }
+
+    /**
      * Opens USB connection and claims all interfaces (detaching Android's own drivers).
      */
     @Synchronized
@@ -486,8 +510,14 @@ class UsbHostManager private constructor(private val context: Context) {
         currentAlt[busId]?.replaceAll { _, _ -> 0 }
     }
 
+    fun isDeviceAttached(busId: String): Boolean = activeConnections.containsKey(busId)
+
     @Synchronized
-    fun closeDevice(busId: String) {
+    fun closeDevice(busId: String, expectedConnection: UsbDeviceConnection? = null) {
+        if (expectedConnection != null && activeConnections[busId] !== expectedConnection) {
+            Log.d(TAG, "Ignoring stale closeDevice($busId): handle already owned by a newer worker")
+            return
+        }
         val conn = activeConnections.remove(busId)
         val claimed = claimedInterfaces.remove(busId)
         currentAlt.remove(busId)

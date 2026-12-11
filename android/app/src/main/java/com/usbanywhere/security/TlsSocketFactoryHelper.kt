@@ -26,23 +26,16 @@ object TlsSocketFactoryHelper {
     private const val TAG = "TlsSocketFactoryHelper"
     const val TLS_PORT = 3243
 
-    private val permissiveTrustManager = arrayOf<TrustManager>(
-        object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-        }
-    )
-
     /**
-     * Creates an SSLContext configured for peer-to-peer encrypted tunnels.
+     * Creates a fail-closed SSLContext using the platform default trust store (OWASP MASVS-NETWORK-1 / RFC 8446).
+     * Never uses a permissive/no-op TrustManager; for peer-to-peer self-signed certs use createPinnedTlsContext().
      */
     fun createTlsContext(): SSLContext {
-        val protocols = listOf("TLSv1.3", "TLSv1.2", "TLS")
+        val protocols = listOf("TLSv1.3", "TLSv1.2")
         for (proto in protocols) {
             try {
                 val ctx = SSLContext.getInstance(proto)
-                ctx.init(null, permissiveTrustManager, SecureRandom())
+                ctx.init(null, null, SecureRandom())
                 return ctx
             } catch (e: Exception) {
                 try { Log.w(TAG, "Protocol $proto not available, trying next...") } catch (ign: Exception) {}

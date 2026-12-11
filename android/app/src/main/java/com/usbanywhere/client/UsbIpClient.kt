@@ -42,7 +42,7 @@ class UsbIpClient {
 
     private val isExplicitDisconnect = AtomicBoolean(false)
     private var socketMonitorJob: Job? = null
-    private val clientScope = CoroutineScope(Dispatchers.IO)
+    private val clientScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     private val _tunnelState = MutableStateFlow(TunnelState.DISCONNECTED)
     val tunnelState: StateFlow<TunnelState> = _tunnelState.asStateFlow()

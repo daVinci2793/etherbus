@@ -175,6 +175,9 @@ public sealed class GamepadSlotWorker : BackgroundService
                     configHash,
                     leaseTtlMs = LeaseTtlMs,
                     bindings
+                }, new System.Text.Json.JsonSerializerOptions
+                {
+                    DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
                 });
 
                 await using var stream = tcp.GetStream();

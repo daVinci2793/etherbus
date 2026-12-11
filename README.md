@@ -26,28 +26,28 @@ EtherBus shares physical USB peripherals across a local network using standard U
 
 ```powershell
 # Windows: silent MSI install (registers Session 0 EtherBusService, Firewall rule, and Start Menu shortcut)
-msiexec /i EtherBus-v1.1.1-win-x64.msi /qn /norestart
+msiexec /i EtherBus-v1.2.0-win-x64.msi /qn /norestart
 ```
 
 ```bash
 # Linux (Debian, Ubuntu, Raspberry Pi OS; use the arm64 package on Pi/SBC; requires dotnet-runtime-10.0)
-sudo apt update && sudo apt install ./etherbus-service_1.1.1-1_amd64.deb usbip
+sudo apt update && sudo apt install ./etherbus-service_1.2.0-1_amd64.deb usbip
 ```
 
 - **NVIDIA Shield / Android TV**: Download the release APK (`com.etherbus.android`) from GitHub Releases or track releases in Obtainium.
 
 ## Architecture
 
-- **`EtherBus.Core` (.NET 10)**: Self-contained pure domain library using explicit `Result<T>` types, immutable `ServiceSnapshot` state, and fast xUnit tests.
+- **`EtherBus.Core` (.NET 10) & `android:core` (Kotlin JVM)**: Self-contained domain libraries using explicit `Result<T>` / `CoreResult<T>` types and fast JVM/xUnit test suites.
 - **`EtherBus.Service`**: Headless background daemon (Windows Session 0 Service, Linux `systemd`, or managed sidecar) speaking over ACL-hardened Named Pipes or Unix Domain Sockets.
 - **`EtherBus.UI`**: Windows 11 Fluent desktop client running as a standard user account (`asInvoker`).
-- **Android TV Server (`com.etherbus.android`)**: 10-foot Material 3 TV app exporting local USB devices over USB/IP and streaming authenticated XInput frames; Mass Storage (`0x08`) drives stay local by default and require explicit opt-in on the host before sharing.
+- **Storage safety**: Android TV Mass Storage (`0x08`) drives stay local by default and require explicit opt-in on the host before sharing.
 
 ## Development (`dev.ps1`)
 
 ```powershell
 .\dev.ps1 doctor            # Verify portable toolchain (.NET 10, JDK 21, Android SDK, adb, scrcpy)
-.\dev.ps1 test-all          # Run all Windows (.NET 10 xUnit) and Android (JVM) unit tests
+.\dev.ps1 test-all          # Run all Windows (.NET 10 xUnit) and Android (:core + :app JVM) unit tests
 .\dev.ps1 win-publish       # Build ReadyToRun Windows release + portable ZIP
 .\dev.ps1 win-msi           # Build WinGet-compliant WiX v5 MSI installer
 .\dev.ps1 android-publish   # Build R8-minified Android Release APK

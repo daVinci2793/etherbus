@@ -22,6 +22,7 @@ import com.usbanywhere.protocol.UsbIpConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,12 +90,13 @@ class UsbIpServerService : Service() {
     private var tcpControlJob: Job? = null
     private var tcpControlSocket: ServerSocket? = null
     private var gamepadWatchJob: Job? = null
-    private val gamepadStreamManager by lazy { UsbGamepadStreamManager(applicationContext) }
+    private val container by lazy { com.usbanywhere.AppContainer(applicationContext) }
+    private val gamepadStreamManager get() = container.gamepadStreamManager
 
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO)
+    private val serviceScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -108,7 +110,7 @@ class UsbIpServerService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        hostManager = UsbHostManager.get(applicationContext)
+        hostManager = container.usbHostManager
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -129,6 +131,7 @@ class UsbIpServerService : Service() {
 
     override fun onDestroy() {
         stopServer()
+        serviceScope.cancel()
         releaseLocks()
         super.onDestroy()
     }
@@ -259,7 +262,7 @@ class UsbIpServerService : Service() {
 
                     val worker = UsbIpServerWorker(
                         socket = clientSocket,
-                        hostManager = UsbHostManager.get(applicationContext),
+                        hostManager = container.usbHostManager,
                         onPacketTransferred = { packets, bytes ->
                             totalPackets.addAndGet(packets)
                             totalBytes.addAndGet(bytes)
@@ -399,7 +402,7 @@ class UsbIpServerService : Service() {
                             val parts = line.split(" ", limit = 2)
                             val cmd = parts.firstOrNull()?.uppercase() ?: ""
                             val arg = parts.getOrNull(1)?.trim() ?: ""
-                            val hm = UsbHostManager.get(applicationContext)
+                            val hm = container.usbHostManager
                             val mutating = cmd == "BIND" || cmd == "UNBIND" || cmd == "PAIR" || cmd == "SET_POLICY" || cmd == "SET_GAMEPAD_SLOTS"
                             val response = if (mutating && !isTrustedControlPeer(client.inetAddress)) {
                                 Log.w(TAG, "Rejected $cmd from untrusted peer ${client.inetAddress}")
@@ -460,7 +463,7 @@ class UsbIpServerService : Service() {
                                             val slotIdx = item.optInt("slotIndex", 0)
                                             val label = item.optString("label", "Virtual Pad $slotIdx")
                                             val profile = item.optString("profile", "Xbox360")
-                                            val serial = item.optString("serial", "").trim().ifEmpty { null }
+                                            val serial = if (item.isNull("serial")) null else item.optString("serial", "").trim().ifEmpty { null }
                                             if (hw.isNotEmpty() && slotIdx in 1..4) {
                                                 list.add(BoundGamepadSlotSpec(slotIdx, hw, label, profile, serial))
                                             }
@@ -509,12 +512,22 @@ class UsbIpServerService : Service() {
                                         org.json.JSONObject().put("status", "ERROR").put("busid", arg).put("message", "Invalid BusId").toString()
                                     } else {
                                         val target = hm.connectedDevices.value.find { it.busId == arg }
-                                        if (target != null && target.category == com.usbanywhere.catalog.UsbCategory.STORAGE && !target.isShared) {
-                                            Log.w(TAG, "Blocked remote BIND on unshared storage device $arg")
-                                            org.json.JSONObject().put("status", "DENIED").put("busid", arg).put("message", "Storage device must be shared locally on host").toString()
+                                        if (target == null) {
+                                            org.json.JSONObject().put("status", "ERROR").put("busid", arg).put("message", "Device not found").toString()
                                         } else {
-                                            hm.setDeviceShared(arg, true)
-                                            org.json.JSONObject().put("status", "OK").put("busid", arg).toString()
+                                            val exportDecision = com.etherbus.core.UsbStoragePolicy.evaluateExportPolicy(
+                                                usbDeviceClass = target.deviceClass,
+                                                interfaceClasses = target.interfaces.map { iface -> iface.interfaceClass },
+                                                isCatalogStorage = target.category == com.usbanywhere.catalog.UsbCategory.STORAGE,
+                                                isLocallyShared = target.isShared
+                                            )
+                                            if (!exportDecision.allowRemoteBind) {
+                                                Log.w(TAG, "Blocked remote BIND on unshared storage device $arg: ${exportDecision.reason}")
+                                                org.json.JSONObject().put("status", "DENIED").put("busid", arg).put("message", "Storage device must be shared locally on host").toString()
+                                            } else {
+                                                hm.setDeviceShared(arg, true)
+                                                org.json.JSONObject().put("status", "OK").put("busid", arg).toString()
+                                            }
                                         }
                                     }
                                 }
@@ -593,7 +606,7 @@ class UsbIpServerService : Service() {
         stopUdpResponder()
         gamepadWatchJob?.cancel()
         gamepadWatchJob = null
-        gamepadStreamManager.stopAllStreams()
+        gamepadStreamManager.shutdown()
         acceptJob?.cancel()
         statsJob?.cancel()
         for (w in activeWorkers) {

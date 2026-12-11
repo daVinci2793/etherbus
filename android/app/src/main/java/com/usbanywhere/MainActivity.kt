@@ -11,6 +11,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -62,14 +63,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val appCtx = applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
+        lifecycleScope.launch(Dispatchers.IO) {
             com.usbanywhere.data.AppPreferences.syncComponentState(appCtx)
             UsbDeviceCatalog.initialize(appCtx)
         }
         SunshineHandoffManager.initialize(applicationContext)
 
         val isTv = isAndroidTv()
-        Log.i(TAG, "USBAnywhere initialized. Running on Android TV / 10-foot mode: $isTv")
+        Log.i(TAG, "EtherBus initialized. Running on Android TV / 10-foot mode: $isTv")
 
         setContent {
             applyScreenDimPolicy()
@@ -84,16 +85,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        GamepadInputManager.handleMotionEvent(event)
-        return super.dispatchGenericMotionEvent(event)
-    }
-
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (SunshineHandoffManager.processKeyEvent(event)) {
             return true
         }
-        GamepadInputManager.handleKeyEvent(event)
         return super.dispatchKeyEvent(event)
     }
 

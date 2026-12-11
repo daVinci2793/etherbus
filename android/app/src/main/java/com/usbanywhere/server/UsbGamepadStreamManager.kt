@@ -9,6 +9,7 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -69,46 +70,15 @@ class UsbGamepadStreamManager(private val context: Context) {
          * [4]=LT, [5]=RT, [6..7]=LX, [8..9]=LY, [10..11]=RX, [12..13]=RY.
          * Maps buttons into EtherBus's canonical bitmask matching Windows/Linux backends.
          */
-        fun parseXInputReport(data: ByteArray, length: Int): DecodedXInputReport? {
-            if (length < 14) return null
-            if (data[0] != 0x00.toByte() || data[1] != 0x14.toByte()) return null
-
-            val b2 = data[2].toInt() and 0xFF
-            val b3 = data[3].toInt() and 0xFF
-
-            var buttons = 0
-            // Face & shoulder buttons (byte 3)
-            if ((b3 and 0x10) != 0) buttons = buttons or 0x0001 // A
-            if ((b3 and 0x20) != 0) buttons = buttons or 0x0002 // B
-            if ((b3 and 0x40) != 0) buttons = buttons or 0x0004 // X
-            if ((b3 and 0x80) != 0) buttons = buttons or 0x0008 // Y
-            if ((b3 and 0x01) != 0) buttons = buttons or 0x0010 // LB
-            if ((b3 and 0x02) != 0) buttons = buttons or 0x0020 // RB
-            if ((b3 and 0x04) != 0) buttons = buttons or 0x0100 // Guide
-            // Start, Back, Stick clicks, D-Pad (byte 2)
-            if ((b2 and 0x20) != 0) buttons = buttons or 0x0040 // Back
-            if ((b2 and 0x10) != 0) buttons = buttons or 0x0080 // Start
-            if ((b2 and 0x40) != 0) buttons = buttons or 0x0200 // LS
-            if ((b2 and 0x80) != 0) buttons = buttons or 0x0400 // RS
-            if ((b2 and 0x01) != 0) buttons = buttons or 0x1000 // D-Pad Up
-            if ((b2 and 0x02) != 0) buttons = buttons or 0x2000 // D-Pad Down
-            if ((b2 and 0x04) != 0) buttons = buttons or 0x4000 // D-Pad Left
-            if ((b2 and 0x08) != 0) buttons = buttons or 0x8000 // D-Pad Right
-
-            val lt = data[4].toInt() and 0xFF
-            val rt = data[5].toInt() and 0xFF
-            val lx = ((data[6].toInt() and 0xFF) or ((data[7].toInt() and 0xFF) shl 8)).toShort()
-            val ly = ((data[8].toInt() and 0xFF) or ((data[9].toInt() and 0xFF) shl 8)).toShort()
-            val rx = ((data[10].toInt() and 0xFF) or ((data[11].toInt() and 0xFF) shl 8)).toShort()
-            val ry = ((data[12].toInt() and 0xFF) or ((data[13].toInt() and 0xFF) shl 8)).toShort()
-
-            return DecodedXInputReport(buttons, lt, rt, lx, ly, rx, ry)
-        }
+        fun parseXInputReport(data: ByteArray, length: Int): DecodedXInputReport? =
+            com.etherbus.core.XInputReportParser.parse(data, length)?.let {
+                DecodedXInputReport(it.buttons, it.leftTrigger, it.rightTrigger, it.leftStickX, it.leftStickY, it.rightStickX, it.rightStickY)
+            }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeStreams = ConcurrentHashMap<String, Job>()
-    private val slotBindings = ConcurrentHashMap<String, BoundGamepadSlotSpec>()
+    private val slotBindings = ConcurrentHashMap<Int, BoundGamepadSlotSpec>()
     private var leaseWatchdogJob: Job? = null
 
     @Volatile private var targetHost: InetAddress? = null
@@ -117,7 +87,7 @@ class UsbGamepadStreamManager(private val context: Context) {
 
     fun isHardwareIdBound(vidHex: String, pidHex: String): Boolean {
         val key = "${vidHex.lowercase(Locale.US)}:${pidHex.lowercase(Locale.US)}"
-        return slotBindings.containsKey(key)
+        return slotBindings.values.any { it.hardwareId.equals(key, ignoreCase = true) }
     }
 
     @Synchronized
@@ -156,7 +126,7 @@ class UsbGamepadStreamManager(private val context: Context) {
                 targetPort = udpPort
                 sharedKey = key.copyOf()
                 for (slot in decision.nextSnapshot.slots) {
-                    slotBindings[slot.spec.hardwareId] = slot.spec
+                    slotBindings[slot.spec.slotIndex] = slot.spec
                 }
                 ensureLeaseWatchdogRunning()
                 reconcileDevices()
@@ -177,7 +147,7 @@ class UsbGamepadStreamManager(private val context: Context) {
                 targetPort = udpPort
                 sharedKey = key.copyOf()
                 for (slot in decision.nextSnapshot.slots) {
-                    slotBindings[slot.spec.hardwareId] = slot.spec
+                    slotBindings[slot.spec.slotIndex] = slot.spec
                 }
                 ensureLeaseWatchdogRunning()
                 Log.i(TAG, "Applied ${slotBindings.size} persistent gamepad slot binding(s) -> $targetIp:$udpPort (ttl=${leaseTtlMs}ms)")
@@ -253,10 +223,11 @@ class UsbGamepadStreamManager(private val context: Context) {
                 }
                 continue
             }
-            val job = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 runDeviceStreamLoop(usbManager, dev, devKey, friendlyName, spec.slotIndex, host, targetPort, key)
             }
             activeStreams[devKey] = job
+            job.start()
         }
     }
 
@@ -376,10 +347,12 @@ class UsbGamepadStreamManager(private val context: Context) {
             val buf = ByteArray(maxOf(epIn.maxPacketSize, 32))
             var loggedFirstRead = false
             var loggedFirstTimeout = false
+            var consecutiveReadErrors = 0
             while (currentCoroutineContext().isActive) {
                 val read = conn.bulkTransfer(epIn, buf, buf.size, 50)
                 val now = System.currentTimeMillis()
                 if (read > 0) {
+                    consecutiveReadErrors = 0
                     if (!loggedFirstRead) {
                         loggedFirstRead = true
                         val hex = buf.take(minOf(read, 20)).joinToString(" ") { "%02X".format(it) }
@@ -397,11 +370,25 @@ class UsbGamepadStreamManager(private val context: Context) {
                         windowPackets += 1
                     }
                 } else {
+                    consecutiveReadErrors++
                     if (!loggedFirstTimeout) {
                         loggedFirstTimeout = true
                         Log.i(TAG, "USB IN read returned $read on $hwId (slot $slotIndex); waiting for controller reports...")
                     }
+                    // Verify physical USB device is still enumerated; if absent, break immediately to neutralize inputs
+                    if (consecutiveReadErrors % 10 == 0 && !usbManager.deviceList.containsKey(device.deviceName)) {
+                        Log.w(TAG, "USB device $hwId detached during read loop; neutralizing slot $slotIndex.")
+                        break
+                    }
                     if (now - lastSentMs >= HEARTBEAT_INTERVAL_MS) {
+                        val coreState = com.etherbus.core.DecodedXInputReport(
+                            lastState.buttons, lastState.leftTrigger, lastState.rightTrigger,
+                            lastState.leftStickX, lastState.leftStickY, lastState.rightStickX, lastState.rightStickY
+                        )
+                        if (com.etherbus.core.XInputReportParser.isStaleHeldInput(coreState, consecutiveReadErrors)) {
+                            Log.w(TAG, "Stale held input detected on $hwId (slot $slotIndex); neutralizing.")
+                            lastState = DecodedXInputReport(0, 0, 0, 0, 0, 0, 0)
+                        }
                         udpBridge.sendState(
                             slotIndex, lastState.buttons, lastState.leftTrigger, lastState.rightTrigger,
                             lastState.leftStickX, lastState.leftStickY, lastState.rightStickX, lastState.rightStickY,
@@ -482,8 +469,15 @@ class UsbGamepadStreamManager(private val context: Context) {
         activeStreams.clear()
     }
 
+    @Synchronized
     fun shutdown() {
+        leaseWatchdogJob?.cancel()
+        leaseWatchdogJob = null
         stopAllStreams()
+        slotBindings.clear()
+        targetHost = null
+        sharedKey = null
+        _leaseState.value = GamepadLeaseSnapshot()
         scope.cancel()
     }
 }

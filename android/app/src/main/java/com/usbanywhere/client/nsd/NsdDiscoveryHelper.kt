@@ -26,7 +26,7 @@ class NsdDiscoveryHelper(
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val isDiscovering = AtomicBoolean(false)
     private val resolveChannel = Channel<NsdServiceInfo>(capacity = Channel.UNLIMITED)
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     init {
         // Serialized consumer queue for resolveService calls to strictly prevent Android FAILURE_ALREADY_ACTIVE

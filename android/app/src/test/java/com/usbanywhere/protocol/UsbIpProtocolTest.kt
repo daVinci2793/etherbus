@@ -1,6 +1,5 @@
 package com.usbanywhere.protocol
 
-import com.usbanywhere.client.bridge.VirtualInputBridge
 import com.usbanywhere.data.UsbExportedDevice
 import com.usbanywhere.data.UsbInterfaceInfo
 import org.junit.Assert.assertEquals
@@ -131,26 +130,5 @@ class UsbIpProtocolTest {
         assertEquals(UsbIpConstants.USBIP_STATUS_OK, readStatus)
         assertEquals(payload.size, readLen)
         assertEquals(0x05.toByte(), readPayload[4])
-    }
-
-    @Test
-    fun testVirtualInputBridgeDecoding() {
-        val bridge = VirtualInputBridge()
-        // Generic HID report: 8 bytes (lx, ly, rx, ry, buttons, ...)
-        val report = byteArrayOf(
-            0x80.toByte(), // lx centered (128 -> 0f)
-            0x00.toByte(), // ly full up (0 -> -1f)
-            0x80.toByte(), // rx centered
-            0x80.toByte(), // ry centered
-            0x01.toByte(), // Button A pressed (bit 0)
-            0x00, 0x00, 0x00
-        )
-
-        val state = bridge.decodeHidReport(report)
-        assertNotNull(state)
-        assertEquals(0f, state.leftStickX, 0.01f)
-        assertEquals(-1f, state.leftStickY, 0.01f)
-        assertTrue(state.buttonA)
-        assertEquals(false, state.buttonB)
     }
 }

@@ -30,4 +30,4 @@ plugins {
 }
 
 rootProject.name = "EtherBus-Android"
-include(":app")
+include(":core", ":app")

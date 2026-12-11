@@ -1,0 +1,43 @@
+package com.etherbus.core
+
+data class UsbExportDecision(
+    val allowedDefaultShare: Boolean,
+    val allowRemoteBind: Boolean,
+    val reason: String
+)
+
+/**
+ * Pure JVM enforcement of Constitution Article III.1 (Adopted Storage & Mass Storage protection).
+ */
+object UsbStoragePolicy {
+    const val USB_CLASS_MASS_STORAGE = 0x08
+
+    fun evaluateExportPolicy(
+        usbDeviceClass: Int,
+        interfaceClasses: List<Int>,
+        isCatalogStorage: Boolean,
+        isLocallyShared: Boolean
+    ): UsbExportDecision {
+        val isStorage = isCatalogStorage ||
+            usbDeviceClass == USB_CLASS_MASS_STORAGE ||
+            interfaceClasses.any { it == USB_CLASS_MASS_STORAGE }
+
+        if (!isStorage) {
+            return UsbExportDecision(
+                allowedDefaultShare = true,
+                allowRemoteBind = true,
+                reason = "Non-storage peripheral eligible for default sharing."
+            )
+        }
+
+        return UsbExportDecision(
+            allowedDefaultShare = false,
+            allowRemoteBind = isLocallyShared,
+            reason = if (isLocallyShared) {
+                "Storage device explicitly opted in locally on host."
+            } else {
+                "Storage device blocked by fail-closed Adopted Storage policy (Article III.1)."
+            }
+        )
+    }
+}

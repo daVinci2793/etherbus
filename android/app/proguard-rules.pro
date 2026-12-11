@@ -30,16 +30,13 @@
 }
 
 # ------------------------------------------------------------------------------
-# USB/IP Binary Protocol, DTOs & Descriptors
-# (Must preserve binary field layout for Big-Endian network serialization)
+# USB/IP Binary Protocol & Core Data DTOs
+# (Preserve binary field layout for Big-Endian USB/IP serialization; allow R8 to strip unused legacy classes)
 # ------------------------------------------------------------------------------
 -keep class com.usbanywhere.protocol.** { *; }
 -keep class com.usbanywhere.data.** { *; }
 -keep class com.usbanywhere.catalog.** { *; }
--keep class com.usbanywhere.net.wan.** { *; }
--keep class com.usbanywhere.audio.** { *; }
--keep class com.usbanywhere.gamepad.** { *; }
--keep class com.usbanywhere.gaming.** { *; }
+-keep class com.etherbus.core.** { *; }
 
 # ------------------------------------------------------------------------------
 # Android System Components & Reflection Boundaries

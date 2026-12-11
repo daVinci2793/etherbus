@@ -1,6 +1,5 @@
 package com.usbanywhere.gamepad
 
-import com.usbanywhere.client.bridge.VirtualInputBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,21 +64,5 @@ class GamepadTrackerTest {
 
         // Average should recover smoothly to 500 Hz without being wrecked by the 1-second gap
         assertEquals(500.0, resumeStats.currentHz, 5.0)
-    }
-
-    @Test
-    fun testVirtualInputBridgeForwarding() {
-        val bridge = VirtualInputBridge()
-        // Report: LX=255 (full right), LY=0 (full up), RX=128, RY=128, buttons=0x01 (btnA)
-        val report = byteArrayOf(
-            255.toByte(), 0.toByte(), 128.toByte(), 128.toByte(),
-            0x01.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte()
-        )
-
-        val state = bridge.decodeHidReport(report)
-        assertTrue(state.leftStickX > 0.9f)
-        assertTrue(state.leftStickY < -0.9f)
-        assertTrue(state.buttonA)
-        assertEquals(false, state.buttonB)
     }
 }
