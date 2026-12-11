@@ -9,6 +9,7 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -253,10 +254,11 @@ class UsbGamepadStreamManager(private val context: Context) {
                 }
                 continue
             }
-            val job = scope.launch {
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 runDeviceStreamLoop(usbManager, dev, devKey, friendlyName, spec.slotIndex, host, targetPort, key)
             }
             activeStreams[devKey] = job
+            job.start()
         }
     }
 
@@ -376,10 +378,12 @@ class UsbGamepadStreamManager(private val context: Context) {
             val buf = ByteArray(maxOf(epIn.maxPacketSize, 32))
             var loggedFirstRead = false
             var loggedFirstTimeout = false
+            var consecutiveReadErrors = 0
             while (currentCoroutineContext().isActive) {
                 val read = conn.bulkTransfer(epIn, buf, buf.size, 50)
                 val now = System.currentTimeMillis()
                 if (read > 0) {
+                    consecutiveReadErrors = 0
                     if (!loggedFirstRead) {
                         loggedFirstRead = true
                         val hex = buf.take(minOf(read, 20)).joinToString(" ") { "%02X".format(it) }
@@ -397,11 +401,25 @@ class UsbGamepadStreamManager(private val context: Context) {
                         windowPackets += 1
                     }
                 } else {
+                    consecutiveReadErrors++
                     if (!loggedFirstTimeout) {
                         loggedFirstTimeout = true
                         Log.i(TAG, "USB IN read returned $read on $hwId (slot $slotIndex); waiting for controller reports...")
                     }
+                    // Verify physical USB device is still enumerated; if absent, break immediately to neutralize inputs
+                    if (consecutiveReadErrors % 10 == 0 && !usbManager.deviceList.containsKey(device.deviceName)) {
+                        Log.w(TAG, "USB device $hwId detached during read loop; neutralizing slot $slotIndex.")
+                        break
+                    }
                     if (now - lastSentMs >= HEARTBEAT_INTERVAL_MS) {
+                        // Only heartbeat neutral state if inputs were held without any USB packet for > 2s (stale-input safety)
+                        val isStaleHeld = consecutiveReadErrors >= 40 &&
+                            (lastState.buttons != 0 || lastState.leftTrigger != 0 || lastState.rightTrigger != 0 ||
+                                kotlin.math.abs(lastState.leftStickX.toInt()) > 8000 || kotlin.math.abs(lastState.leftStickY.toInt()) > 8000)
+                        if (isStaleHeld) {
+                            Log.w(TAG, "Stale held input detected on $hwId (slot $slotIndex); neutralizing.")
+                            lastState = DecodedXInputReport(0, 0, 0, 0, 0, 0, 0)
+                        }
                         udpBridge.sendState(
                             slotIndex, lastState.buttons, lastState.leftTrigger, lastState.rightTrigger,
                             lastState.leftStickX, lastState.leftStickY, lastState.rightStickX, lastState.rightStickY,
@@ -482,8 +500,15 @@ class UsbGamepadStreamManager(private val context: Context) {
         activeStreams.clear()
     }
 
+    @Synchronized
     fun shutdown() {
+        leaseWatchdogJob?.cancel()
+        leaseWatchdogJob = null
         stopAllStreams()
+        slotBindings.clear()
+        targetHost = null
+        sharedKey = null
+        _leaseState.value = GamepadLeaseSnapshot()
         scope.cancel()
     }
 }

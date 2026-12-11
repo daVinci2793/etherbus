@@ -94,7 +94,7 @@ class UsbIpServerService : Service() {
     private var nsdManager: NsdManager? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
 
-    private val serviceScope = CoroutineScope(Dispatchers.IO)
+    private val serviceScope = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -593,7 +593,7 @@ class UsbIpServerService : Service() {
         stopUdpResponder()
         gamepadWatchJob?.cancel()
         gamepadWatchJob = null
-        gamepadStreamManager.stopAllStreams()
+        gamepadStreamManager.shutdown()
         acceptJob?.cancel()
         statsJob?.cancel()
         for (w in activeWorkers) {

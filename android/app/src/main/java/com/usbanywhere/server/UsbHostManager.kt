@@ -420,6 +420,19 @@ class UsbHostManager private constructor(private val context: Context) {
         usbManager.deviceList.values.firstOrNull { !isHub(it) && busIdFor(it.deviceName, it.deviceId) == busId }
 
     /**
+     * Atomically acquires exclusive ownership of a USB device for a single USB/IP worker.
+     * Returns null if another worker already holds an active connection for this busId.
+     */
+    @Synchronized
+    fun tryAcquireExclusiveDevice(busId: String): UsbDeviceConnection? {
+        if (activeConnections.containsKey(busId)) {
+            Log.w(TAG, "Refusing duplicate attach on $busId: already exclusively owned")
+            return null
+        }
+        return openDevice(busId)
+    }
+
+    /**
      * Opens USB connection and claims all interfaces (detaching Android's own drivers).
      */
     @Synchronized

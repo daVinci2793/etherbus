@@ -71,7 +71,7 @@ class UsbIpServerWorker(
                             val dev = hostManager.connectedDevices.value.find { it.busId == busId }
                             // Enforce export policy & prevent duplicate concurrent attach of the same BusId
                             val claimedBySlot = dev != null && UsbGamepadStreamManager.getBoundSlotForHardwareId(dev.vendorHex, dev.productHex) != null
-                            val conn = if (dev != null && dev.isShared && !dev.isAttached && !claimedBySlot) hostManager.openDevice(busId) else null
+                            val conn = if (dev != null && dev.isShared && !claimedBySlot) hostManager.tryAcquireExclusiveDevice(busId) else null
 
                             if (conn != null && dev != null) {
                                 attachedBusId = busId
