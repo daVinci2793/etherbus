@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 260" width="960" height="260" role="img" aria-label="EtherBus GitHub Banner Dark">
+  <rect width="960" height="260" rx="14" fill="#070C18"/>
+
+  <!-- Subtle architectural & signal-engineering wireframes (Beziers, polar arcs, PCB elbows, crosshairs) -->
+  <g stroke="#1E293B" stroke-width="1" fill="none">
+    <!-- Structural baselines -->
+    <line x1="0" y1="52" x2="960" y2="52" opacity="0.45"/>
+    <line x1="0" y1="208" x2="960" y2="208" opacity="0.45"/>
+    <line x1="72" y1="0" x2="72" y2="260" opacity="0.4"/>
+    <line x1="636" y1="0" x2="636" y2="260" opacity="0.35"/>
+
+    <!-- Left subtle compass arc -->
+    <circle cx="-18" cy="130" r="118" opacity="0.42"/>
+
+    <!-- Right-side sweeping Bezier signal-bus curves -->
+    <path d="M 590 260 C 660 185, 725 148, 815 148 C 875 148, 915 112, 960 56" stroke="#2563EB" opacity="0.28" stroke-width="1.2"/>
+    <path d="M 618 260 C 685 198, 745 166, 825 166 C 885 166, 922 132, 960 88" stroke="#3B82F6" opacity="0.22" stroke-width="1.0"/>
+    <path d="M 648 260 C 712 212, 768 184, 838 184 C 892 184, 930 156, 960 120" stroke="#1E293B" opacity="0.65" stroke-width="1.0"/>
+
+    <!-- Concentric engineering polar arcs & diagonal datum -->
+    <circle cx="848" cy="148" r="76" opacity="0.55"/>
+    <circle cx="848" cy="148" r="116" stroke-dasharray="4 6" opacity="0.45"/>
+    <circle cx="848" cy="148" r="34" stroke="#3B82F6" opacity="0.25"/>
+    <line x1="752" y1="244" x2="948" y2="48" opacity="0.35"/>
+
+    <!-- Hairline PCB trace elbows & hollow terminal nodes -->
+    <path d="M 668 52 L 716 100 H 788" opacity="0.55"/>
+    <circle cx="791" cy="100" r="3" stroke="#3B82F6" opacity="0.45"/>
+    <path d="M 730 208 L 764 174 H 812" opacity="0.5"/>
+    <circle cx="815" cy="174" r="3" stroke="#60A5FA" opacity="0.45"/>
+
+    <!-- Precision registration crosshairs -->
+    <path d="M 843 148 H 853 M 848 143 V 153" stroke="#60A5FA" opacity="0.4"/>
+    <path d="M 631 52 H 641 M 636 47 V 57" opacity="0.6"/>
+    <path d="M 631 208 H 641 M 636 203 V 213" opacity="0.6"/>
+  </g>
+
+  <rect x="1" y="1" width="958" height="258" rx="13" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Tastefully left-justified lockup (anchored to x=72 structural datum) -->
+  <g transform="translate(40, 48) scale(1.52)">
+    <path d="M 41 35 H 64.5 A 9.5 9.5 0 0 1 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+    <path d="M 41 73 H 64.5 A 9.5 9.5 0 0 0 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+    <path d="M 45.5 44.5 H 63" fill="none" stroke="#3B82F6" stroke-width="3.4" stroke-linecap="round"/>
+    <rect x="45.5" y="42.8" width="4.5" height="3.4" fill="#3B82F6"/>
+    <path d="M 41 51.7 H 63.5 Q 68.5 51.7 71.8 54 Q 68.5 56.3 63.5 56.3 H 41 Z" fill="#F8FAFC"/>
+    <circle cx="36" cy="35" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+    <circle cx="36" cy="54" r="4.6" fill="none" stroke="#F8FAFC" stroke-width="3.6"/>
+    <circle cx="36" cy="73" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+  </g>
+
+  <text x="186" y="144" fill="#F8FAFC" font-family="'Space Grotesk', 'Segoe UI', system-ui, sans-serif" font-size="76" font-weight="700" letter-spacing="-1.8">EtherBus</text>
+  <text x="190" y="176" fill="#94A3B8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="15.5" font-weight="500" letter-spacing="3.4">OPEN-SOURCE USB OVER IP</text>
+</svg>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="28 28 52 52" width="128" height="128" role="img" aria-label="EtherBus Floating EB Glyph">
+  <path d="M 41 35 H 64.5 A 9.5 9.5 0 0 1 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+  <path d="M 41 73 H 64.5 A 9.5 9.5 0 0 0 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+  <path d="M 45.5 44.5 H 63" fill="none" stroke="#3B82F6" stroke-width="3.4" stroke-linecap="round"/>
+  <rect x="45.5" y="42.8" width="4.5" height="3.4" fill="#3B82F6"/>
+  <path d="M 41 51.7 H 63.5 Q 68.5 51.7 71.8 54 Q 68.5 56.3 63.5 56.3 H 41 Z" fill="#F8FAFC"/>
+  <circle cx="36" cy="35" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+  <circle cx="36" cy="54" r="4.6" fill="none" stroke="#F8FAFC" stroke-width="3.6"/>
+  <circle cx="36" cy="73" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+</svg>

@@ -1,42 +1,59 @@
-# EtherBus
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/branding/etherbus-banner-dark.svg">
+  <img alt="EtherBus - Open-Source USB over IP" src="docs/assets/branding/etherbus-banner-light.svg" width="100%">
+</picture>
 
-**Open-Source USB over IP for Windows, Linux, and Android TV.**
+EtherBus shares physical USB peripherals across a local network using standard USB/IP, and keeps virtual gamepads mounted on Windows and Linux so wireless controllers hold stable player slots across sleep and wake.
 
-EtherBus is a functional-first, least-privilege architectural continuation and hard fork of [`oscarlosu-lab/USBAnywhere`](https://github.com/oscarlosu-lab/USBAnywhere) and [`oscarlosu-lab/USBAnywhere-Android`](https://github.com/oscarlosu-lab/USBAnywhere-Android), licensed under **GNU GPL v3.0**.
+## How it works
+
+1. **Generic USB over IP (`TCP 3240`)**: Forwards USB Control, Bulk, Interrupt, and (through the Android `usbfs` JNI bridge) Isochronous transfers straight into native OS drivers (`usbip-win2` on Windows, `vhci_hcd` on Linux). Works with cameras, 3D printers, audio interfaces, DualSense and Switch Pro controllers, steering wheels, and opt-in storage.
+2. **Persistent Virtual Gamepad Slots (`UDP 3245`, optional)**: Mounts 1 to 4 virtual Xbox 360 controllers in Session 0 on Windows (**HIDMaestro** UMDF2, MIT) or `/dev/uinput` on Linux (axes, buttons, and D-pad). Physical USB XInput controllers stream HMAC-SHA256 authenticated input at their native polling rate while the virtual pads stay mounted across dock, sleep, and wake cycles.
+
+> **Network scope**: Standard USB/IP (`TCP 3240`) and the `TCP 3241` control channel run in plaintext. Use EtherBus on a trusted private LAN or over a WireGuard or Tailscale tunnel.
+
+## Platform Support
+
+| Platform | Role | Backends / Drivers | Packaging |
+|---|---|---|---|
+| **Windows 11 (x64)** | USB/IP Client + Persistent Gamepads | `usbip-win2` VHCI + `HIDMaestro` (UMDF2) | WiX v5 `.msi`, Portable `.zip` |
+| **Linux (x64 / arm64)** | USB/IP Client + Persistent Gamepads | Kernel `vhci_hcd` + `/dev/uinput` | Debian `.deb` (`systemd`), Docker |
+| **Android TV / Shield** | USB/IP Host + UDP XInput Producer | Native `usbfs` JNI + Direct `UsbManager` | Signed R8 Release `.apk` |
+
+*Planned: Headless Linux / Raspberry Pi USB Host mode and mutual-TLS control-plane encryption.*
+
+## Install
+
+```powershell
+# Windows: silent MSI install (registers Session 0 EtherBusService, Firewall rule, and Start Menu shortcut)
+msiexec /i EtherBus-v1.1.1-win-x64.msi /qn /norestart
+```
+
+```bash
+# Linux (Debian, Ubuntu, Raspberry Pi OS; use the arm64 package on Pi/SBC; requires dotnet-runtime-10.0)
+sudo apt update && sudo apt install ./etherbus-service_1.1.1-1_amd64.deb usbip
+```
+
+- **NVIDIA Shield / Android TV**: Download the release APK (`com.etherbus.android`) from GitHub Releases or track releases in Obtainium.
 
 ## Architecture
 
-- **`EtherBus.Core`** (`net10.0`): Pure functional domain core (`Result<T>`, immutable `ServiceSnapshot`, fail-closed `HardwareId` favorite resolution, deterministic VHCI sleep/stream reconciliation, `GamepadSlotRouter`, HMAC-SHA256 `GamepadUdpCodec`, bounded length-prefixed JSON IPC framing).
-- **`EtherBus.Service`** (`net10.0`): Cross-platform `.NET 10 LTS` daemon supporting:
-  - **Windows Service** (`EtherBusService`, Session 0, hardened `NamedPipeServerStreamAcl` on `\\.\pipe\EtherBus.Control.v1`, Win32 `PowerRegisterSuspendResumeNotification`).
-  - **Persistent Virtual Gamepad Slots**: Always-mounted OS virtual controllers via **HIDMaestro** (Windows UMDF2 user-mode, MIT) and **`/dev/uinput`** (Linux), driven over authenticated **UDP `3245`** (128-bit truncated HMAC-SHA256, verified up to 1,000 Hz with 0.00% loss across simultaneous co-op controllers).
-  - **Linux `systemd` Service** (`AddSystemd()`, Unix Domain Socket `/run/etherbus/control.sock`, native `usbip`, `/dev/uinput`).
-  - **Ephemeral Sidecar Mode** (`--ephemeral --parent-pid <pid>`) for portable non-service desktop execution without duplicating backend code.
-- **Windows Fluent UI** (`net10.0-windows10.0.19041.0`, `asInvoker`, `WPF-UI 4.3.0`): Non-elevated Windows 11 Fluent desktop client (`Devices`, `Gamepads`, `Settings`).
-- **Android TV Server** (Kotlin / Jetpack Compose): 10-foot TV UI with Left `NavigationRail`, authoritative PC-leased **Persistent Virtual Gamepads** view (`UsbGamepadStreamManager` + `GamepadLeaseReducer`), NN/g Progressive Disclosure, and fail-closed Adopted Storage protection.
+- **`EtherBus.Core` (.NET 10)**: Self-contained pure domain library using explicit `Result<T>` types, immutable `ServiceSnapshot` state, and fast xUnit tests.
+- **`EtherBus.Service`**: Headless background daemon (Windows Session 0 Service, Linux `systemd`, or managed sidecar) speaking over ACL-hardened Named Pipes or Unix Domain Sockets.
+- **`EtherBus.UI`**: Windows 11 Fluent desktop client running as a standard user account (`asInvoker`).
+- **Android TV Server (`com.etherbus.android`)**: 10-foot Material 3 TV app exporting local USB devices over USB/IP and streaming authenticated XInput frames; Mass Storage (`0x08`) drives stay local by default and require explicit opt-in on the host before sharing.
 
 ## Development (`dev.ps1`)
 
 ```powershell
 .\dev.ps1 doctor            # Verify portable toolchain (.NET 10, JDK 21, Android SDK, adb, scrcpy)
 .\dev.ps1 test-all          # Run all Windows (.NET 10 xUnit) and Android (JVM) unit tests
-.\dev.ps1 win-publish       # Build optimized ReadyToRun Windows release + portable ZIP
+.\dev.ps1 win-publish       # Build ReadyToRun Windows release + portable ZIP
+.\dev.ps1 win-msi           # Build WinGet-compliant WiX v5 MSI installer
 .\dev.ps1 android-publish   # Build R8-minified Android Release APK
 .\dev.ps1 linux-docker-test # Build and smoke-test EtherBus.Service in Linux Docker
-.\dev.ps1 adb-deploy        # Deploy APK to NVIDIA Shield TV
-.\dev.ps1 shield-mirror     # Mirror Shield TV via scrcpy
 ```
-
-## SpecKit Specifications
-
-Engineering constitution and feature specifications live under `.specify\memory\constitution.md` and `specs\` (`001-persistent-gamepad-slots` complete; `002-symmetric-node-headless-hub` backlog seed).
 
 ## License & Attribution
 
-Licensed under **GNU GPL v3.0** (see `LICENSE`).
-
-- **Upstream Origin**: Hard fork and architectural continuation of [`USBAnywhere`](https://github.com/oscarlosu-lab/USBAnywhere) and [`USBAnywhere-Android`](https://github.com/oscarlosu-lab/USBAnywhere-Android) by SnakeFoxu (`oscarlosu-lab`), originally licensed under GNU GPL v3.0.
-- **Third-Party Open-Source Components**:
-  - **HIDMaestro** (MIT License): User-mode UMDF2 virtual gamepad driver for Windows.
-  - **usbip-win2** (`vadimgrn/usbip-win2`, GNU GPL v3.0): Windows UDE/VHCI USB/IP client driver.
-  - **WPF-UI** (MIT License): Windows 11 Fluent UI controls for `EtherBus.UI`.
+Licensed under **GNU GPL v3.0** (see `LICENSE`). Fork and architectural continuation of [USBAnywhere](https://github.com/oscarlosu-lab/USBAnywhere) and [USBAnywhere-Android](https://github.com/oscarlosu-lab/USBAnywhere-Android) by SnakeFoxu (`oscarlosu-lab`). Uses HIDMaestro (MIT), usbip-win2 (GPL v3.0), and WPF-UI (MIT).

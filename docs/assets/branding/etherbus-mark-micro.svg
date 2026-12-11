@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img" aria-label="EtherBus Micro Icon">
+  <rect x="0" y="0" width="24" height="24" rx="5" fill="#0B1120"/>
+  <path d="M 8.2 5.5 H 14.8 A 3.25 3.25 0 0 1 14.8 12" fill="none" stroke="#3B82F6" stroke-width="2.1"/>
+  <path d="M 8.2 18.5 H 14.8 A 3.25 3.25 0 0 0 14.8 12" fill="none" stroke="#3B82F6" stroke-width="2.1"/>
+  <line x1="8.2" y1="12" x2="16.5" y2="12" stroke="#F8FAFC" stroke-width="2.1" stroke-linecap="round"/>
+  <circle cx="6" cy="5.5" r="1.9" fill="none" stroke="#3B82F6" stroke-width="1.5"/>
+  <circle cx="6" cy="12" r="1.9" fill="none" stroke="#F8FAFC" stroke-width="1.5"/>
+  <circle cx="6" cy="18.5" r="1.9" fill="none" stroke="#3B82F6" stroke-width="1.5"/>
+</svg>

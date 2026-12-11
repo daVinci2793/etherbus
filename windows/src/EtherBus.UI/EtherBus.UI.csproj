@@ -11,7 +11,13 @@
     <RootNamespace>EtherBus.UI</RootNamespace>
     <AssemblyName>EtherBus.UI</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\etherbus.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\etherbus.ico" />
+    <Resource Include="Assets\etherbus-icon-32.png" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="WPF-UI" />

@@ -10,16 +10,16 @@
                 <ui:ControlsDictionary />
             </ResourceDictionary.MergedDictionaries>
 
-            <SolidColorBrush x:Key="BgCanvas" Color="#111318"/>
-            <SolidColorBrush x:Key="BgPanel" Color="#191C24"/>
-            <SolidColorBrush x:Key="BgRow" Color="#14171E"/>
-            <SolidColorBrush x:Key="BorderSubtle" Color="#2A2F3D"/>
-            <SolidColorBrush x:Key="FgPrimary" Color="#F3F4F6"/>
-            <SolidColorBrush x:Key="FgSecondary" Color="#9CA3AF"/>
-            <SolidColorBrush x:Key="StatusOk" Color="#34D399"/>
+            <SolidColorBrush x:Key="BgCanvas" Color="#070C18"/>
+            <SolidColorBrush x:Key="BgPanel" Color="#0F172A"/>
+            <SolidColorBrush x:Key="BgRow" Color="#162033"/>
+            <SolidColorBrush x:Key="BorderSubtle" Color="#1E293B"/>
+            <SolidColorBrush x:Key="FgPrimary" Color="#F8FAFC"/>
+            <SolidColorBrush x:Key="FgSecondary" Color="#94A3B8"/>
+            <SolidColorBrush x:Key="StatusOk" Color="#22C55E"/>
             <SolidColorBrush x:Key="StatusInfo" Color="#60A5FA"/>
-            <SolidColorBrush x:Key="StatusWarn" Color="#FBBF24"/>
-            <SolidColorBrush x:Key="StatusErr" Color="#F87171"/>
+            <SolidColorBrush x:Key="StatusWarn" Color="#F59E0B"/>
+            <SolidColorBrush x:Key="StatusErr" Color="#EF4444"/>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

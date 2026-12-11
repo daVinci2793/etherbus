@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360" role="img" aria-label="EtherBus Android TV Leanback Banner">
+  <rect width="640" height="360" fill="#070C18"/>
+  <g stroke="#1E293B" stroke-width="1" fill="none">
+    <line x1="0" y1="68" x2="640" y2="68" opacity="0.45"/>
+    <line x1="0" y1="292" x2="640" y2="292" opacity="0.45"/>
+    <line x1="64" y1="0" x2="64" y2="360" opacity="0.4"/>
+    <line x1="476" y1="0" x2="476" y2="360" opacity="0.32"/>
+
+    <circle cx="-24" cy="180" r="115" opacity="0.4"/>
+
+    <!-- Sweeping Bezier signal-bus curves -->
+    <path d="M 380 360 C 445 278, 495 232, 568 232 C 602 232, 622 206, 640 174" stroke="#2563EB" opacity="0.3" stroke-width="1.2"/>
+    <path d="M 412 360 C 472 292, 518 252, 582 252 C 608 252, 626 232, 640 206" stroke="#3B82F6" opacity="0.22" stroke-width="1.0"/>
+    <path d="M 444 360 C 498 308, 538 274, 594 274 C 614 274, 628 258, 640 240" stroke="#1E293B" opacity="0.6" stroke-width="1.0"/>
+
+    <!-- Concentric polar arcs & diagonal datum -->
+    <circle cx="566" cy="116" r="64" opacity="0.5"/>
+    <circle cx="566" cy="116" r="98" stroke-dasharray="4 6" opacity="0.4"/>
+    <circle cx="566" cy="116" r="28" stroke="#3B82F6" opacity="0.25"/>
+    <line x1="494" y1="188" x2="640" y2="42" opacity="0.34"/>
+
+    <!-- PCB trace elbows & hollow terminal nodes -->
+    <path d="M 476 68 L 516 108 H 540" opacity="0.55"/>
+    <circle cx="543" cy="108" r="3" stroke="#3B82F6" opacity="0.5"/>
+    <path d="M 494 292 L 528 258 H 566" opacity="0.5"/>
+    <circle cx="569" cy="258" r="3" stroke="#60A5FA" opacity="0.5"/>
+
+    <!-- Registration crosshairs -->
+    <path d="M 561 116 H 571 M 566 111 V 121" stroke="#60A5FA" opacity="0.45"/>
+    <path d="M 471 68 H 481 M 476 63 V 73" opacity="0.6"/>
+    <path d="M 471 292 H 481 M 476 287 V 297" opacity="0.6"/>
+  </g>
+
+  <g transform="translate(34, 108) scale(1.38)">
+    <path d="M 41 35 H 64.5 A 9.5 9.5 0 0 1 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+    <path d="M 41 73 H 64.5 A 9.5 9.5 0 0 0 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+    <path d="M 45.5 44.5 H 63" fill="none" stroke="#3B82F6" stroke-width="3.4" stroke-linecap="round"/>
+    <rect x="45.5" y="42.8" width="4.5" height="3.4" fill="#3B82F6"/>
+    <path d="M 41 51.7 H 63.5 Q 68.5 51.7 71.8 54 Q 68.5 56.3 63.5 56.3 H 41 Z" fill="#F8FAFC"/>
+    <circle cx="36" cy="35" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+    <circle cx="36" cy="54" r="4.6" fill="none" stroke="#F8FAFC" stroke-width="3.6"/>
+    <circle cx="36" cy="73" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+  </g>
+
+  <text x="166" y="196" fill="#F8FAFC" font-family="'Space Grotesk', 'Segoe UI', system-ui, sans-serif" font-size="68" font-weight="700" letter-spacing="-1.6">EtherBus</text>
+  <text x="169" y="226" fill="#94A3B8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="14" font-weight="500" letter-spacing="3.0">OPEN-SOURCE USB OVER IP</text>
+</svg>

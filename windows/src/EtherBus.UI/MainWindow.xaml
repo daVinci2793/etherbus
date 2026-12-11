@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
         Title="EtherBus"
+        Icon="Assets/etherbus.ico"
         Height="720" Width="960"
         MinHeight="540" MinWidth="780"
         ExtendsContentIntoTitleBar="True"
@@ -21,7 +22,7 @@
         <ui:TitleBar Grid.Row="0" Title="EtherBus" ShowMaximize="True" ShowMinimize="True" ShowClose="True">
             <ui:TitleBar.Header>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <ui:SymbolIcon Symbol="UsbStick24" FontSize="16" Foreground="{DynamicResource StatusInfo}" Margin="0,0,8,0"/>
+                    <Image Source="Assets/etherbus-icon-32.png" Width="18" Height="18" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"/>
                     <TextBlock Text="EtherBus" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center"/>
                     <Border x:Name="badgeService" CornerRadius="4" Padding="8,2" Margin="12,0,0,0" Background="#1B263B" VerticalAlignment="Center"
                             ToolTip="Connection status to the local EtherBus background daemon">

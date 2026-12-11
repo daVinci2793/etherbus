@@ -20,6 +20,8 @@
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <!-- WinGet / Add & Remove Programs metadata -->
+    <Icon Id="EtherBusAppIcon.exe" SourceFile="..\..\windows\src\EtherBus.UI\Assets\etherbus.ico" />
+    <Property Id="ARPPRODUCTICON" Value="EtherBusAppIcon.exe" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/daVinci2793/etherbus" />
     <Property Id="ARPHELPLINK" Value="https://github.com/daVinci2793/etherbus/issues" />
     <Property Id="ARPCOMMENTS" Value="Open-Source USB over IP &amp; Persistent Virtual Gamepad Slots (GNU GPL v3.0)" />
@@ -100,6 +102,7 @@
                     Name="EtherBus"
                     Description="EtherBus - Open-Source USB over IP &amp; Persistent Virtual Gamepads"
                     WorkingDirectory="INSTALLFOLDER"
+                    Icon="EtherBusAppIcon.exe"
                     Advertise="yes" />
         </File>
       </Component>
