@@ -207,9 +207,17 @@ class UsbHostManager private constructor(private val context: Context) {
                         if (remembered == true && !usbManager.hasPermission(device) &&
                             (AppPreferences.isAutostartOnUsb(this@UsbHostManager.context) || UsbIpServerService.serverStats.value.isRunning)
                         ) {
-                            val busId = busIdFor(device.deviceName, device.deviceId)
-                            Log.i(TAG, "Auto-requesting USB permission for remembered device $busId")
-                            requestPermission(busId)
+                            // Yield 1s so UsbPermissionTrampolineActivity ("Always open EtherBus") can grant
+                            // permission silently without spawning a duplicate/queued Android USB prompt.
+                            val devName = device.deviceName
+                            val busId = busIdFor(devName, device.deviceId)
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                val currentDev = usbManager.deviceList[devName]
+                                if (currentDev != null && !usbManager.hasPermission(currentDev)) {
+                                    Log.i(TAG, "Auto-requesting USB permission for remembered device $busId (trampoline did not grant)")
+                                    requestPermission(busId)
+                                }
+                            }, 1000L)
                         }
                     }
                 }

@@ -463,7 +463,7 @@ class UsbIpServerService : Service() {
                                             val slotIdx = item.optInt("slotIndex", 0)
                                             val label = item.optString("label", "Virtual Pad $slotIdx")
                                             val profile = item.optString("profile", "Xbox360")
-                                            val serial = item.optString("serial", "").trim().ifEmpty { null }
+                                            val serial = if (item.isNull("serial")) null else item.optString("serial", "").trim().ifEmpty { null }
                                             if (hw.isNotEmpty() && slotIdx in 1..4) {
                                                 list.add(BoundGamepadSlotSpec(slotIdx, hw, label, profile, serial))
                                             }
