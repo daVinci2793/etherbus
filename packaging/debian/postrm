@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+case "$1" in
+    remove)
+        deb-systemd-helper mask etherbus.service >/dev/null || true
+        ;;
+    purge)
+        deb-systemd-helper purge etherbus.service >/dev/null || true
+        deb-systemd-helper unmask etherbus.service >/dev/null || true
+        rm -rf /var/lib/etherbus /etc/etherbus /run/etherbus
+        ;;
+esac
+if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload
+fi
+exit 0

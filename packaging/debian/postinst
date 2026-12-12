@@ -1,0 +1,25 @@
+#!/bin/sh
+set -e
+case "$1" in
+    configure)
+        if ! getent group etherbus >/dev/null; then
+            addgroup --system --quiet etherbus
+        fi
+        if command -v systemd-tmpfiles >/dev/null 2>&1; then
+            systemd-tmpfiles --create /usr/lib/tmpfiles.d/etherbus.conf
+        fi
+        deb-systemd-helper unmask etherbus.service >/dev/null || true
+        if [ -z "${2:-}" ]; then
+            deb-systemd-helper enable etherbus.service >/dev/null || true
+        else
+            deb-systemd-helper update-state etherbus.service >/dev/null || true
+        fi
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload
+            if systemctl is-enabled --quiet etherbus.service; then
+                deb-systemd-invoke restart etherbus.service || true
+            fi
+        fi
+        ;;
+esac
+exit 0
