@@ -1,67 +1,53 @@
-#Requires -RunAsAdministrator
+#Requires -Version 5.1
 <#
 .SYNOPSIS
-Installs EtherBus into C:\Program Files\EtherBus, installs the usbip-win2 VHCI driver,
-registers and starts EtherBusService (Session 0), and creates a Start Menu shortcut.
+Installs or upgrades EtherBus using a locally downloaded release MSI.
 #>
-$ErrorActionPreference = "Stop"
-$SourceDir = $PSScriptRoot
-$InstallDir = Join-Path $env:ProgramFiles "EtherBus"
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [string]$MsiPath,
+    [switch]$Quiet
+)
 
-Write-Host "=== Installing EtherBus to $InstallDir ===" -ForegroundColor Cyan
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
 
-# Stop existing service/UI cleanly if upgrading
-$existingSvc = Get-Service -Name "EtherBusService" -ErrorAction SilentlyContinue
-if ($existingSvc -and $existingSvc.Status -ne "Stopped") {
-    Write-Host "Stopping existing EtherBusService..."
-    Stop-Service -Name "EtherBusService" -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
+if (-not $MsiPath) {
+    $packages = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'EtherBus-*-win-x64.msi' -File)
+    if ($packages.Count -ne 1) {
+        throw 'Download the EtherBus release MSI and pass -MsiPath, or place exactly one release MSI beside this script.'
+    }
+    $MsiPath = $packages[0].FullName
+}
+$package = Get-Item -LiteralPath $MsiPath
+if ($package.PSIsContainer -or $package.Extension -ne '.msi') { throw 'MsiPath must identify an MSI file.' }
+
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$database = $view = $record = $null
+try {
+    $database = $installer.OpenDatabase($package.FullName, 0)
+    $view = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''UpgradeCode''')
+    $view.Execute()
+    $record = $view.Fetch()
+    if (-not $record -or $record.StringData(1) -ne '{E7B4C910-6A22-4F58-B8D3-2F49E1C0A111}') {
+        throw 'The selected MSI is not an EtherBus package.'
+    }
+}
+finally {
+    foreach ($comObject in @($record, $view, $database, $installer)) {
+        if ($null -ne $comObject) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($comObject) }
+    }
 }
 
-New-Item -ItemType Directory -Force -Path $InstallDir, (Join-Path $InstallDir "drivers") | Out-Null
-
-foreach ($f in @("EtherBus.Service.exe", "EtherBus.UI.exe", "HIDMaestro.Core.dll", "usbip.exe", "libusbip.dll", "resources.dll", "devnode.exe", "usb.ids", "LICENSE", "Uninstall-EtherBus.ps1")) {
-    $src = Join-Path $SourceDir $f
-    if (Test-Path $src) { Copy-Item $src $InstallDir -Force }
+if ($PSCmdlet.ShouldProcess($package.FullName, 'Install EtherBus with Windows Installer')) {
+    $arguments = '/i "{0}" /norestart' -f $package.FullName
+    if ($Quiet) { $arguments += ' /qn' }
+    $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList $arguments -PassThru -Wait
+    try {
+        $code = $process.ExitCode
+        if ($code -eq 3010) { Write-Warning 'Installation succeeded. Restart Windows to complete driver setup.' }
+        elseif ($code -ne 0) { throw "Windows Installer failed with exit code $code." }
+        exit $code
+    }
+    finally { $process.Dispose() }
 }
-Copy-Item (Join-Path $SourceDir "drivers\*") (Join-Path $InstallDir "drivers") -Force
-
-# Install signed usbip-win2 UDE virtual hub driver
-Write-Host "=== Installing usbip-win2 VHCI Driver ===" -ForegroundColor Cyan
-$udeInf = Join-Path $InstallDir "drivers\usbip2_ude.inf"
-$devnode = Join-Path $InstallDir "devnode.exe"
-pnputil.exe /add-driver $udeInf /install
-$existingHub = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains "ROOT\USBIP_WIN2\UDE" }
-if (-not $existingHub) {
-    & $devnode install $udeInf "ROOT\USBIP_WIN2\UDE"
-} else {
-    Write-Host "ROOT\USBIP_WIN2\UDE virtual hub already present." -ForegroundColor Green
-}
-
-# Disable usbip-win2 blind kernel BusId retries so EtherBusService HardwareId reconciler owns reconnects
-$udeParams = "HKLM:\SYSTEM\CurrentControlSet\Services\usbip2_ude\Parameters"
-if (Test-Path $udeParams) {
-    Set-ItemProperty -Path $udeParams -Name "ReattachMaxAttempts" -Value 0 -Type DWord -ErrorAction SilentlyContinue
-}
-
-# Register and start Session 0 Windows Service
-Write-Host "=== Registering EtherBusService (Session 0) ===" -ForegroundColor Cyan
-$svcExe = Join-Path $InstallDir "EtherBus.Service.exe"
-if (-not $existingSvc) {
-    & $svcExe --install
-    if ($LASTEXITCODE -ne 0) { throw "Failed to register EtherBusService" }
-}
-Start-Service -Name "EtherBusService"
-Start-Sleep -Seconds 2
-Get-Service -Name "EtherBusService" | Format-Table Name, Status, StartType -AutoSize
-
-# Create Start Menu shortcut
-$shortcutPath = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\EtherBus.lnk"
-$wshell = New-Object -ComObject WScript.Shell
-$shortcut = $wshell.CreateShortcut($shortcutPath)
-$shortcut.TargetPath = Join-Path $InstallDir "EtherBus.UI.exe"
-$shortcut.WorkingDirectory = $InstallDir
-$shortcut.Description = "EtherBus - Open-Source USB over IP"
-$shortcut.Save()
-
-Write-Host "EtherBus installed successfully! Launch 'EtherBus' from the Start Menu." -ForegroundColor Green

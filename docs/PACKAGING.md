@@ -1,26 +1,150 @@
 # EtherBus Packaging & Distribution Guide
 
-EtherBus packages follow upstream Microsoft **WinGet** / Windows Installer (MSI) guidelines and **Debian Policy Manual v4.7** / **FHS 3.0** standards so every release artifact is audit-ready and package-manager-compliant.
+MSI owns Windows installation and servicing. Debian packages own Linux service
+integration. Build checks and target-machine acceptance are tracked separately in
+[Audit remediation](AUDIT-REMEDIATION.md).
 
 ## 1. Windows Installer (WiX v5 `.msi`, WinGet-Ready)
 
 - **Project**: `packaging/windows/EtherBus.Installer.wixproj` + `Package.wxs` (`WixToolset.Sdk` 5.0.2, `WixToolset.Firewall.wixext`, `WixToolset.UI.wixext`).
 - **Build locally**:
+
   ```powershell
   .\dev.ps1 win-publish
   .\dev.ps1 win-msi
   ```
+
 - **WinGet / MSI Compliance**:
   - `Scope="perMachine"` into `%ProgramFiles%\EtherBus` with stable `UpgradeCode` (`{E7B4C910-6A22-4F58-B8D3-2F49E1C0A111}`) and `<MajorUpgrade>` (clean in-place upgrades, downgrades blocked).
   - Full Add/Remove Programs metadata (`Publisher`, `ARPURLINFOABOUT`, `ARPHELPLINK`, `ARPCOMMENTS`).
-  - Native `ServiceInstall` + `ServiceControl` for Session 0 `EtherBusService` (`LocalSystem`, automatic start, clean stop/remove on upgrade & uninstall).
-  - Native `FirewallException` for inbound UDP `3245` scoped to `EtherBus.Service.exe`.
+  - Native `ServiceInstall` + `ServiceControl` for Session 0 `EtherBusService`
+    (`LocalSystem`). The installed maintenance helper configures delayed automatic
+    start and recovery: restart after 5 seconds, restart after 5 seconds, then stop
+    retrying, with a one-day reset interval. Repair preserves manual/disabled startup.
+  - Inbound UDP `3245` is scoped to the service executable on private/domain profiles,
+    with `LocalSubnet` as the default remote scope. Supply
+    `ETHERBUS_FIREWALL_REMOTE_ADDRESSES="192.0.2.10,198.51.100.0/24"` for explicitly
+    approved routed peers. The scope is preserved on subsequent upgrades.
   - Unattended / silent installation (required by WinGet):
+
     ```powershell
-    msiexec /i EtherBus-v1.1.1-win-x64.msi /qn /norestart
-    msiexec /x EtherBus-v1.1.1-win-x64.msi /qn /norestart
+    msiexec /i EtherBus-v1.2.2-win-x64.msi /qn /norestart
+    msiexec /x EtherBus-v1.2.2-win-x64.msi /qn /norestart
     ```
-- **Reference WinGet Manifest**: `packaging/winget/EtherBus.EtherBus.yaml` (WinGet v1.6.0 singleton schema).
+
+- **WinGet Submission**: Generate manifests from the published MSI using the
+  [release-specific procedure](../packaging/winget/README.md). Installer hashes
+  and product codes come from that release's artifact.
+
+### Windows lifecycle
+
+The desktop installation button opens a locally downloaded MSI and closes its
+owned portable engine and window. Reopen EtherBus from the Start menu after setup.
+The PowerShell scripts are wrappers around `msiexec`, rather than independent
+service installers:
+
+```powershell
+.\Install-EtherBus.ps1 -MsiPath .\EtherBus-v1.2.2-win-x64.msi
+.\Uninstall-EtherBus.ps1
+```
+
+Both wrappers accept `-Quiet` and `-WhatIf`. Windows Installer requests elevation.
+Exit `3010` means success with a required restart; `/norestart` and the package's
+default reboot suppression leave the timing to the administrator. MSI uses Restart
+Manager for files in use, rather than terminating every process with the same name.
+
+The installer-only DTF custom-action shim targets .NET Framework 4.8, included with
+Windows 11. Product code remains .NET 10 and self-contained. SCM access uses
+SDK-generated Win32 bindings. Driver maintenance has a five-minute outer watchdog
+and a kill-on-close Job Object; the helper waits for job assignment before creating
+children. Driver staging failures fail the transaction instead of reporting success.
+The root hub is created only when absent.
+
+Major upgrades remove the old product after `InstallExecute`, inside the
+transaction. Existing component identities and key paths must remain stable for
+reference counting. SCM repair and service startup run after that removal.
+The rollback action is registered immediately after transaction initialization
+so it can restore the prior startup, running and recovery state after the product
+rollback. Placing a rollback action before an early `RemoveExistingProducts`
+would violate ICE63's execution-script restriction.
+
+The advertised shortcut is created after old-product removal so an old feature's
+uninstall cannot remove the replacement shortcut. The prior firewall rule is
+renamed and disabled during the transaction, preserving its complete native
+configuration for rollback. On success its disabled backup is removed; a failed
+backup cleanup is logged without re-enabling the old broad rule.
+
+Both maintenance invocations verify the installed helper against the SHA-256
+bound from the MSI payload and hold a read-only file handle through execution.
+A locked or same-version stale binary fails setup rather than running an older
+installer protocol. First-party executable versions must increase with each
+published release.
+
+Uninstallation removes MSI-owned application files, the service, shortcut and
+firewall rules. `%ProgramData%\EtherBus` and installed device-driver packages remain
+for deliberate recovery or reuse. PnP driver changes are outside MSI file rollback.
+Use Device Manager and Windows driver-management tools for intentional driver
+removal after disconnecting affected peripherals.
+
+### Migrating a legacy script installation
+
+An existing service without an MSI product registration is treated as a legacy
+installation. Setup asks for explicit migration rather than taking ownership of an
+untracked directory. On an authorized test machine first:
+
+1. Close EtherBus and disconnect its forwarded devices. Back up
+   `%ProgramData%\EtherBus` into an administrator-only location.
+2. Stop `EtherBusService` using Windows Services and confirm **Stopped**. From an
+   elevated terminal, delete its registration with the absolute
+   `%SystemRoot%\System32\sc.exe` path. Keep the existing files until the service
+   registration has disappeared.
+3. Move `%ProgramFiles%\EtherBus` to a protected sibling backup directory, then run
+   the release MSI. Keep the prior payload and state backup until acceptance passes.
+
+This migration preserves the service state; portable `%LocalAppData%\EtherBus`
+state remains separate. Rollback, startup-choice preservation, firewall scope,
+driver reboot reporting and uninstall retention require installation acceptance.
+
+### Windows footprint decision
+
+The current release layout retains two self-contained ReadyToRun bundles.
+Measurements from the audit worktree with SDK 10.0.401 and `win-x64`, without
+PDBs, are:
+
+| Build | Service bytes | UI bytes |
+|---|---:|---:|
+| Self-contained single-file | 88,430,457 | 230,709,321 |
+| Framework-dependent single-file | 2,665,578 | 32,513,028 |
+
+The complete portable ZIP is 129,494,555 bytes and the MSI is 98,709,504 bytes.
+These are local development artifacts, not signed release acceptance evidence.
+
+The proposed self-contained directory layout was also built for both projects
+using `PublishSingleFile=false`. Separate folders total 262,693,436 bytes.
+A first-wins relative-path union is 178,714,260 bytes across 438 files, but has
+different binaries at `WindowsBase.dll`, `System.Diagnostics.EventLog.dll` and
+`System.Diagnostics.EventLog.Messages.dll`. This is a size estimate, not a
+validated merged runtime.
+
+Retain the current layout for this remediation. Sharing a directory requires
+resolving those runtime collisions, servicing hundreds of additional MSI files,
+and extending helper identity verification beyond an apphost executable to its
+managed dependency graph. Framework-dependent Windows delivery also needs a
+Desktop Runtime prerequisite and offline/bootstrap policy. Those changes deserve
+separate installation/upgrade acceptance rather than weakening the current
+single-bundle hash guarantee. Linux already uses framework-dependent packaging
+with explicit runtime prerequisites.
+
+Reproduce the alternatives with `dotnet publish` for each project using
+`-c Release -r win-x64 -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false`;
+set `--self-contained` and `-p:PublishSingleFile` for the corresponding row.
+Use separate output directories and compare hashes before merging equal paths.
+
+References: [Restart Manager integration](https://learn.microsoft.com/windows/win32/msi/using-windows-installer-with-restart-manager),
+[MSI command-line and reboot behavior](https://learn.microsoft.com/windows/win32/msi/standard-installer-command-line-options),
+[major-upgrade sequencing](https://docs.firegiant.com/wix/schema/wxs/majorupgrade/),
+[ICE63 constraints](https://learn.microsoft.com/windows/win32/msi/ice63),
+[single-file deployment](https://learn.microsoft.com/dotnet/core/deploying/single-file/overview).
 
 ## 2. Linux Debian Package (`.deb`, Debian Policy & FHS 3.0)
 
@@ -39,4 +163,7 @@ EtherBus packages follow upstream Microsoft **WinGet** / Windows Installer (MSI)
 
 ## 4. Automated GitHub Releases
 
-Pushing a SemVer tag (`vX.Y.Z`) triggers `.github/workflows/release.yml`, which builds Windows (`.msi` + portable `.zip`), Linux (`amd64` + `arm64` `.deb`), Android (`.apk`), and `SHA256SUMS.txt` and publishes them to GitHub Releases.
+Merging the Release Please PR starts the exact-SHA platform builds in
+`.github/workflows/release.yml`. Publication waits for every platform and
+attestation gate. Recovery dispatch runs on the release tag itself; see
+[the release process](RELEASE.md).

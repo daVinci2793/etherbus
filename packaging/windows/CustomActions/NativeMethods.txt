@@ -1,0 +1,11 @@
+OpenSCManager
+OpenService
+ChangeServiceConfig
+ChangeServiceConfig2
+QueryServiceConfig2
+SERVICE_FAILURE_ACTIONSW
+SERVICE_DELAYED_AUTO_START_INFO
+CreateJobObject
+SetInformationJobObject
+AssignProcessToJobObject
+JOBOBJECT_EXTENDED_LIMIT_INFORMATION
