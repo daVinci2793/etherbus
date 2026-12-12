@@ -2,26 +2,35 @@ package com.etherbus.core
 
 import java.util.Locale
 
-enum class GamepadLeaseStatus { IDLE, SYNCED, EXPIRED }
-enum class SlotStreamStatus { WAITING_FOR_CONTROLLER, STREAMING, MISSING_PERMISSION }
+enum class GamepadLeaseStatus {
+    IDLE,
+    SYNCED,
+    EXPIRED,
+}
+
+enum class SlotStreamStatus {
+    WAITING_FOR_CONTROLLER,
+    STREAMING,
+    MISSING_PERMISSION,
+}
 
 data class BoundGamepadSlotSpec(
     val slotIndex: Int,
     val hardwareId: String,
     val label: String,
     val profile: String,
-    val serial: String? = null
+    val serial: String? = null,
 )
 
 data class AttachedUsbIdentity(
     val deviceKey: String,
     val hardwareId: String,
-    val serial: String?
+    val serial: String?,
 )
 
 data class DeviceMatchResult(
     val matchedByDeviceKey: Map<String, BoundGamepadSlotSpec>,
-    val ambiguousHardwareIds: Set<String>
+    val ambiguousHardwareIds: Set<String>,
 )
 
 data class SlotRuntimeTelemetry(
@@ -37,9 +46,10 @@ data class SlotRuntimeTelemetry(
     val leftTrigger: Int = 0,
     val rightTrigger: Int = 0,
     val rumbleLarge: Int = 0,
-    val rumbleSmall: Int = 0
+    val rumbleSmall: Int = 0,
 )
 
+/** Lease times are elapsed-realtime milliseconds, never persisted or interpreted as UTC. */
 data class GamepadLeaseSnapshot(
     val status: GamepadLeaseStatus = GamepadLeaseStatus.IDLE,
     val hostIp: String? = null,
@@ -47,11 +57,17 @@ data class GamepadLeaseSnapshot(
     val configHash: String = "",
     val leaseExpiresAtMs: Long = 0L,
     val lastSyncedAtMs: Long = 0L,
-    val slots: List<SlotRuntimeTelemetry> = emptyList()
+    val slots: List<SlotRuntimeTelemetry> = emptyList(),
 )
 
-enum class LeaseApplyAction { NOOP_RENEW, RECONFIGURE, CLEAR }
+enum class LeaseApplyAction {
+    NOOP_RENEW,
+    RECONFIGURE,
+    CLEAR,
+}
+
 data class LeaseApplyResult(val action: LeaseApplyAction, val nextSnapshot: GamepadLeaseSnapshot)
+
 data class LeaseExpiryResult(val expired: Boolean, val nextSnapshot: GamepadLeaseSnapshot)
 
 /**
@@ -70,78 +86,84 @@ object GamepadLeaseReducer {
         configHash: String,
         leaseTtlMs: Long,
         bindings: List<BoundGamepadSlotSpec>,
-        nowMs: Long
+        nowMs: Long,
     ): LeaseApplyResult {
         val cleanIp = targetIp.trim()
-        val normalizedBindings = bindings
-            .filter { it.slotIndex in 1..4 && it.hardwareId.isNotBlank() }
-            .map {
-                it.copy(
-                    hardwareId = it.hardwareId.trim().lowercase(Locale.US),
-                    label = it.label.trim().ifEmpty { "Virtual Pad ${it.slotIndex}" },
-                    profile = it.profile.trim().ifEmpty { "Xbox360" }
-                )
-            }
-            .sortedBy { it.slotIndex }
+        val normalizedBindings =
+            bindings
+                .filter { it.slotIndex in 1..4 && it.hardwareId.isNotBlank() }
+                .map {
+                    it.copy(
+                        hardwareId = it.hardwareId.trim().lowercase(Locale.US),
+                        label = it.label.trim().ifEmpty { "Virtual Pad ${it.slotIndex}" },
+                        profile = it.profile.trim().ifEmpty { "Xbox360" },
+                    )
+                }
+                .sortedBy { it.slotIndex }
 
         if (cleanIp.isEmpty() || normalizedBindings.isEmpty()) {
             return LeaseApplyResult(
                 action = LeaseApplyAction.CLEAR,
-                nextSnapshot = GamepadLeaseSnapshot(
-                    status = GamepadLeaseStatus.IDLE,
-                    hostIp = null,
-                    udpPort = GamepadUdpCodec.DEFAULT_UDP_PORT,
-                    configHash = "",
-                    leaseExpiresAtMs = 0L,
-                    lastSyncedAtMs = nowMs,
-                    slots = emptyList()
-                )
+                nextSnapshot =
+                    GamepadLeaseSnapshot(
+                        status = GamepadLeaseStatus.IDLE,
+                        hostIp = null,
+                        udpPort = GamepadUdpCodec.DEFAULT_UDP_PORT,
+                        configHash = "",
+                        leaseExpiresAtMs = 0L,
+                        lastSyncedAtMs = nowMs,
+                        slots = emptyList(),
+                    ),
             )
         }
 
         val clampedTtl = leaseTtlMs.coerceIn(MIN_LEASE_TTL_MS, MAX_LEASE_TTL_MS)
         val expiresAt = nowMs + clampedTtl
 
-        val isSameConfig = current.status == GamepadLeaseStatus.SYNCED &&
-            current.hostIp == cleanIp &&
-            current.udpPort == udpPort &&
-            configHash.isNotEmpty() &&
-            current.configHash == configHash
+        val isSameConfig =
+            current.status == GamepadLeaseStatus.SYNCED &&
+                current.hostIp == cleanIp &&
+                current.udpPort == udpPort &&
+                configHash.isNotEmpty() &&
+                current.configHash == configHash
 
         if (isSameConfig) {
             return LeaseApplyResult(
                 action = LeaseApplyAction.NOOP_RENEW,
-                nextSnapshot = current.copy(leaseExpiresAtMs = expiresAt, lastSyncedAtMs = nowMs)
+                nextSnapshot = current.copy(leaseExpiresAtMs = expiresAt, lastSyncedAtMs = nowMs),
             )
         }
 
         return LeaseApplyResult(
             action = LeaseApplyAction.RECONFIGURE,
-            nextSnapshot = GamepadLeaseSnapshot(
-                status = GamepadLeaseStatus.SYNCED,
-                hostIp = cleanIp,
-                udpPort = udpPort,
-                configHash = configHash,
-                leaseExpiresAtMs = expiresAt,
-                lastSyncedAtMs = nowMs,
-                slots = normalizedBindings.map { SlotRuntimeTelemetry(spec = it) }
-            )
+            nextSnapshot =
+                GamepadLeaseSnapshot(
+                    status = GamepadLeaseStatus.SYNCED,
+                    hostIp = cleanIp,
+                    udpPort = udpPort,
+                    configHash = configHash,
+                    leaseExpiresAtMs = expiresAt,
+                    lastSyncedAtMs = nowMs,
+                    slots = normalizedBindings.map { SlotRuntimeTelemetry(spec = it) },
+                ),
         )
     }
 
     fun tickExpiry(current: GamepadLeaseSnapshot, nowMs: Long): LeaseExpiryResult {
-        if (current.status == GamepadLeaseStatus.SYNCED &&
-            current.leaseExpiresAtMs > 0L &&
-            nowMs >= current.leaseExpiresAtMs
+        if (
+            current.status == GamepadLeaseStatus.SYNCED &&
+                current.leaseExpiresAtMs > 0L &&
+                nowMs >= current.leaseExpiresAtMs
         ) {
             return LeaseExpiryResult(
                 expired = true,
-                nextSnapshot = current.copy(
-                    status = GamepadLeaseStatus.EXPIRED,
-                    configHash = "",
-                    leaseExpiresAtMs = 0L,
-                    slots = emptyList()
-                )
+                nextSnapshot =
+                    current.copy(
+                        status = GamepadLeaseStatus.EXPIRED,
+                        configHash = "",
+                        leaseExpiresAtMs = 0L,
+                        slots = emptyList(),
+                    ),
             )
         }
         return LeaseExpiryResult(expired = false, nextSnapshot = current)
@@ -149,7 +171,7 @@ object GamepadLeaseReducer {
 
     fun matchBoundDevices(
         bindings: List<BoundGamepadSlotSpec>,
-        attached: List<AttachedUsbIdentity>
+        attached: List<AttachedUsbIdentity>,
     ): DeviceMatchResult {
         val matched = mutableMapOf<String, BoundGamepadSlotSpec>()
         val ambiguous = mutableSetOf<String>()

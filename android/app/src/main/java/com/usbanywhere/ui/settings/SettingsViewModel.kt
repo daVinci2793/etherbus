@@ -1,10 +1,10 @@
 package com.usbanywhere.ui.settings
 
-import android.os.Build
-import com.usbanywhere.BuildConfig
 import android.app.Application
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.usbanywhere.BuildConfig
 import com.usbanywhere.data.AppPreferences
 import com.usbanywhere.data.RememberedUsbDevice
 import com.usbanywhere.data.SharedDeviceHistory
@@ -13,23 +13,32 @@ import com.usbanywhere.diagnostics.DiagnosticSnapshot
 import com.usbanywhere.server.NativeUsbfsBridge
 import com.usbanywhere.update.AndroidUpdateChecker
 import com.usbanywhere.update.UpdateCheckResult
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import kotlinx.coroutines.withContext
 
 sealed interface UpdateUiState {
     data object Idle : UpdateUiState
+
     data object Checking : UpdateUiState
+
     data class UpToDate(val currentVersion: String) : UpdateUiState
+
     data class Available(val info: UpdateCheckResult) : UpdateUiState
+
     data class Downloading(val progress: Int) : UpdateUiState
+
     data class ReadyToInstall(val version: String) : UpdateUiState
+
+    data class InstallPermissionRequired(val version: String, val apk: File) : UpdateUiState
+
     data class Error(val message: String) : UpdateUiState
 }
 
@@ -37,35 +46,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val context = application.applicationContext
 
-    private val _isEsports8000HzEnabled = MutableStateFlow(AppPreferences.isEsports8000Hz(context))
-    val isEsports8000HzEnabled: StateFlow<Boolean> = _isEsports8000HzEnabled.asStateFlow()
-
     private val _isKeepAwakeEnabled = MutableStateFlow(AppPreferences.isKeepAwake(context))
     val isKeepAwakeEnabled: StateFlow<Boolean> = _isKeepAwakeEnabled.asStateFlow()
 
     private val _isOledDimModeEnabled = MutableStateFlow(AppPreferences.isOledDimMode(context))
     val isOledDimModeEnabled: StateFlow<Boolean> = _isOledDimModeEnabled.asStateFlow()
 
-    private val _isAutostartOnUsbEnabled = MutableStateFlow(AppPreferences.isAutostartOnUsb(context))
+    private val _isAutostartOnUsbEnabled =
+        MutableStateFlow(AppPreferences.isAutostartOnUsb(context))
     val isAutostartOnUsbEnabled: StateFlow<Boolean> = _isAutostartOnUsbEnabled.asStateFlow()
 
-    private val _isAutostartOnBootEnabled = MutableStateFlow(AppPreferences.isAutostartOnBoot(context))
+    private val _isAutostartOnBootEnabled =
+        MutableStateFlow(AppPreferences.isAutostartOnBoot(context))
     val isAutostartOnBootEnabled: StateFlow<Boolean> = _isAutostartOnBootEnabled.asStateFlow()
-
-    private val _isKioskModeEnabled = MutableStateFlow(AppPreferences.isKioskMode(context))
-    val isKioskModeEnabled: StateFlow<Boolean> = _isKioskModeEnabled.asStateFlow()
 
     private val _serverPort = MutableStateFlow(AppPreferences.getServerPort(context))
     val serverPort: StateFlow<Int> = _serverPort.asStateFlow()
-
-    private val _sunshinePort = MutableStateFlow(AppPreferences.getSunshinePort(context))
-    val sunshinePort: StateFlow<Int> = _sunshinePort.asStateFlow()
-
-    private val _isNotificationsEnabled = MutableStateFlow(AppPreferences.isNotificationsEnabled(context))
-    val isNotificationsEnabled: StateFlow<Boolean> = _isNotificationsEnabled.asStateFlow()
-
-    private val _isHapticFeedbackEnabled = MutableStateFlow(AppPreferences.isHapticFeedbackEnabled(context))
-    val isHapticFeedbackEnabled: StateFlow<Boolean> = _isHapticFeedbackEnabled.asStateFlow()
 
     private val _isRootAvailable = MutableStateFlow(false)
     val isRootAvailable: StateFlow<Boolean> = _isRootAvailable.asStateFlow()
@@ -95,11 +91,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     init {
         checkRootAccess()
         addLog("EtherBus initialized.")
-        addLog("Non-Intrusive Engine: Boot=${_isAutostartOnBootEnabled.value}, USB=${_isAutostartOnUsbEnabled.value}")
-        addLog("Ports: USB/IP=${_serverPort.value}, Sunshine=${_sunshinePort.value}")
-        addLog("Low-Latency WSK / 8000Hz Engine: ${if (_isEsports8000HzEnabled.value) "Active" else "Standard"}")
-        addLog("Root VHCI Mode: ${if (_isRootAvailable.value) "Available (Kernel)" else "Userspace (No-Root)"}")
-        addLog("Native usbfs ISO/CLEAR_HALT Engine: ${if (NativeUsbfsBridge.isAvailable) "Active" else "Fallback"}")
+        addLog(
+            "Non-Intrusive Engine: Boot=${_isAutostartOnBootEnabled.value}, USB=${_isAutostartOnUsbEnabled.value}",
+        )
+        addLog("USB/IP port: ${_serverPort.value}")
+        addLog("USB/IP uses TCP_NODELAY and 64 KiB socket buffers.")
+        addLog("su binary present: ${_isRootAvailable.value}")
+        addLog(
+            "Native usbfs ISO/CLEAR_HALT Engine: ${if (NativeUsbfsBridge.isAvailable) "Active" else "Fallback"}",
+        )
     }
 
     fun refreshRememberedDevices() {
@@ -119,30 +119,24 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun checkRootAccess() {
-        val paths = arrayOf(
-            "/system/bin/su",
-            "/system/xbin/su",
-            "/sbin/su",
-            "/data/local/xbin/su",
-            "/data/local/bin/su",
-            "/system/sd/xbin/su"
-        )
+        val paths =
+            arrayOf(
+                "/system/bin/su",
+                "/system/xbin/su",
+                "/sbin/su",
+                "/data/local/xbin/su",
+                "/data/local/bin/su",
+                "/system/sd/xbin/su",
+            )
         val hasSu = paths.any { File(it).exists() }
         _isRootAvailable.value = hasSu
-    }
-
-    fun toggleEsports8000Hz() {
-        val next = !_isEsports8000HzEnabled.value
-        _isEsports8000HzEnabled.value = next
-        AppPreferences.setEsports8000Hz(context, next)
-        addLog("Esports 8000Hz mode: ${if (next) "Enabled (TCP_NODELAY + Urgent Priority)" else "Disabled"}")
     }
 
     fun toggleKeepAwake() {
         val next = !_isKeepAwakeEnabled.value
         _isKeepAwakeEnabled.value = next
         AppPreferences.setKeepAwake(context, next)
-        addLog("Keep Screen Awake / WakeLock: ${if (next) "Enabled" else "Disabled"}")
+        addLog("Keep screen awake: ${if (next) "Enabled" else "Disabled"}")
     }
 
     fun toggleOledDimMode() {
@@ -156,21 +150,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val next = !_isAutostartOnUsbEnabled.value
         _isAutostartOnUsbEnabled.value = next
         AppPreferences.setAutostartOnUsb(context, next)
-        addLog("Non-Intrusive Autostart on USB attach: ${if (next) "Enabled (Opt-in)" else "Disabled (Zero Intrusion)"}")
+        addLog(
+            "Non-Intrusive Autostart on USB attach: ${if (next) "Enabled (Opt-in)" else "Disabled (Zero Intrusion)"}",
+        )
     }
 
     fun toggleAutostartOnBoot() {
         val next = !_isAutostartOnBootEnabled.value
         _isAutostartOnBootEnabled.value = next
         AppPreferences.setAutostartOnBoot(context, next)
-        addLog("Non-Intrusive Autostart on Boot: ${if (next) "Enabled (Opt-in)" else "Disabled (Zero Intrusion)"}")
-    }
-
-    fun toggleKioskMode() {
-        val next = !_isKioskModeEnabled.value
-        _isKioskModeEnabled.value = next
-        AppPreferences.setKioskMode(context, next)
-        addLog("Kiosk / Headless Mode: ${if (next) "Enabled (Dedicated Appliance)" else "Disabled"}")
+        addLog(
+            "Non-Intrusive Autostart on Boot: ${if (next) "Enabled (Opt-in)" else "Disabled (Zero Intrusion)"}",
+        )
     }
 
     fun setServerPort(port: Int) {
@@ -178,27 +169,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _serverPort.value = validPort
         AppPreferences.setServerPort(context, validPort)
         addLog("USB/IP Server Port set to: $validPort (Requires server restart to rebind)")
-    }
-
-    fun setSunshinePort(port: Int) {
-        val validPort = if (port in 1024..65535) port else AppPreferences.DEFAULT_SUNSHINE_PORT
-        _sunshinePort.value = validPort
-        AppPreferences.setSunshinePort(context, validPort)
-        addLog("Sunshine Webhook Port set to: $validPort (Requires app restart to rebind)")
-    }
-
-    fun toggleNotifications() {
-        val next = !_isNotificationsEnabled.value
-        _isNotificationsEnabled.value = next
-        AppPreferences.setNotificationsEnabled(context, next)
-        addLog("Mode Transition Toasts & Alerts: ${if (next) "Enabled" else "Disabled (Silent Mode)"}")
-    }
-
-    fun toggleHapticFeedback() {
-        val next = !_isHapticFeedbackEnabled.value
-        _isHapticFeedbackEnabled.value = next
-        AppPreferences.setHapticFeedbackEnabled(context, next)
-        addLog("Haptic Feedback & Rumble: ${if (next) "Enabled" else "Disabled"}")
     }
 
     fun setBindAddress(ip: String): Boolean {
@@ -211,39 +181,60 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun checkForUpdates() {
-        val currentVersion = try {
-            @Suppress("DEPRECATION")
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: BuildConfig.VERSION_NAME
-        } catch (_: Exception) {
-            "3.4.1"
-        }
+        val currentVersion =
+            try {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                    ?: BuildConfig.VERSION_NAME
+            } catch (_: Exception) {
+                BuildConfig.VERSION_NAME
+            }
         _updateState.value = UpdateUiState.Checking
         viewModelScope.launch(Dispatchers.IO) {
             val res = AndroidUpdateChecker.checkForUpdate(currentVersion)
-            _updateState.value = when {
-                res.error != null -> UpdateUiState.Error(res.error)
-                res.updateAvailable -> UpdateUiState.Available(res)
-                else -> UpdateUiState.UpToDate(currentVersion)
-            }
+            _updateState.value =
+                when {
+                    res.error != null -> UpdateUiState.Error(res.error)
+                    res.updateAvailable -> UpdateUiState.Available(res)
+                    else -> UpdateUiState.UpToDate(currentVersion)
+                }
         }
     }
 
     fun downloadAndInstallUpdate(info: UpdateCheckResult) {
         _updateState.value = UpdateUiState.Downloading(0)
-        viewModelScope.launch(Dispatchers.IO) {
-            val dl = AndroidUpdateChecker.downloadAndVerifyApk(context, info) { pct ->
-                _updateState.value = UpdateUiState.Downloading(pct)
-            }
+        viewModelScope.launch {
+            val dl =
+                withContext(Dispatchers.IO) {
+                    AndroidUpdateChecker.downloadAndVerifyApk(context, info) { pct ->
+                        _updateState.value = UpdateUiState.Downloading(pct)
+                    }
+                }
             dl.fold(
                 onSuccess = { apk ->
-                    _updateState.value = UpdateUiState.ReadyToInstall(info.latestVersion)
-                    AndroidUpdateChecker.launchApkInstaller(context, apk)
+                    launchVerifiedUpdate(info.latestVersion, apk)
                 },
                 onFailure = { err ->
                     _updateState.value = UpdateUiState.Error(err.message ?: "Verification failed")
-                }
+                },
             )
         }
+    }
+
+    fun reportUpdateError(message: String) {
+        _updateState.value = UpdateUiState.Error(message)
+    }
+
+    fun launchVerifiedUpdate(version: String, apk: File) {
+        _updateState.value =
+            when (val result = AndroidUpdateChecker.launchApkInstaller(context, apk)) {
+                com.usbanywhere.update.ApkInstallResult.Launched ->
+                    UpdateUiState.ReadyToInstall(version)
+                com.usbanywhere.update.ApkInstallResult.PermissionRequired ->
+                    UpdateUiState.InstallPermissionRequired(version, apk)
+                is com.usbanywhere.update.ApkInstallResult.Failed ->
+                    UpdateUiState.Error(result.message)
+            }
     }
 
     fun addLog(message: String) {
@@ -262,7 +253,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun buildCurrentSnapshot(usbDevices: List<String>, logcatLines: List<String>): DiagnosticSnapshot {
+    private fun buildCurrentSnapshot(
+        usbDevices: List<String>,
+        logcatLines: List<String>,
+    ): DiagnosticSnapshot {
         return DiagnosticSnapshot(
             appName = "EtherBus",
             appVersion = BuildConfig.VERSION_NAME,
@@ -271,17 +265,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             androidVersion = Build.VERSION.RELEASE ?: "unknown",
             sdkInt = Build.VERSION.SDK_INT,
             serverPort = _serverPort.value,
-            sunshinePort = _sunshinePort.value,
             bindAddress = _bindAddress.value,
             isRootAvailable = _isRootAvailable.value,
-            esports8000Hz = _isEsports8000HzEnabled.value,
             keepAwake = _isKeepAwakeEnabled.value,
             autostartOnBoot = _isAutostartOnBootEnabled.value,
             autostartOnUsb = _isAutostartOnUsbEnabled.value,
-            kioskMode = _isKioskModeEnabled.value,
             usbDevicesSummary = usbDevices,
             appLogs = _logs.value,
-            logcatLines = logcatLines
+            logcatLines = logcatLines,
         )
     }
 
@@ -307,7 +298,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     val msg = "Diagnostic export error: ${err.message}"
                     _diagnosticExportStatus.value = msg
                     addLog(msg)
-                }
+                },
             )
         }
     }

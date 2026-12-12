@@ -11,7 +11,11 @@ class SharedDeviceHistoryTest {
         val key = SharedDeviceHistory.buildKey(0x054C, 0x0CE6, " SN123 ")
         assertEquals("054c:0ce6:SN123", key)
 
-        val encoded = SharedDeviceHistory.encodeValue(autoShare = true, displayName = "DualSense\nController\r")
+        val encoded =
+            SharedDeviceHistory.encodeValue(
+                autoShare = true,
+                displayName = "DualSense\nController\r",
+            )
         assertEquals("1|DualSense Controller", encoded)
 
         val parsed = SharedDeviceHistory.parseEntry(key, encoded)!!
@@ -24,11 +28,12 @@ class SharedDeviceHistoryTest {
 
     @Test
     fun resolveAutoShareSupportsExactSerialAndModelFallback() {
-        val entries = mapOf(
-            "054c:0ce6:SN-A" to "1|DualSense A",
-            "054c:0ce6:SN-B" to "1|DualSense B",
-            "046d:c52b:" to "0|Unifying Receiver"
-        )
+        val entries =
+            mapOf(
+                "054c:0ce6:SN-A" to "1|DualSense A",
+                "054c:0ce6:SN-B" to "1|DualSense B",
+                "046d:c52b:" to "0|Unifying Receiver",
+            )
 
         assertEquals(true, SharedDeviceHistory.resolveAutoShare(entries, 0x054C, 0x0CE6, "SN-A"))
         assertEquals(true, SharedDeviceHistory.resolveAutoShare(entries, 0x054C, 0x0CE6, ""))
@@ -38,11 +43,15 @@ class SharedDeviceHistoryTest {
 
     @Test
     fun resolveAutoShareReturnsNullWhenModelEntriesConflict() {
-        val conflicting = mapOf(
-            "054c:0ce6:SN-1" to "1|Pad 1",
-            "054c:0ce6:SN-2" to "0|Pad 2"
-        )
+        val conflicting =
+            mapOf(
+                "054c:0ce6:SN-1" to "1|Pad 1",
+                "054c:0ce6:SN-2" to "0|Pad 2",
+            )
         assertNull(SharedDeviceHistory.resolveAutoShare(conflicting, 0x054C, 0x0CE6, ""))
-        assertEquals(false, SharedDeviceHistory.resolveAutoShare(conflicting, 0x054C, 0x0CE6, "SN-2"))
+        assertEquals(
+            false,
+            SharedDeviceHistory.resolveAutoShare(conflicting, 0x054C, 0x0CE6, "SN-2"),
+        )
     }
 }

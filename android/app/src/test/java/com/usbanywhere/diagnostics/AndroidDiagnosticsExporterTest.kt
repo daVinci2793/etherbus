@@ -1,36 +1,34 @@
 package com.usbanywhere.diagnostics
 
+import java.io.File
+import java.util.zip.ZipFile
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import java.util.zip.ZipFile
 
 class AndroidDiagnosticsExporterTest {
 
     @Test
     fun buildSummaryAndCreateZip_producesValidUtf8Archive() {
-        val snapshot = DiagnosticSnapshot(
-            appName = "USBAnywhere",
-            appVersion = "3.5.3",
-            versionCode = 12,
-            deviceModel = "TestDevice",
-            androidVersion = "14",
-            sdkInt = 34,
-            serverPort = 3240,
-            sunshinePort = 47989,
-            bindAddress = "",
-            isRootAvailable = false,
-            esports8000Hz = true,
-            keepAwake = true,
-            autostartOnBoot = false,
-            autostartOnUsb = false,
-            kioskMode = false,
-            usbDevicesSummary = listOf("34A4:0001 | /dev/bus/usb/001/002 | Dream Air"),
-            appLogs = listOf("[12:00:00.000] Server initialized"),
-            logcatLines = listOf("I/UsbIp: ready")
-        )
+        val snapshot =
+            DiagnosticSnapshot(
+                appName = "USBAnywhere",
+                appVersion = "3.5.3",
+                versionCode = 12,
+                deviceModel = "TestDevice",
+                androidVersion = "14",
+                sdkInt = 34,
+                serverPort = 3240,
+                bindAddress = "",
+                isRootAvailable = false,
+                keepAwake = true,
+                autostartOnBoot = false,
+                autostartOnUsb = false,
+                usbDevicesSummary = listOf("34A4:0001 | /dev/bus/usb/001/002 | Dream Air"),
+                appLogs = listOf("[12:00:00.000] Server initialized"),
+                logcatLines = listOf("I/UsbIp: ready"),
+            )
 
         val summary = AndroidDiagnosticsExporter.buildSummaryText(snapshot)
         assertTrue(summary.contains("USBAnywhere Android Diagnostic Report"))
@@ -51,7 +49,8 @@ class AndroidDiagnosticsExporterTest {
                 assertNotNull(appLogsEntry)
                 assertNotNull(logcatEntry)
 
-                val zipSummary = zip.getInputStream(summaryEntry).bufferedReader(Charsets.UTF_8).readText()
+                val zipSummary =
+                    zip.getInputStream(summaryEntry).bufferedReader(Charsets.UTF_8).readText()
                 assertTrue(zipSummary.contains("Dream Air"))
                 assertFalse(zipSummary.isBlank())
             }

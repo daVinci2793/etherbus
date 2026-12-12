@@ -6,8 +6,11 @@ package com.etherbus.core
  */
 sealed interface CoreResult<out T> {
     data class Ok<T>(val value: T) : CoreResult<T>
+
     data class Fail(val errorCode: String, val errorMessage: String) : CoreResult<Nothing>
 
-    val isSuccess: Boolean get() = this is Ok
+    val isSuccess: Boolean
+        get() = this is Ok
+
     fun getOrNull(): T? = (this as? Ok)?.value
 }

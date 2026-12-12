@@ -4,6 +4,7 @@ import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbRequest
 import android.util.Log
+import com.etherbus.core.UsbIpTransferRules
 import com.usbanywhere.protocol.UsbIpCmdSubmit
 import com.usbanywhere.protocol.UsbIpConstants
 import com.usbanywhere.protocol.UsbIpUrb
@@ -11,20 +12,20 @@ import java.io.DataOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Executes the URBs of one attached device, the way the Linux usbip stub does:
- *  - bulk/interrupt URBs are queued asynchronously with [UsbRequest] and completed by a
- *    reaper thread, so an interrupt IN that waits for input (gamepad idle) never times
- *    out and never blocks other traffic;
- *  - control URBs run in order on their own thread;
- *  - UNLINK really cancels the URB and suppresses its RET_SUBMIT;
- *  - errors are reported as negative errno values;
- *  - SET_CONFIGURATION / SET_INTERFACE are handled through the Android API.
+ * - bulk/interrupt URBs are queued asynchronously with [UsbRequest] and completed by a reaper
+ *   thread, so an interrupt IN that waits for input (gamepad idle) never times out and never blocks
+ *   other traffic;
+ * - control URBs run in order on their own thread;
+ * - UNLINK really cancels the URB and suppresses its RET_SUBMIT;
+ * - errors are reported as negative errno values;
+ * - SET_CONFIGURATION / SET_INTERFACE are handled through the Android API.
  */
 class UrbSession(
     private val busId: String,
@@ -32,7 +33,7 @@ class UrbSession(
     private val hostManager: UsbHostManager,
     private val output: DataOutputStream,
     private val onPacketTransferred: (packets: Long, bytes: Long) -> Unit,
-    private val onFatal: () -> Unit
+    private val onFatal: () -> Unit,
 ) {
     companion object {
         private const val TAG = "UrbSession"
@@ -57,15 +58,29 @@ class UrbSession(
             }
         }
 
-        /** Returns true when a native submit error indicates device removal or revoked USB permission. */
+        /**
+         * Returns true when a native submit error indicates device removal or revoked USB
+         * permission.
+         */
         fun isFatalDeviceGoneError(rc: Int): Boolean =
-            rc == UsbIpConstants.ENODEV || rc == UsbIpConstants.ESHUTDOWN || rc == -13
+            rc == UsbIpConstants.ENODEV ||
+                rc == UsbIpConstants.ESHUTDOWN ||
+                rc == UsbIpConstants.EACCES ||
+                rc == UsbIpConstants.EPERM
 
-        /** USB 2.0 §9.4.7 / §9.4.10: standard SET_CONFIGURATION / SET_INTERFACE require high byte of wValue == 0. */
+        /**
+         * USB 2.0 §9.4.7 / §9.4.10: standard SET_CONFIGURATION / SET_INTERFACE require high byte of
+         * wValue == 0.
+         */
         fun isValidStandardWValue(wValue: Int): Boolean = (wValue ushr 8) == 0
 
-        fun validateIsoDescriptors(cmdDescriptors: ByteArray?, numPackets: Int, bufferLength: Int): Boolean {
-            if (numPackets !in 1..1024 || bufferLength < 0 || bufferLength > 1024 * 1024) return false
+        fun validateIsoDescriptors(
+            cmdDescriptors: ByteArray?,
+            numPackets: Int,
+            bufferLength: Int,
+        ): Boolean {
+            if (numPackets !in 1..1024 || bufferLength < 0 || bufferLength > 1024 * 1024)
+                return false
             if (cmdDescriptors == null || cmdDescriptors.size < numPackets * 16) return false
             val bb = ByteBuffer.wrap(cmdDescriptors).order(ByteOrder.BIG_ENDIAN)
             var totalLen = 0L
@@ -85,7 +100,7 @@ class UrbSession(
         fun packIsoInCompact(
             rawBuffer: ByteArray,
             packetLengths: IntArray,
-            packetActualLengths: IntArray
+            packetActualLengths: IntArray,
         ): ByteArray {
             val n = minOf(packetLengths.size, packetActualLengths.size)
             var totalActual = 0
@@ -118,42 +133,190 @@ class UrbSession(
                 var offset = 0
                 var length = 0
                 if (src.remaining() >= 16) {
-                    offset = src.int; length = src.int; src.int; src.int
+                    offset = src.int
+                    length = src.int
+                    src.int
+                    src.int
                 }
                 dst.putInt(offset).putInt(length).putInt(0).putInt(UsbIpConstants.EXDEV)
             }
             return dst.array()
         }
 
-        private val BOOT_KEYBOARD_REPORT_DESC = intArrayOf(
-            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07,
-            0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01,
-            0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01,
-            0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01,
-            0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02,
-            0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06,
-            0x75, 0x08, 0x15, 0x00, 0x25, 0x65, 0x05, 0x07,
-            0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xC0
-        ).map { it.toByte() }.toByteArray()
+        private val BOOT_KEYBOARD_REPORT_DESC =
+            intArrayOf(
+                    0x05,
+                    0x01,
+                    0x09,
+                    0x06,
+                    0xA1,
+                    0x01,
+                    0x05,
+                    0x07,
+                    0x19,
+                    0xE0,
+                    0x29,
+                    0xE7,
+                    0x15,
+                    0x00,
+                    0x25,
+                    0x01,
+                    0x75,
+                    0x01,
+                    0x95,
+                    0x08,
+                    0x81,
+                    0x02,
+                    0x95,
+                    0x01,
+                    0x75,
+                    0x08,
+                    0x81,
+                    0x01,
+                    0x95,
+                    0x05,
+                    0x75,
+                    0x01,
+                    0x05,
+                    0x08,
+                    0x19,
+                    0x01,
+                    0x29,
+                    0x05,
+                    0x91,
+                    0x02,
+                    0x95,
+                    0x01,
+                    0x75,
+                    0x03,
+                    0x91,
+                    0x01,
+                    0x95,
+                    0x06,
+                    0x75,
+                    0x08,
+                    0x15,
+                    0x00,
+                    0x25,
+                    0x65,
+                    0x05,
+                    0x07,
+                    0x19,
+                    0x00,
+                    0x29,
+                    0x65,
+                    0x81,
+                    0x00,
+                    0xC0,
+                )
+                .map { it.toByte() }
+                .toByteArray()
 
-        private val BOOT_MOUSE_REPORT_DESC = intArrayOf(
-            0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x09, 0x01,
-            0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,
-            0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01,
-            0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
-            0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81,
-            0x25, 0x7F, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06,
-            0xC0, 0xC0
-        ).map { it.toByte() }.toByteArray()
+        private val BOOT_MOUSE_REPORT_DESC =
+            intArrayOf(
+                    0x05,
+                    0x01,
+                    0x09,
+                    0x02,
+                    0xA1,
+                    0x01,
+                    0x09,
+                    0x01,
+                    0xA1,
+                    0x00,
+                    0x05,
+                    0x09,
+                    0x19,
+                    0x01,
+                    0x29,
+                    0x03,
+                    0x15,
+                    0x00,
+                    0x25,
+                    0x01,
+                    0x95,
+                    0x03,
+                    0x75,
+                    0x01,
+                    0x81,
+                    0x02,
+                    0x95,
+                    0x01,
+                    0x75,
+                    0x05,
+                    0x81,
+                    0x01,
+                    0x05,
+                    0x01,
+                    0x09,
+                    0x30,
+                    0x09,
+                    0x31,
+                    0x15,
+                    0x81,
+                    0x25,
+                    0x7F,
+                    0x75,
+                    0x08,
+                    0x95,
+                    0x02,
+                    0x81,
+                    0x06,
+                    0xC0,
+                    0xC0,
+                )
+                .map { it.toByte() }
+                .toByteArray()
 
-        private val GAMEPAD_REPORT_DESC = intArrayOf(
-            0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x05, 0x09,
-            0x19, 0x01, 0x29, 0x10, 0x15, 0x00, 0x25, 0x01,
-            0x75, 0x01, 0x95, 0x10, 0x81, 0x02, 0x05, 0x01,
-            0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x35,
-            0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95,
-            0x04, 0x81, 0x02, 0xC0
-        ).map { it.toByte() }.toByteArray()
+        private val GAMEPAD_REPORT_DESC =
+            intArrayOf(
+                    0x05,
+                    0x01,
+                    0x09,
+                    0x05,
+                    0xA1,
+                    0x01,
+                    0x05,
+                    0x09,
+                    0x19,
+                    0x01,
+                    0x29,
+                    0x10,
+                    0x15,
+                    0x00,
+                    0x25,
+                    0x01,
+                    0x75,
+                    0x01,
+                    0x95,
+                    0x10,
+                    0x81,
+                    0x02,
+                    0x05,
+                    0x01,
+                    0x09,
+                    0x30,
+                    0x09,
+                    0x31,
+                    0x09,
+                    0x32,
+                    0x09,
+                    0x35,
+                    0x15,
+                    0x00,
+                    0x26,
+                    0xFF,
+                    0x00,
+                    0x75,
+                    0x08,
+                    0x95,
+                    0x04,
+                    0x81,
+                    0x02,
+                    0xC0,
+                )
+                .map { it.toByte() }
+                .toByteArray()
 
         /**
          * Clamps zero bInterval on Interrupt (0x03) and Isochronous (0x01) endpoints in a
@@ -181,9 +344,10 @@ class UrbSession(
         }
 
         /**
-         * Fallback descriptor extraction from Android's cached [UsbDeviceConnection.getRawDescriptors]
-         * when a live EP0 GET_DESCRIPTOR controlTransfer fails or stalls on keyboards/mice/gamepads,
-         * plus USB String Descriptor synthesis from [android.hardware.usb.UsbDevice] metadata.
+         * Fallback descriptor extraction from Android's cached
+         * [UsbDeviceConnection.getRawDescriptors] when a live EP0 GET_DESCRIPTOR controlTransfer
+         * fails or stalls on keyboards/mice/gamepads, plus USB String Descriptor synthesis from
+         * [android.hardware.usb.UsbDevice] metadata.
          */
         fun extractDescriptorFallback(
             raw: ByteArray?,
@@ -194,7 +358,7 @@ class UrbSession(
             wLength: Int,
             manufacturer: String? = null,
             product: String? = null,
-            serialNumber: String? = null
+            serialNumber: String? = null,
         ): ByteArray? {
             if (bRequest != 0x06 || wLength <= 0 || raw == null || raw.size < 18) return null
             val descType = (wValue ushr 8) and 0xFF
@@ -216,7 +380,9 @@ class UrbSession(
                         if (bLen < 2 || pos + bLen > raw.size) break
                         if (bType == 0x02 && pos + 4 <= raw.size) {
                             if (cfgIdx == descIndex) {
-                                val totalLen = (raw[pos + 2].toInt() and 0xFF) or ((raw[pos + 3].toInt() and 0xFF) shl 8)
+                                val totalLen =
+                                    (raw[pos + 2].toInt() and 0xFF) or
+                                        ((raw[pos + 3].toInt() and 0xFF) shl 8)
                                 val end = minOf(raw.size, pos + totalLen, pos + wLength)
                                 return sanitizeConfigDescriptor(raw.copyOfRange(pos, end))
                             }
@@ -233,12 +399,13 @@ class UrbSession(
                     val iMfg = raw[14].toInt() and 0xFF
                     val iProd = raw[15].toInt() and 0xFF
                     val iSer = raw[16].toInt() and 0xFF
-                    val text = when (descIndex) {
-                        iSer -> serialNumber
-                        iProd -> product
-                        iMfg -> manufacturer
-                        else -> null
-                    }
+                    val text =
+                        when (descIndex) {
+                            iSer -> serialNumber
+                            iProd -> product
+                            iMfg -> manufacturer
+                            else -> null
+                        }
                     if (!text.isNullOrEmpty()) {
                         val utf16 = text.toByteArray(Charsets.UTF_16LE)
                         val bodyLen = minOf(utf16.size, 252)
@@ -250,7 +417,8 @@ class UrbSession(
                         return out.copyOf(minOf(out.size, wLength))
                     }
                 }
-                0x21, 0x22 -> { // HID_DT_HID (0x21) or HID_DT_REPORT (0x22)
+                0x21,
+                0x22 -> { // HID_DT_HID (0x21) or HID_DT_REPORT (0x22)
                     var pos = 0
                     var curIface = -1
                     var curProtocol = 0
@@ -268,19 +436,24 @@ class UrbSession(
                                 return raw.copyOfRange(pos, end)
                             }
                             if (bLen >= 9) {
-                                hidReportLen = (raw[pos + 7].toInt() and 0xFF) or ((raw[pos + 8].toInt() and 0xFF) shl 8)
+                                hidReportLen =
+                                    (raw[pos + 7].toInt() and 0xFF) or
+                                        ((raw[pos + 8].toInt() and 0xFF) shl 8)
                                 break
                             }
                         }
                         pos += bLen
                     }
                     if (descType == 0x22) {
-                        val template = when (curProtocol) {
-                            1 -> BOOT_KEYBOARD_REPORT_DESC
-                            2 -> BOOT_MOUSE_REPORT_DESC
-                            else -> GAMEPAD_REPORT_DESC
-                        }
-                        val targetLen = if (hidReportLen > 0) minOf(hidReportLen, wLength) else minOf(template.size, wLength)
+                        val template =
+                            when (curProtocol) {
+                                1 -> BOOT_KEYBOARD_REPORT_DESC
+                                2 -> BOOT_MOUSE_REPORT_DESC
+                                else -> GAMEPAD_REPORT_DESC
+                            }
+                        val targetLen =
+                            if (hidReportLen > 0) minOf(hidReportLen, wLength)
+                            else minOf(template.size, wLength)
                         return if (targetLen <= template.size) {
                             template.copyOf(targetLen)
                         } else {
@@ -296,29 +469,40 @@ class UrbSession(
     }
 
     private sealed class Pending(val cmd: UsbIpCmdSubmit) {
-        class Async(cmd: UsbIpCmdSubmit, val request: UsbRequest, val buffer: ByteBuffer) : Pending(cmd)
+        class Async(cmd: UsbIpCmdSubmit, val request: UsbRequest, val buffer: ByteBuffer) :
+            Pending(cmd)
+
         class Native(cmd: UsbIpCmdSubmit) : Pending(cmd)
+
         /** Runs on the control thread. */
         class Sync(cmd: UsbIpCmdSubmit) : Pending(cmd) {
             @Volatile var future: Future<*>? = null
         }
     }
 
-    private val pending = ConcurrentHashMap<Int, Pending>()
-    private val controlExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "UsbIpControl-$busId")
-    }
-    private val fd: Int = if (NativeUsbfsBridge.isAvailable) {
-        try { connection.fileDescriptor } catch (_: Exception) { -1 }
-    } else {
-        -1
-    }
-    @Volatile private var nativeHandle: Long = if (NativeUsbfsBridge.isAvailable && fd >= 0) {
-        NativeUsbfsBridge.nativeCreateSession(fd)
-    } else {
-        0L
-    }
+    private val pending = PendingResponses<Pending>(output)
+    private val controlExecutor = boundedControlExecutor("UsbIpControl-$busId")
+    private val liveRequests = ConcurrentHashMap<UsbRequest, Int>()
+    private val liveRequestBytes = AtomicLong()
+    private val fd: Int =
+        if (NativeUsbfsBridge.isAvailable) {
+            try {
+                connection.fileDescriptor
+            } catch (_: Exception) {
+                -1
+            }
+        } else {
+            -1
+        }
+    @Volatile
+    private var nativeHandle: Long =
+        if (NativeUsbfsBridge.isAvailable && fd >= 0) {
+            NativeUsbfsBridge.nativeCreateSession(fd)
+        } else {
+            0L
+        }
     @Volatile private var running = true
+    private var isClosed = false
     private val reaper = Thread({ reapLoop() }, "UsbIpReaper-$busId")
 
     init {
@@ -328,16 +512,24 @@ class UrbSession(
 
     // ---------------------------------------------------------------- submit
 
+    @Synchronized
     fun submit(cmd: UsbIpCmdSubmit, outPayload: ByteArray?, isoDescriptors: ByteArray?) {
         if (!running) return
         if (cmd.endpoint == 0) {
+            if (cmd.transferBufferLength > 65535) {
+                failSubmit(cmd)
+                return
+            }
             submitControl(cmd, outPayload)
             return
         }
 
         val ep = hostManager.findEndpoint(busId, cmd.endpoint, cmd.direction)
         if (ep == null) {
-            Log.w(TAG, "seq=${cmd.seqNum}: endpoint ${cmd.endpoint} dir=${cmd.direction} not found on $busId")
+            Log.w(
+                TAG,
+                "seq=${cmd.seqNum}: endpoint ${cmd.endpoint} dir=${cmd.direction} not found on $busId",
+            )
             reply(cmd, UsbIpConstants.EPIPE, 0, null)
             return
         }
@@ -351,13 +543,26 @@ class UrbSession(
         if (ep.type == UsbConstants.USB_ENDPOINT_XFER_ISOC || isoDescriptors != null) {
             // Android's public API has no isochronous transfers.
             val n = cmd.numberOfPackets.coerceAtLeast(0)
-            Log.w(TAG, "seq=${cmd.seqNum}: isochronous transfers require native usbfs bridge (ep ${cmd.endpoint})")
-            reply(cmd, 0, 0, null, errorCount = n,
-                isoDescriptors = failedIsoDescriptors(isoDescriptors ?: ByteArray(0), n))
+            Log.w(
+                TAG,
+                "seq=${cmd.seqNum}: isochronous transfers require native usbfs bridge (ep ${cmd.endpoint})",
+            )
+            reply(
+                cmd,
+                0,
+                0,
+                null,
+                errorCount = n,
+                isoDescriptors = failedIsoDescriptors(isoDescriptors ?: ByteArray(0), n),
+            )
             return
         }
 
         val len = cmd.transferBufferLength
+        if (liveRequests.size >= 256 || liveRequestBytes.get() + len > 8 * 1024 * 1024) {
+            failSubmit(cmd)
+            return
+        }
         val buffer = ByteBuffer.allocateDirect(len)
         if (cmd.direction == UsbIpConstants.USBIP_DIR_OUT && outPayload != null) {
             buffer.put(outPayload, 0, minOf(len, outPayload.size))
@@ -379,16 +584,19 @@ class UrbSession(
             reply(cmd, UsbIpConstants.EPIPE, 0, null)
             return
         }
+        liveRequests[request] = len
+        liveRequestBytes.addAndGet(len.toLong())
 
-        val queued = try {
-            request.queue(buffer)
-        } catch (e: Exception) {
-            Log.w(TAG, "seq=${cmd.seqNum}: queue threw ${e.javaClass.simpleName}: ${e.message}")
-            false
-        }
+        val queued =
+            try {
+                request.queue(buffer)
+            } catch (e: Exception) {
+                Log.w(TAG, "seq=${cmd.seqNum}: queue threw ${e.javaClass.simpleName}: ${e.message}")
+                false
+            }
         if (!queued) {
-            if (pending.remove(cmd.seqNum, p)) {
-                request.close()
+            completePending(cmd.seqNum, p) {
+                releaseRequest(request)
                 failSubmit(cmd)
             }
         }
@@ -399,7 +607,7 @@ class UrbSession(
         cmd: UsbIpCmdSubmit,
         epType: Int,
         outPayload: ByteArray?,
-        isoDescriptors: ByteArray?
+        isoDescriptors: ByteArray?,
     ) {
         val isIn = cmd.direction == UsbIpConstants.USBIP_DIR_IN
         val epAddr = (cmd.endpoint and 0x0F) or (if (isIn) 0x80 else 0x00)
@@ -411,64 +619,85 @@ class UrbSession(
         }
 
         val isIso = epType == UsbConstants.USB_ENDPOINT_XFER_ISOC || isoDescriptors != null
-        val rc = if (isIso) {
-            if (!validateIsoDescriptors(isoDescriptors, cmd.numberOfPackets, cmd.transferBufferLength)) {
-                if (pending.remove(cmd.seqNum, p)) {
-                    val n = cmd.numberOfPackets.coerceAtLeast(0)
-                    Log.w(TAG, "seq=${cmd.seqNum}: invalid ISO descriptors")
-                    reply(
-                        cmd,
-                        UsbIpConstants.EPIPE,
-                        0,
-                        null,
-                        errorCount = n,
-                        isoDescriptors = if (n > 0) failedIsoDescriptors(isoDescriptors ?: ByteArray(0), n) else null
+        val rc =
+            if (isIso) {
+                if (
+                    !validateIsoDescriptors(
+                        isoDescriptors,
+                        cmd.numberOfPackets,
+                        cmd.transferBufferLength,
                     )
+                ) {
+                    completePending(cmd.seqNum, p) {
+                        val n = cmd.numberOfPackets.coerceAtLeast(0)
+                        Log.w(TAG, "seq=${cmd.seqNum}: invalid ISO descriptors")
+                        reply(
+                            cmd,
+                            UsbIpConstants.EPIPE,
+                            0,
+                            null,
+                            errorCount = n,
+                            isoDescriptors =
+                                if (n > 0) failedIsoDescriptors(isoDescriptors ?: ByteArray(0), n)
+                                else null,
+                        )
+                    }
+                    return
                 }
-                return
-            }
-            NativeUsbfsBridge.nativeSubmitIso(
-                handle,
-                cmd.seqNum,
-                epAddr,
-                isIn,
-                cmd.transferBufferLength,
-                cmd.numberOfPackets,
-                outPayload,
-                isoDescriptors!!
-            )
-        } else {
-            NativeUsbfsBridge.nativeSubmitBulkOrInt(
-                handle,
-                cmd.seqNum,
-                epAddr,
-                epType == UsbConstants.USB_ENDPOINT_XFER_INT,
-                isIn,
-                cmd.transferFlags,
-                cmd.transferBufferLength,
-                outPayload
-            )
-        }
-
-        if (rc != 0 && pending.remove(cmd.seqNum, p)) {
-            if (isFatalDeviceGoneError(rc) || hostManager.findNativeDevice(busId) == null) {
-                Log.w(TAG, "Device $busId disappeared during submit (rc=$rc), closing session")
-                reply(cmd, UsbIpConstants.ENODEV, 0, null)
-                onFatal()
+                NativeUsbfsBridge.nativeSubmitIso(
+                    handle,
+                    cmd.seqNum,
+                    epAddr,
+                    isIn,
+                    cmd.transferBufferLength,
+                    cmd.numberOfPackets,
+                    outPayload,
+                    isoDescriptors!!,
+                )
             } else {
-                Log.w(TAG, "seq=${cmd.seqNum}: native submit failed rc=$rc (DisconnectOnDeviceGone)")
-                if (isIso) {
-                    val n = cmd.numberOfPackets.coerceAtLeast(0)
+                NativeUsbfsBridge.nativeSubmitBulkOrInt(
+                    handle,
+                    cmd.seqNum,
+                    epAddr,
+                    epType == UsbConstants.USB_ENDPOINT_XFER_INT,
+                    isIn,
+                    cmd.transferFlags,
+                    cmd.transferBufferLength,
+                    outPayload,
+                )
+            }
+
+        if (rc != 0) {
+            completePending(cmd.seqNum, p) {
+                if (isFatalDeviceGoneError(rc) || hostManager.findNativeDevice(busId) == null) {
+                    Log.w(TAG, "Device $busId disappeared during submit (rc=$rc), closing session")
                     reply(
                         cmd,
-                        UsbIpConstants.EPIPE,
+                        if (isFatalDeviceGoneError(rc)) rc else UsbIpConstants.ENODEV,
                         0,
                         null,
-                        errorCount = n,
-                        isoDescriptors = if (n > 0) failedIsoDescriptors(isoDescriptors ?: ByteArray(0), n) else null
                     )
+                    onFatal()
                 } else {
-                    reply(cmd, UsbIpConstants.EPIPE, 0, null)
+                    Log.w(
+                        TAG,
+                        "seq=${cmd.seqNum}: native submit failed rc=$rc (DisconnectOnDeviceGone)",
+                    )
+                    if (isIso) {
+                        val n = cmd.numberOfPackets.coerceAtLeast(0)
+                        reply(
+                            cmd,
+                            rc,
+                            0,
+                            null,
+                            errorCount = n,
+                            isoDescriptors =
+                                if (n > 0) failedIsoDescriptors(isoDescriptors ?: ByteArray(0), n)
+                                else null,
+                        )
+                    } else {
+                        reply(cmd, rc, 0, null)
+                    }
                 }
             }
         }
@@ -496,21 +725,33 @@ class UrbSession(
             p.future = controlExecutor.submit {
                 if (pending[cmd.seqNum] !== p) return@submit // unlinked before it started
                 val result = runControl(cmd, outPayload)
-                if (pending.remove(cmd.seqNum, p)) {
+                completePending(cmd.seqNum, p) {
                     if (result.first != UsbIpConstants.USBIP_STATUS_OK) {
                         reply(cmd, result.first, 0, null, actualOverride = 0)
                     } else {
-                        reply(cmd, result.first, result.second?.size ?: 0, result.second, actualOverride = result.third)
+                        reply(
+                            cmd,
+                            result.first,
+                            result.second?.size ?: 0,
+                            result.second,
+                            actualOverride = result.third,
+                        )
                     }
                 }
             }
         } catch (e: Exception) {
-            pending.remove(cmd.seqNum, p)
+            completePending(cmd.seqNum, p) {
+                Log.w(TAG, "seq=${cmd.seqNum}: control transfer could not be queued: ${e.message}")
+                failSubmit(cmd)
+            }
         }
     }
 
     /** Returns (status, IN data, actual length for OUT). */
-    private fun runControl(cmd: UsbIpCmdSubmit, outPayload: ByteArray?): Triple<Int, ByteArray?, Int?> {
+    private fun runControl(
+        cmd: UsbIpCmdSubmit,
+        outPayload: ByteArray?,
+    ): Triple<Int, ByteArray?, Int?> {
         val s = cmd.setup
         val bmRequestType = s[0].toInt() and 0xFF
         val bRequest = s[1].toInt() and 0xFF
@@ -521,97 +762,151 @@ class UrbSession(
         when (classifyControl(s)) {
             ACTION_SET_CONFIGURATION -> {
                 if (!isValidStandardWValue(wValue)) {
-                    Log.w(TAG, "SET_CONFIGURATION(0x${wValue.toString(16)}) rejected on $busId: high byte non-zero")
+                    Log.w(
+                        TAG,
+                        "SET_CONFIGURATION(0x${wValue.toString(16)}) rejected on $busId: high byte non-zero",
+                    )
                     return Triple(UsbIpConstants.EPIPE, null, 0)
                 }
                 // Android has already configured the device and we hold its interfaces;
                 // re-selecting the active configuration must just succeed.
                 if (!hostManager.isCurrentConfiguration(busId, wValue)) {
-                    Log.w(TAG, "SET_CONFIGURATION($wValue) on $busId: only the default configuration is supported, faking success")
+                    Log.w(
+                        TAG,
+                        "SET_CONFIGURATION($wValue) on $busId: only the default configuration is supported, faking success",
+                    )
                 }
                 hostManager.resetAltSettings(busId)
                 return Triple(UsbIpConstants.USBIP_STATUS_OK, null, 0)
             }
             ACTION_SET_INTERFACE -> {
                 if (!isValidStandardWValue(wValue)) {
-                    Log.w(TAG, "SET_INTERFACE(if=$wIndex alt=0x${wValue.toString(16)}) rejected on $busId: high byte non-zero")
+                    Log.w(
+                        TAG,
+                        "SET_INTERFACE(if=$wIndex alt=0x${wValue.toString(16)}) rejected on $busId: high byte non-zero",
+                    )
                     return Triple(UsbIpConstants.EPIPE, null, 0)
                 }
                 val ok = hostManager.setInterface(busId, connection, wIndex, wValue)
                 if (!ok) Log.w(TAG, "SET_INTERFACE(if=$wIndex alt=$wValue) failed on $busId")
-                return Triple(if (ok) UsbIpConstants.USBIP_STATUS_OK else UsbIpConstants.EPIPE, null, 0)
+                return Triple(
+                    if (ok) UsbIpConstants.USBIP_STATUS_OK else UsbIpConstants.EPIPE,
+                    null,
+                    0,
+                )
             }
             ACTION_CLEAR_HALT -> {
-                if (NativeUsbfsBridge.isAvailable && fd >= 0) {
-                    val rc = NativeUsbfsBridge.nativeClearHalt(fd, wIndex and 0xFF)
-                    if (rc == 0) {
-                        return Triple(UsbIpConstants.USBIP_STATUS_OK, null, 0)
+                val rc =
+                    if (NativeUsbfsBridge.isAvailable && fd >= 0) {
+                        NativeUsbfsBridge.nativeClearHalt(fd, wIndex and 0xFF)
+                    } else {
+                        UsbIpConstants.EOPNOTSUPP
                     }
-                    if (rc == UsbIpConstants.ENODEV) {
-                        onFatal()
-                        return Triple(UsbIpConstants.ENODEV, null, 0)
-                    }
-                    Log.d(TAG, "nativeClearHalt(ep=0x${(wIndex and 0xFF).toString(16)}) returned $rc; falling back to controlTransfer")
-                }
+                if (isFatalDeviceGoneError(rc)) onFatal()
+                // A raw CLEAR_FEATURE cannot reset the host controller's data toggle.
+                return Triple(rc, null, 0)
             }
         }
 
         val isIn = (bmRequestType and 0x80) != 0
         return if (isIn) {
             val buffer = ByteArray(wLength)
-            val n = connection.controlTransfer(bmRequestType, bRequest, wValue, wIndex, buffer, wLength, CONTROL_TIMEOUT_MS)
+            val n =
+                connection.controlTransfer(
+                    bmRequestType,
+                    bRequest,
+                    wValue,
+                    wIndex,
+                    buffer,
+                    wLength,
+                    CONTROL_TIMEOUT_MS,
+                )
             if (n >= 0) {
                 val actual = minOf(n, cmd.transferBufferLength.coerceAtLeast(0))
                 val payload = buffer.copyOf(actual)
-                val sanitized = if (bRequest == 0x06 && ((wValue ushr 8) and 0xFF) == 0x02) {
-                    sanitizeConfigDescriptor(payload)
-                } else {
-                    payload
-                }
+                val sanitized =
+                    if (bRequest == 0x06 && ((wValue ushr 8) and 0xFF) == 0x02) {
+                        sanitizeConfigDescriptor(payload)
+                    } else {
+                        payload
+                    }
                 Triple(UsbIpConstants.USBIP_STATUS_OK, sanitized, null)
             } else {
                 val nativeDev = hostManager.findNativeDevice(busId)
-                val mfg = try { nativeDev?.manufacturerName } catch (_: Exception) { null }
-                val prod = try { nativeDev?.productName } catch (_: Exception) { null }
-                val ser = try { nativeDev?.serialNumber } catch (_: Exception) { null }
-                val fallback = try {
-                    extractDescriptorFallback(
-                        connection.rawDescriptors,
-                        bmRequestType,
-                        bRequest,
-                        wValue,
-                        wIndex,
-                        wLength,
-                        manufacturer = mfg,
-                        product = prod,
-                        serialNumber = ser
-                    )
-                } catch (_: Exception) {
-                    null
-                }
+                val mfg =
+                    try {
+                        nativeDev?.manufacturerName
+                    } catch (_: Exception) {
+                        null
+                    }
+                val prod =
+                    try {
+                        nativeDev?.productName
+                    } catch (_: Exception) {
+                        null
+                    }
+                val ser =
+                    try {
+                        nativeDev?.serialNumber
+                    } catch (_: Exception) {
+                        null
+                    }
+                val fallback =
+                    try {
+                        extractDescriptorFallback(
+                            connection.rawDescriptors,
+                            bmRequestType,
+                            bRequest,
+                            wValue,
+                            wIndex,
+                            wLength,
+                            manufacturer = mfg,
+                            product = prod,
+                            serialNumber = ser,
+                        )
+                    } catch (_: Exception) {
+                        null
+                    }
                 if (fallback != null) {
                     val actual = minOf(fallback.size, cmd.transferBufferLength.coerceAtLeast(0))
-                    Log.i(TAG, "Control IN served via rawDescriptors fallback: type=0x%02x req=0x%02x val=0x%04x idx=0x%04x (%d bytes)".format(bmRequestType, bRequest, wValue, wIndex, actual))
+                    Log.i(
+                        TAG,
+                        "Control IN served via rawDescriptors fallback: type=0x%02x req=0x%02x val=0x%04x idx=0x%04x (%d bytes)"
+                            .format(bmRequestType, bRequest, wValue, wIndex, actual),
+                    )
                     Triple(UsbIpConstants.USBIP_STATUS_OK, fallback.copyOf(actual), null)
                 } else {
-                    Log.w(TAG, "Control IN failed: type=0x%02x req=0x%02x val=0x%04x idx=0x%04x len=%d".format(bmRequestType, bRequest, wValue, wIndex, wLength))
+                    Log.w(
+                        TAG,
+                        "Control IN failed: type=0x%02x req=0x%02x val=0x%04x idx=0x%04x len=%d"
+                            .format(bmRequestType, bRequest, wValue, wIndex, wLength),
+                    )
                     Triple(UsbIpConstants.EPIPE, null, 0)
                 }
             }
         } else {
             val payload = outPayload ?: ByteArray(0)
             val len = minOf(wLength, payload.size)
-            val n = connection.controlTransfer(bmRequestType, bRequest, wValue, wIndex, payload, len, CONTROL_TIMEOUT_MS)
+            val n =
+                connection.controlTransfer(
+                    bmRequestType,
+                    bRequest,
+                    wValue,
+                    wIndex,
+                    payload,
+                    len,
+                    CONTROL_TIMEOUT_MS,
+                )
             if (n >= 0) {
-                val actualOut = if (bmRequestType == 0x02 && bRequest == 0x01 && wValue == 0x0000) 0 else n
+                val actualOut =
+                    if (bmRequestType == 0x02 && bRequest == 0x01 && wValue == 0x0000) 0 else n
                 Triple(UsbIpConstants.USBIP_STATUS_OK, null, actualOut)
-            } else if (bmRequestType == 0x21 && (bRequest == 0x0A || bRequest == 0x0B)) {
-                // USB HID SET_IDLE (0x0A) and SET_PROTOCOL (0x0B) are frequently stalled by USB keyboards;
-                // treat as benign success so Windows hidusb.sys completes enumeration cleanly.
-                Log.i(TAG, "HID control OUT (req=0x%02x) stalled on $busId; treating as benign OK".format(bRequest))
-                Triple(UsbIpConstants.USBIP_STATUS_OK, null, len)
             } else {
-                Log.w(TAG, "Control OUT failed: type=0x%02x req=0x%02x val=0x%04x idx=0x%04x len=%d".format(bmRequestType, bRequest, wValue, wIndex, wLength))
+                Log.w(
+                    TAG,
+                    "Control OUT failed: type=0x%02x req=0x%02x val=0x%04x idx=0x%04x len=%d"
+                        .format(bmRequestType, bRequest, wValue, wIndex, wLength),
+                )
                 Triple(UsbIpConstants.EPIPE, null, 0)
             }
         }
@@ -619,25 +914,31 @@ class UrbSession(
 
     // ---------------------------------------------------------------- unlink
 
+    @Synchronized
     fun unlink(seqNum: Int, unlinkSeqNum: Int) {
-        val p = pending.remove(unlinkSeqNum)
-        val status = if (p != null) {
-            when (p) {
-                is Pending.Async -> try { p.request.cancel() } catch (_: Exception) {}
-                is Pending.Native -> if (nativeHandle != 0L) NativeUsbfsBridge.nativeCancelUrb(nativeHandle, unlinkSeqNum)
-                is Pending.Sync -> p.future?.cancel(false)
+        pending.unlink(unlinkSeqNum) { p ->
+            val status =
+                if (p != null) {
+                    when (p) {
+                        is Pending.Async ->
+                            try {
+                                p.request.cancel()
+                            } catch (_: Exception) {}
+                        is Pending.Native ->
+                            if (nativeHandle != 0L)
+                                NativeUsbfsBridge.nativeCancelUrb(nativeHandle, unlinkSeqNum)
+                        is Pending.Sync -> p.future?.cancel(false)
+                    }
+                    UsbIpConstants.ECONNRESET
+                } else {
+                    0 // already completed: its RET_SUBMIT was (or is being) sent
+                }
+            try {
+                UsbIpUrb.writeRetUnlink(output, seqNum, status)
+            } catch (e: Exception) {
+                Log.d(TAG, "RET_UNLINK write failed: ${e.message}")
+                onFatal()
             }
-            UsbIpConstants.ECONNRESET
-        } else {
-            0 // already completed: its RET_SUBMIT was (or is being) sent
-        }
-        try {
-            synchronized(output) {
-                UsbIpUrb.writeRetUnlink(output, seqNum, 0, 0, 0, status)
-            }
-        } catch (e: Exception) {
-            Log.d(TAG, "RET_UNLINK write failed: ${e.message}")
-            onFatal()
         }
     }
 
@@ -657,7 +958,8 @@ class UrbSession(
         while (running) {
             val arrays = NativeUsbfsBridge.nativeReapUrb(handle, REAP_POLL_MS.toInt(), meta)
             when (meta[0]) {
-                NativeUsbfsBridge.RESULT_TIMEOUT, NativeUsbfsBridge.RESULT_CANCELED -> continue
+                NativeUsbfsBridge.RESULT_TIMEOUT,
+                NativeUsbfsBridge.RESULT_CANCELED -> continue
                 NativeUsbfsBridge.RESULT_ENODEV -> {
                     if (running) {
                         Log.w(TAG, "Native usbfs reported device disconnected on $busId")
@@ -672,18 +974,20 @@ class UrbSession(
                     val startFrame = meta[4]
                     val numPkts = meta[5]
                     val errCount = meta[6]
-                    val p = pending.remove(seqNum) as? Pending.Native ?: continue
-                    val inData = if (status == UsbIpConstants.USBIP_STATUS_OK || numPkts > 0) arrays?.getOrNull(0) else null
+                    val p = pending[seqNum] as? Pending.Native ?: continue
+                    val inData = arrays?.getOrNull(0)
                     val isoDesc = arrays?.getOrNull(1)
-                    reply(
-                        p.cmd,
-                        status,
-                        actualLen,
-                        inData,
-                        errorCount = errCount,
-                        isoDescriptors = isoDesc,
-                        startFrame = startFrame
-                    )
+                    completePending(seqNum, p) {
+                        reply(
+                            p.cmd,
+                            status,
+                            actualLen,
+                            inData,
+                            errorCount = errCount,
+                            isoDescriptors = isoDesc,
+                            startFrame = startFrame,
+                        )
+                    }
                 }
             }
         }
@@ -691,16 +995,22 @@ class UrbSession(
 
     private fun reapUsbRequestLoop() {
         while (running) {
-            val req = try {
-                connection.requestWait(REAP_POLL_MS)
-            } catch (_: TimeoutException) {
-                continue
-            } catch (e: Exception) {
-                if (running) Log.w(TAG, "requestWait failed: ${e.javaClass.simpleName}: ${e.message}")
-                if (!running) break
-                try { Thread.sleep(50) } catch (_: InterruptedException) { break }
-                continue
-            } ?: continue
+            val req =
+                try {
+                    connection.requestWait(REAP_POLL_MS)
+                } catch (_: TimeoutException) {
+                    continue
+                } catch (e: Exception) {
+                    if (running)
+                        Log.w(TAG, "requestWait failed: ${e.javaClass.simpleName}: ${e.message}")
+                    if (!running) break
+                    try {
+                        Thread.sleep(50)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                } ?: continue
             complete(req)
         }
     }
@@ -708,27 +1018,39 @@ class UrbSession(
     private fun complete(req: UsbRequest) {
         val p = req.clientData as? Pending.Async
         if (p == null) {
-            try { req.close() } catch (_: Exception) {}
+            releaseRequest(req)
             return
         }
         val cmd = p.cmd
         val transferred = p.buffer.position()
-        val owned = pending.remove(cmd.seqNum, p)
-        try { req.close() } catch (_: Exception) {}
+        val owned = pending[cmd.seqNum] === p
+        releaseRequest(req)
         if (!owned) return // unlinked: the client already got RET_UNLINK
 
-        if (cmd.direction == UsbIpConstants.USBIP_DIR_IN) {
-            val data = ByteArray(transferred)
-            p.buffer.flip()
-            p.buffer.get(data)
-            reply(cmd, UsbIpConstants.USBIP_STATUS_OK, transferred, data)
-        } else if (cmd.transferBufferLength > 0 && transferred == 0) {
-            // Android leaves the buffer untouched when the transfer fails
-            Log.w(TAG, "seq=${cmd.seqNum}: OUT transfer on ep ${cmd.endpoint} failed")
-            reply(cmd, UsbIpConstants.EPIPE, 0, null)
-        } else {
-            reply(cmd, UsbIpConstants.USBIP_STATUS_OK, transferred, null)
+        completePending(cmd.seqNum, p) {
+            if (cmd.direction == UsbIpConstants.USBIP_DIR_IN) {
+                val data = ByteArray(transferred)
+                p.buffer.flip()
+                p.buffer.get(data)
+                reply(cmd, UsbIpConstants.USBIP_STATUS_OK, transferred, data)
+            } else if (cmd.transferBufferLength > 0 && transferred == 0) {
+                // Android leaves the buffer untouched when the transfer fails
+                Log.w(TAG, "seq=${cmd.seqNum}: OUT transfer on ep ${cmd.endpoint} failed")
+                reply(cmd, UsbIpConstants.EPIPE, 0, null)
+            } else {
+                reply(cmd, UsbIpConstants.USBIP_STATUS_OK, transferred, null)
+            }
         }
+    }
+
+    private fun completePending(seqNum: Int, expected: Pending, respond: () -> Unit): Boolean =
+        pending.complete(seqNum, expected, respond)
+
+    private fun releaseRequest(request: UsbRequest) {
+        liveRequests.remove(request)?.let { liveRequestBytes.addAndGet(-it.toLong()) }
+        try {
+            request.close()
+        } catch (_: Exception) {}
     }
 
     private fun reply(
@@ -739,7 +1061,7 @@ class UrbSession(
         errorCount: Int = 0,
         isoDescriptors: ByteArray? = null,
         actualOverride: Int? = null,
-        startFrame: Int = 0
+        startFrame: Int = 0,
     ) {
         val actual = actualOverride ?: actualLength
         try {
@@ -747,20 +1069,29 @@ class UrbSession(
                 UsbIpUrb.writeRetSubmit(
                     output = output,
                     seqNum = cmd.seqNum,
-                    devId = 0,
                     direction = cmd.direction,
-                    endpoint = 0,
-                    status = status,
+                    status =
+                        UsbIpTransferRules.completionStatus(
+                            status,
+                            cmd.transferFlags,
+                            cmd.direction == UsbIpConstants.USBIP_DIR_IN,
+                            cmd.numberOfPackets > 0,
+                            cmd.transferBufferLength,
+                            actual,
+                        ),
                     actualLength = actual,
                     startFrame = startFrame,
                     numberOfPackets = cmd.numberOfPackets,
                     errorCount = errorCount,
-                    setup = null,
                     data = data,
-                    isoDescriptors = isoDescriptors
+                    isoDescriptors = isoDescriptors,
                 )
             }
-            onPacketTransferred(1, if (cmd.direction == UsbIpConstants.USBIP_DIR_IN) actual.toLong() else cmd.transferBufferLength.toLong())
+            onPacketTransferred(
+                1,
+                if (cmd.direction == UsbIpConstants.USBIP_DIR_IN) actual.toLong()
+                else cmd.transferBufferLength.toLong(),
+            )
         } catch (e: Exception) {
             Log.d(TAG, "RET_SUBMIT write failed: ${e.message}")
             onFatal()
@@ -770,25 +1101,65 @@ class UrbSession(
     // ---------------------------------------------------------------- shutdown
 
     @Synchronized
-    fun close() {
+    fun shutdown() {
         if (!running) return
         running = false
         controlExecutor.shutdownNow()
         val handle = nativeHandle
         if (handle != 0L) {
-            try { NativeUsbfsBridge.nativeCancelAll(handle) } catch (_: Throwable) {}
+            try {
+                NativeUsbfsBridge.nativeCancelAll(handle)
+            } catch (_: Throwable) {}
         }
-        for (p in pending.values) {
-            if (p is Pending.Async) try { p.request.cancel() } catch (_: Exception) {}
+        for (request in liveRequests.keys) {
+            try {
+                request.cancel()
+            } catch (_: Exception) {}
         }
         pending.clear()
-        try { reaper.join(2000) } catch (_: InterruptedException) {}
-        if (handle != 0L && !reaper.isAlive) {
-            nativeHandle = 0L
-            try { NativeUsbfsBridge.nativeDestroySession(handle) } catch (_: Throwable) {}
-        } else if (handle != 0L) {
-            Log.w(TAG, "Reaper thread still alive after 2000ms; skipping nativeDestroySession to avoid use-after-free")
-            nativeHandle = 0L
+        try {
+            reaper.join(2000)
+            controlExecutor.awaitTermination(CONTROL_TIMEOUT_MS + 1000L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    @Synchronized
+    fun close(releaseConnection: () -> Unit) {
+        if (isClosed) return
+        shutdown()
+        isClosed = true
+        val cleanup = {
+            releaseConnection()
+            liveRequests.keys.toList().forEach(::releaseRequest)
+            val handle = nativeHandle
+            if (handle != 0L) {
+                nativeHandle = 0L
+                try {
+                    NativeUsbfsBridge.nativeDestroySession(handle)
+                } catch (_: Throwable) {}
+            }
+        }
+        if (!reaper.isAlive && controlExecutor.isTerminated) {
+            cleanup()
+        } else {
+            Log.w(
+                TAG,
+                "USB workers still stopping; retaining device ownership until cleanup is safe",
+            )
+            Thread(
+                    {
+                        reaper.join()
+                        controlExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
+                        cleanup()
+                    },
+                    "UsbIpCleanup-$busId",
+                )
+                .apply {
+                    isDaemon = true
+                    start()
+                }
         }
     }
 }

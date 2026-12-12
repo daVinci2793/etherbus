@@ -10,33 +10,137 @@ object UsbCategoryClassifier {
         deviceProtocol: Int,
         interfaces: List<UsbInterfaceInfo>,
         productName: String = "",
-        vendorName: String = ""
+        vendorName: String = "",
     ): UsbCategory {
         val combinedName = "$vendorName $productName".lowercase()
 
         // 1. Keyword semantic inspection (high confidence for gaming/makers)
-        if (matchesAny(combinedName, "wheel", "racing", "pedal", "fanatec", "thrustmaster", "g29", "g920", "g923", "simucube", "moza")) {
+        if (
+            matchesAny(
+                combinedName,
+                "wheel",
+                "racing",
+                "pedal",
+                "fanatec",
+                "thrustmaster",
+                "g29",
+                "g920",
+                "g923",
+                "simucube",
+                "moza",
+            )
+        ) {
             return UsbCategory.STEERING_WHEEL
         }
-        if (matchesAny(combinedName, "dualsense", "dualshock", "xbox", "controller", "gamepad", "joy-con", "switch pro", "flydigi", "8bitdo")) {
+        if (
+            matchesAny(
+                combinedName,
+                "dualsense",
+                "dualshock",
+                "xbox",
+                "controller",
+                "gamepad",
+                "joy-con",
+                "switch pro",
+                "flydigi",
+                "8bitdo",
+            )
+        ) {
             return UsbCategory.CONTROLLER
         }
-        if (matchesAny(combinedName, "mouse", "viper", "deathadder", "superlight", "trackball", "basilisk", "aerox")) {
+        if (
+            matchesAny(
+                combinedName,
+                "mouse",
+                "viper",
+                "deathadder",
+                "superlight",
+                "trackball",
+                "basilisk",
+                "aerox",
+            )
+        ) {
             return UsbCategory.MOUSE
         }
-        if (matchesAny(combinedName, "keyboard", "keychron", "ducky", "clavier", "teclado", "wooting")) {
+        if (
+            matchesAny(
+                combinedName,
+                "keyboard",
+                "keychron",
+                "ducky",
+                "clavier",
+                "teclado",
+                "wooting",
+            )
+        ) {
             return UsbCategory.KEYBOARD
         }
-        if (matchesAny(combinedName, "camera", "webcam", "cam ", "uvc", "capture", "cam link", "c920", "kiyo", "brio")) {
+        if (
+            matchesAny(
+                combinedName,
+                "camera",
+                "webcam",
+                "cam ",
+                "uvc",
+                "capture",
+                "cam link",
+                "c920",
+                "kiyo",
+                "brio",
+            )
+        ) {
             return UsbCategory.CAMERA
         }
-        if (matchesAny(combinedName, "ch340", "ch341", "cp210", "ft232", "arduino", "ender", "marlin", "prusa", "voron", "cnc", "uart", "serial")) {
+        if (
+            matchesAny(
+                combinedName,
+                "ch340",
+                "ch341",
+                "cp210",
+                "ft232",
+                "arduino",
+                "ender",
+                "marlin",
+                "prusa",
+                "voron",
+                "cnc",
+                "uart",
+                "serial",
+            )
+        ) {
             return UsbCategory.PRINTER_3D
         }
-        if (matchesAny(combinedName, "audio", "dac", "headset", "headphone", "microphone", "soundcard", "yeti", "rode", "focusrite", "schiit")) {
+        if (
+            matchesAny(
+                combinedName,
+                "audio",
+                "dac",
+                "headset",
+                "headphone",
+                "microphone",
+                "soundcard",
+                "yeti",
+                "rode",
+                "focusrite",
+                "schiit",
+            )
+        ) {
             return UsbCategory.AUDIO
         }
-        if (matchesAny(combinedName, "flash", "disk", "ssd", "hdd", "storage", "mass storage", "sandisk", "kingston", "crucial")) {
+        if (
+            matchesAny(
+                combinedName,
+                "flash",
+                "disk",
+                "ssd",
+                "hdd",
+                "storage",
+                "mass storage",
+                "sandisk",
+                "kingston",
+                "crucial",
+            )
+        ) {
             return UsbCategory.STORAGE
         }
 
@@ -50,7 +154,10 @@ object UsbCategoryClassifier {
         val hasStorage = deviceClass == 0x08 || interfaces.any { it.interfaceClass == 0x08 }
         if (hasStorage) return UsbCategory.STORAGE
 
-        val hasCdc = deviceClass == 0x02 || deviceClass == 0x0A || interfaces.any { it.interfaceClass == 0x02 || it.interfaceClass == 0x0A }
+        val hasCdc =
+            deviceClass == 0x02 ||
+                deviceClass == 0x0A ||
+                interfaces.any { it.interfaceClass == 0x02 || it.interfaceClass == 0x0A }
         if (hasCdc) return UsbCategory.PRINTER_3D
 
         val hidInterface = interfaces.firstOrNull { it.interfaceClass == 0x03 }

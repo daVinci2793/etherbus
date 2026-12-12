@@ -3,29 +3,24 @@ package com.usbanywhere.server
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.security.MessageDigest
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 data class DecodedRumbleFrame(
     val slotIndex: Int,
     val largeMotor: Int,
     val smallMotor: Int,
     val sessionEpoch: Long,
-    val sequenceNumber: Int
+    val sequenceNumber: Int,
 )
 
 /**
- * Encodes and transmits authenticated 56-byte EtherBus UDP controller state frames
- * and decodes authenticated 36-byte reverse rumble frames matching EtherBus.Core.GamepadUdpCodec.
+ * Encodes and transmits authenticated 56-byte EtherBus UDP controller state frames and decodes
+ * authenticated 36-byte reverse rumble frames matching EtherBus.Core.GamepadUdpCodec.
  */
 class GamepadUdpBridge(
     private val targetHost: InetAddress,
     private val targetPort: Int = DEFAULT_UDP_PORT,
     private val sharedKey: ByteArray,
-    private val sessionEpoch: Long = System.nanoTime()
+    private val sessionEpoch: Long = System.nanoTime(),
 ) : AutoCloseable {
 
     companion object {
@@ -42,7 +37,13 @@ class GamepadUdpBridge(
 
         fun decodeRumbleFrame(datagram: ByteArray, sharedKey: ByteArray): DecodedRumbleFrame? =
             com.etherbus.core.GamepadUdpCodec.decodeRumbleFrame(datagram, sharedKey)?.let {
-                DecodedRumbleFrame(it.slotIndex, it.largeMotor, it.smallMotor, it.sessionEpoch, it.sequenceNumber)
+                DecodedRumbleFrame(
+                    it.slotIndex,
+                    it.largeMotor,
+                    it.smallMotor,
+                    it.sessionEpoch,
+                    it.sequenceNumber,
+                )
             }
 
         fun encodeInputFrame(
@@ -57,10 +58,22 @@ class GamepadUdpBridge(
             ly: Short,
             rx: Short,
             ry: Short,
-            sharedKey: ByteArray
-        ): ByteArray = com.etherbus.core.GamepadUdpCodec.encodeInputFrame(
-            msgType, slotIndex, sessionEpoch, sequenceNumber, buttons, leftTrigger, rightTrigger, lx, ly, rx, ry, sharedKey
-        )
+            sharedKey: ByteArray,
+        ): ByteArray =
+            com.etherbus.core.GamepadUdpCodec.encodeInputFrame(
+                msgType,
+                slotIndex,
+                sessionEpoch,
+                sequenceNumber,
+                buttons,
+                leftTrigger,
+                rightTrigger,
+                lx,
+                ly,
+                rx,
+                ry,
+                sharedKey,
+            )
     }
 
     private val socket = DatagramSocket()
@@ -76,23 +89,24 @@ class GamepadUdpBridge(
         ly: Short,
         rx: Short,
         ry: Short,
-        isHeartbeat: Boolean = false
+        isHeartbeat: Boolean = false,
     ) {
         seq += 1
-        val res = com.etherbus.core.GamepadUdpCodec.encodeInputFrameResult(
-            msgType = if (isHeartbeat) MSG_HEARTBEAT else MSG_STATE,
-            slotIndex = slotIndex,
-            sessionEpoch = sessionEpoch,
-            sequenceNumber = seq,
-            buttons = buttons,
-            leftTrigger = lt,
-            rightTrigger = rt,
-            lx = lx,
-            ly = ly,
-            rx = rx,
-            ry = ry,
-            sharedKey = sharedKey
-        )
+        val res =
+            com.etherbus.core.GamepadUdpCodec.encodeInputFrameResult(
+                msgType = if (isHeartbeat) MSG_HEARTBEAT else MSG_STATE,
+                slotIndex = slotIndex,
+                sessionEpoch = sessionEpoch,
+                sequenceNumber = seq,
+                buttons = buttons,
+                leftTrigger = lt,
+                rightTrigger = rt,
+                lx = lx,
+                ly = ly,
+                rx = rx,
+                ry = ry,
+                sharedKey = sharedKey,
+            )
         val payload = res.getOrNull() ?: return
         socket.send(DatagramPacket(payload, payload.size, targetHost, targetPort))
     }
@@ -100,14 +114,21 @@ class GamepadUdpBridge(
     @Synchronized
     fun sendDisconnect(slotIndex: Int) {
         seq += 1
-        val res = com.etherbus.core.GamepadUdpCodec.encodeInputFrameResult(
-            msgType = MSG_DISCONNECT,
-            slotIndex = slotIndex,
-            sessionEpoch = sessionEpoch,
-            sequenceNumber = seq,
-            buttons = 0, leftTrigger = 0, rightTrigger = 0, lx = 0, ly = 0, rx = 0, ry = 0,
-            sharedKey = sharedKey
-        )
+        val res =
+            com.etherbus.core.GamepadUdpCodec.encodeInputFrameResult(
+                msgType = MSG_DISCONNECT,
+                slotIndex = slotIndex,
+                sessionEpoch = sessionEpoch,
+                sequenceNumber = seq,
+                buttons = 0,
+                leftTrigger = 0,
+                rightTrigger = 0,
+                lx = 0,
+                ly = 0,
+                rx = 0,
+                ry = 0,
+                sharedKey = sharedKey,
+            )
         val payload = res.getOrNull() ?: return
         socket.send(DatagramPacket(payload, payload.size, targetHost, targetPort))
     }
@@ -126,6 +147,8 @@ class GamepadUdpBridge(
     }
 
     override fun close() {
-        try { socket.close() } catch (_: Exception) {}
+        try {
+            socket.close()
+        } catch (_: Exception) {}
     }
 }

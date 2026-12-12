@@ -5,23 +5,18 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
-import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.lifecycleScope
 import com.usbanywhere.catalog.UsbDeviceCatalog
-import com.usbanywhere.gamepad.GamepadInputManager
-import com.usbanywhere.gaming.sunshine.SunshineHandoffManager
-import com.usbanywhere.theme.USBAnywhereTheme
+import com.usbanywhere.theme.EtherBusTheme
 import com.usbanywhere.ui.AppNavHost
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -33,12 +28,13 @@ class MainActivity : ComponentActivity() {
         fun computeScreenBrightness(
             keepAwake: Boolean,
             oledDimMode: Boolean,
-            temporarilyAwake: Boolean
-        ): Float = if (keepAwake && oledDimMode && !temporarilyAwake) {
-            0.01f
-        } else {
-            WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        }
+            temporarilyAwake: Boolean,
+        ): Float =
+            if (keepAwake && oledDimMode && !temporarilyAwake) {
+                0.01f
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
     }
 
     private fun applyScreenDimPolicy() {
@@ -67,35 +63,20 @@ class MainActivity : ComponentActivity() {
             com.usbanywhere.data.AppPreferences.syncComponentState(appCtx)
             UsbDeviceCatalog.initialize(appCtx)
         }
-        SunshineHandoffManager.initialize(applicationContext)
 
         val isTv = isAndroidTv()
         Log.i(TAG, "EtherBus initialized. Running on Android TV / 10-foot mode: $isTv")
 
         setContent {
             applyScreenDimPolicy()
-            USBAnywhereTheme {
+            EtherBusTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
+                    color = MaterialTheme.colorScheme.background,
                 ) {
                     AppNavHost(isTvMode = isTv)
                 }
             }
-        }
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (SunshineHandoffManager.processKeyEvent(event)) {
-            return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        if (isFinishing && !com.usbanywhere.server.UsbIpServerService.serverStats.value.isRunning) {
-            SunshineHandoffManager.shutdown()
         }
     }
 

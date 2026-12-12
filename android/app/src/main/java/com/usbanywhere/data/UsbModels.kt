@@ -9,7 +9,7 @@ data class UsbInterfaceInfo(
     val interfaceClass: Int,
     val interfaceSubclass: Int,
     val interfaceProtocol: Int,
-    val endpointCount: Int = 0
+    val endpointCount: Int = 0,
 )
 
 data class UsbExportedDevice(
@@ -33,7 +33,7 @@ data class UsbExportedDevice(
     val hasPermission: Boolean = false,
     var isAttached: Boolean = false,
     var packetsTransferred: Long = 0,
-    var bytesTransferred: Long = 0
+    var bytesTransferred: Long = 0,
 ) {
     val identity: DeviceIdentity by lazy {
         UsbDeviceCatalog.resolve(
@@ -42,7 +42,7 @@ data class UsbExportedDevice(
             deviceClass = deviceClass,
             deviceSubclass = deviceSubclass,
             deviceProtocol = deviceProtocol,
-            interfaces = interfaces
+            interfaces = interfaces,
         )
     }
 
@@ -50,11 +50,12 @@ data class UsbExportedDevice(
         get() = identity.category
 
     val friendlyName: String
-        get() = if (productName.isNotBlank() && productName != "USB Device") {
-            productName
-        } else {
-            identity.productName
-        }
+        get() =
+            if (productName.isNotBlank() && productName != "USB Device") {
+                productName
+            } else {
+                identity.productName
+            }
 
     val displayName: String
         get() = "$friendlyName ($vendorHex:$productHex)"
@@ -66,23 +67,15 @@ data class UsbExportedDevice(
         get() = String.format("%04X", productId)
 
     val speedLabel: String
-        get() = when (speed) {
-            1 -> "Low Speed (1.5 Mbps)"
-            2 -> "Full Speed (12 Mbps)"
-            3 -> "High Speed (480 Mbps)"
-            5 -> "Super Speed (5 Gbps)"
-            else -> "Standard"
-        }
+        get() =
+            when (speed) {
+                1 -> "Low Speed (1.5 Mbps)"
+                2 -> "Full Speed (12 Mbps)"
+                3 -> "High Speed (480 Mbps)"
+                5 -> "Super Speed (5 Gbps)"
+                else -> "Standard"
+            }
 }
-
-data class RemoteServer(
-    val ipAddress: String,
-    val port: Int = 3240,
-    val hostName: String = "Remote Host",
-    val latencyMs: Long = 0,
-    val isConnected: Boolean = false,
-    val devices: List<UsbExportedDevice> = emptyList()
-)
 
 data class ServerRuntimeStats(
     val isRunning: Boolean = false,
@@ -94,12 +87,5 @@ data class ServerRuntimeStats(
     val totalBytesSent: Long = 0,
     val totalBytesReceived: Long = 0,
     val currentPollingRateHz: Double = 0.0,
-    val lastError: String? = null
+    val lastError: String? = null,
 )
-
-enum class TunnelState {
-    DISCONNECTED,
-    CONNECTING,
-    ACTIVE,
-    RECONNECTING
-}

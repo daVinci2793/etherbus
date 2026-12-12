@@ -3,7 +3,13 @@ package com.etherbus.core
 data class UsbExportDecision(
     val allowedDefaultShare: Boolean,
     val allowRemoteBind: Boolean,
-    val reason: String
+    val reason: String,
+)
+
+data class UsbShareSelection(
+    val identity: String,
+    val shared: Boolean,
+    val localStorageOptIn: Boolean = false,
 )
 
 /**
@@ -12,32 +18,57 @@ data class UsbExportDecision(
 object UsbStoragePolicy {
     const val USB_CLASS_MASS_STORAGE = 0x08
 
+    fun resolveSelection(
+        identity: String,
+        isStorage: Boolean,
+        previous: UsbShareSelection?,
+        rememberedShared: Boolean?,
+    ): UsbShareSelection =
+        if (previous?.identity == identity) previous
+        else UsbShareSelection(identity, shared = !isStorage && rememberedShared != false)
+
+    fun changeSelection(
+        current: UsbShareSelection,
+        isStorage: Boolean,
+        shared: Boolean,
+        locallyRequested: Boolean,
+    ): UsbShareSelection? {
+        if (shared && isStorage && !locallyRequested && !current.localStorageOptIn) return null
+        return current.copy(
+            shared = shared,
+            localStorageOptIn =
+                shared && isStorage && (locallyRequested || current.localStorageOptIn),
+        )
+    }
+
     fun evaluateExportPolicy(
         usbDeviceClass: Int,
         interfaceClasses: List<Int>,
         isCatalogStorage: Boolean,
-        isLocallyShared: Boolean
+        isLocallyShared: Boolean,
     ): UsbExportDecision {
-        val isStorage = isCatalogStorage ||
-            usbDeviceClass == USB_CLASS_MASS_STORAGE ||
-            interfaceClasses.any { it == USB_CLASS_MASS_STORAGE }
+        val isStorage =
+            isCatalogStorage ||
+                usbDeviceClass == USB_CLASS_MASS_STORAGE ||
+                interfaceClasses.any { it == USB_CLASS_MASS_STORAGE }
 
         if (!isStorage) {
             return UsbExportDecision(
                 allowedDefaultShare = true,
                 allowRemoteBind = true,
-                reason = "Non-storage peripheral eligible for default sharing."
+                reason = "Non-storage peripheral eligible for default sharing.",
             )
         }
 
         return UsbExportDecision(
             allowedDefaultShare = false,
             allowRemoteBind = isLocallyShared,
-            reason = if (isLocallyShared) {
-                "Storage device explicitly opted in locally on host."
-            } else {
-                "Storage device blocked by fail-closed Adopted Storage policy (Article III.1)."
-            }
+            reason =
+                if (isLocallyShared) {
+                    "Storage device explicitly opted in locally on host."
+                } else {
+                    "Storage device blocked by fail-closed Adopted Storage policy (Article III.1)."
+                },
         )
     }
 }

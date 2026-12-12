@@ -4,35 +4,34 @@ import com.usbanywhere.data.UsbExportedDevice
 import com.usbanywhere.data.UsbInterfaceInfo
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 
 object UsbIpPackets {
 
-    /**
-     * Reads a null-terminated or fixed-size string from DataInputStream.
-     */
+    /** Reads a NUL-terminated string from a fixed-width protocol field. */
     fun readFixedString(input: DataInputStream, length: Int): String {
         val bytes = ByteArray(length)
         input.readFully(bytes)
         val nullIdx = bytes.indexOf(0)
-        val effectiveLen = if (nullIdx >= 0) nullIdx else length
-        return String(bytes, 0, effectiveLen, StandardCharsets.UTF_8).trim()
+        if (nullIdx < 0) throw IOException("USB/IP string is not NUL-terminated")
+        return String(bytes, 0, nullIdx, StandardCharsets.UTF_8).trim()
     }
 
-    /**
-     * Writes a string padded with zeros up to fixed length.
-     */
+    /** Writes a string padded with zeros up to fixed length. */
     fun writeFixedString(output: DataOutputStream, str: String, length: Int) {
+        require(length > 0)
         val bytes = str.toByteArray(StandardCharsets.UTF_8)
         val buffer = ByteArray(length)
-        val copyLen = minOf(bytes.size, length)
+        var copyLen = minOf(bytes.size, length - 1)
+        while (copyLen > 0 && copyLen < bytes.size && (bytes[copyLen].toInt() and 0xC0) == 0x80) {
+            copyLen--
+        }
         System.arraycopy(bytes, 0, buffer, 0, copyLen)
         output.write(buffer)
     }
 
-    /**
-     * Serializes OP_REP_DEVLIST containing the list of exported USB devices.
-     */
+    /** Serializes OP_REP_DEVLIST containing the list of exported USB devices. */
     fun writeRepDevlist(output: DataOutputStream, devices: List<UsbExportedDevice>) {
         output.writeShort(UsbIpConstants.USBIP_VERSION)
         output.writeShort(UsbIpConstants.OP_REP_DEVLIST.toInt())
@@ -65,9 +64,7 @@ object UsbIpPackets {
         output.flush()
     }
 
-    /**
-     * Deserializes OP_REP_DEVLIST response on client side.
-     */
+    /** Deserializes OP_REP_DEVLIST response on client side. */
     fun readRepDevlist(input: DataInputStream): List<UsbExportedDevice> {
         val numDevices = input.readInt()
         val devices = mutableListOf<UsbExportedDevice>()
@@ -112,16 +109,14 @@ object UsbIpPackets {
                     deviceProtocol = deviceProtocol,
                     configurationValue = configValue,
                     numConfigurations = numConfigs,
-                    interfaces = interfaces
-                )
+                    interfaces = interfaces,
+                ),
             )
         }
         return devices
     }
 
-    /**
-     * Writes OP_REP_IMPORT response.
-     */
+    /** Writes OP_REP_IMPORT response. */
     fun writeRepImport(output: DataOutputStream, status: Int, dev: UsbExportedDevice?) {
         output.writeShort(UsbIpConstants.USBIP_VERSION)
         output.writeShort(UsbIpConstants.OP_REP_IMPORT.toInt())

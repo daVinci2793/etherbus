@@ -45,7 +45,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun requestPermission(busId: String) {
-        hostManager.requestPermission(busId)
+        hostManager.requestPermission(busId, locallyRequested = true)
     }
 
     fun requiresCameraPermission(busId: String): Boolean {
@@ -60,7 +60,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         val list = connectedDevices.value
         val dev = list.find { it.busId == busId }
         dev?.let {
-            hostManager.setDeviceShared(busId, !it.isShared)
+            hostManager.setDeviceShared(busId, !it.isShared, locallyRequested = true)
         }
     }
 }
