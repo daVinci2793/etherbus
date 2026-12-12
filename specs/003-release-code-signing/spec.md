@@ -18,7 +18,7 @@ Eliminate "Unknown Publisher" warnings and provide end-to-end cryptographic arti
 3. **Android (`.apk`, `com.etherbus.android`)**:
    - Separate Android signing identity (v2/v3/v4 APK Signature Scheme via `apksigner` or AKV-backed `jsign` JCA provider) with continuity preserved for Obtainium / sideloaded upgrades.
 4. **Supply-Chain Provenance (All Platforms)**:
-   - Add **GitHub Artifact Attestations** (`actions/attest-build-provenance`, Sigstore/SLSA) in `.github/workflows/release.yml`.
+   - Target **SLSA Build L2** using GitHub Artifact Attestations (`actions/attest`, Sigstore) in `.github/workflows/release.yml`. The workflow now includes the provenance gate; acceptance requires a reviewed successful release and verification of its downloaded assets.
 
 ## Mandatory Security Invariants (From Adversarial Review)
 

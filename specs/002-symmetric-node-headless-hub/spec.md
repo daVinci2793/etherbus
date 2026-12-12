@@ -13,23 +13,26 @@ The goal of Spec 002 is to evolve EtherBus into a **Symmetric Node Architecture*
 ## Proposed Scope & Phasing
 
 ### Phase A: Headless Linux / Raspberry Pi / SBC as USB Host (`IUsbHostExporter`)
+
 - Wrap mainline Linux kernel `usbip_host` (`usbip bind/unbind`) + `udev`/`sysfs` inside `EtherBus.Service` (`linux-x64` and `linux-arm64`) with zero custom kernel drivers.
 - Enforce storage-safety isolation (opt-in local sharing for Mass Storage), `VID:PID` handoff policies, mDNS discovery, and our `SET_GAMEPAD_SLOTS` lease receiver (streaming local Linux USB/evdev gamepads over `UDP 3245`).
 - Provide `etherbus-cli` (talking to `/run/etherbus/control.sock`) and optional remote management from `EtherBus.UI`.
 
 ### Phase B: Authenticated, Typed Node-to-Node Control Plane
-- Replace the ad-hoc plaintext line-delimited `TCP 3241` control protocol (`LIST`, `BIND`, `SET_POLICY`, `SET_GAMEPAD_SLOTS`) with a versioned, mutually authenticated, encrypted control plane (e.g., Protobuf over TLS / gRPC or QUIC streams).
-- Solve Spec 001's remaining security hardening item: encrypt and authenticate `SET_GAMEPAD_SLOTS` shared HMAC key provisioning between paired peers.
+
+- Evolve the implemented pinned-TLS control plane on TCP `3246` into a typed symmetric-node contract, such as Protobuf with mutual node authentication.
+- Preserve encrypted, authenticated gamepad-key provisioning and explicit identity confirmation. TCP `3241` remains read-only discovery in the current implementation.
 - Support server-streaming push events (instant USB hotplug/detach and lease updates instead of polling).
 
 ### Phase C: Windows-as-Host (Optional / Secondary)
+
 - **Gamepads**: User-mode `XInput`/`HID` capture on a Windows HTPC streaming `UDP 3245` to another Gaming PC (zero kernel drivers).
 - **Generic USB**: Evaluate integrating with or delegating to `dorssel/usbipd-win` (GPL-3.0, C#/.NET) for signed WinUSB capture rather than maintaining a custom Windows USB/IP host driver.
 
 ## Open Architecture & Protocol Research Questions (for Phase 0 Research)
 
 1. **Control Plane Serialization & Transport (Recommended Baseline)**:
-   - **Recommended**: Length-prefixed **Protocol Buffers (`proto3`) over native `TLS 1.3` (`RFC 8446`) with mutual authentication** (`SslStream` on `.NET 10`, `SSLSocket` + `protobuf-javalite` on Android). Zero native `libmsquic`/JNI dependencies, works identically on Windows, Linux `x64`/`arm64`, and Android, and immediately secures `SET_GAMEPAD_SLOTS` key provisioning.
+   - **Candidate**: Length-prefixed **Protocol Buffers (`proto3`) over native `TLS 1.3` (`RFC 8446`) with mutual node authentication** (`SslStream` on `.NET 10`, `SSLSocket` + `protobuf-javalite` on Android). The current implementation already encrypts provisioning using pinned TLS and per-PC authorization. Evaluate typed serialization and symmetric identity migration separately.
    - **Deferred Future Option**: Trunking Control + Gamepads onto **QUIC (`RFC 9000`) + Unreliable Datagrams (`RFC 9221`)** is deferred until `.NET` ships public QUIC Datagram APIs (`dotnet/runtime#123418`) and Linux distros bundle `libmsquic` by default.
 2. **Trunking vs. Split-Plane Boundary**:
    - **USB/IP Data Plane (`TCP 3240`)**: MUST preserve standard kernel-compatible Linux USB/IP binary wire format (`usbip_host` <-> `vhci_hcd` / `usbip-win2`) to avoid user-mode copy overhead; optional WireGuard/TLS tunneling only when crossing untrusted networks.

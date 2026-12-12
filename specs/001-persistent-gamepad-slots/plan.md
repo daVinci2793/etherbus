@@ -6,13 +6,13 @@
 
 ## Summary
 
-Add opt-in Persistent Virtual Gamepad Slots (0 to 4 slots) to `EtherBus` so configured virtual controllers remain continuously mounted while `EtherBus.Service` runs, eliminating player-slot reshuffling across physical controller sleep/wake cycles. Pure slot routing, authenticated binary UDP framing, and dead-man neutralization live in `EtherBus.Core` (`net10.0`), while thin OS-native adapters implement `IVirtualGamepadBackend` (`HIDMaestro` UMDF2 on Windows, native `/dev/uinput` on Linux, optional detect-only `ViGEmBus` fallback), fed by raw USB capture from the Android foreground service.
+Add opt-in Persistent Virtual Gamepad Slots (0 to 4 slots) to `EtherBus` so configured virtual controllers remain continuously mounted while `EtherBus.Service` runs. Deterministic slot routing, authenticated binary UDP framing and dead-man decisions live in `EtherBus.Core` (`net10.0`), while OS-native adapters implement `IVirtualGamepadBackend` (`HIDMaestro` UMDF2 on Windows, native `/dev/uinput` on Linux), fed by raw USB capture from the Android foreground service.
 
 ## Technical Context
 
 - **Language/Version**: C# 14 / .NET 10 LTS (`net10.0`, `net10.0-windows10.0.19041.0`), Kotlin 2.x (Android API 26..36)
 - **Primary Dependencies**: `EtherBus.Core` (zero external runtime deps), `EtherBus.Service` (`Microsoft.Extensions.Hosting.WindowsServices`, `Microsoft.Extensions.Hosting.Systemd`), `HIDMaestro` UMDF2 shared-memory interface (Windows), native Linux `/dev/uinput` `ioctl` (Linux), `WPF-UI 4.3.0` (`EtherBus.UI`)
-- **Storage**: Atomic JSON persistence (`%ProgramData%\EtherBus\state.json` on Windows, `/etc/etherbus/state.json` on Linux, `EncryptedSharedPreferences` on Android for paired 256-bit UDP key)
+- **Storage**: Atomic JSON in protected `%ProgramData%\EtherBus` for Windows service mode, per-user `%LocalAppData%\EtherBus` for portable mode, and `/var/lib/etherbus` or XDG state on Linux. Pairing credentials are separate from public configuration. Android stores token digests privately and holds provisioned UDP keys in memory.
 - **Testing**: xUnit (`EtherBus.Tests`, `TreatWarningsAsErrors=true`) + Android JVM unit tests (`./gradlew testDebugUnitTest`) + Linux Docker smoke test (`./dev.ps1 linux-docker-test`)
 - **Target Platform**: Windows 11 (x64/ARM64), Linux (`systemd` x64/ARM64), Android TV (NVIDIA Shield / API 26+)
 - **Performance Goals**: < 2 ms LAN UDP frame processing, 100 ms idle heartbeats, < 600 ms dead-man neutralization on disconnect, <= 30 Hz rate-limited rumble
@@ -53,15 +53,14 @@ windows/
 ├── src/
 │   ├── EtherBus.Core/
 │   │   ├── GamepadModels.cs             # Immutable slot/input/rumble records
-│   │   ├── GamepadSlotRouter.cs         # Pure slot state machine & dead-man logic
+│   │   ├── GamepadSlotRouter.cs         # Deterministic slot state & elapsed-time decisions
 │   │   ├── GamepadUdpCodec.cs           # Authenticated 56B/36B binary UDP codec
 │   │   └── IVirtualGamepadBackend.cs    # Pluggable OS backend interface
 │   ├── EtherBus.Service/
 │   │   ├── Gamepads/
 │   │   │   ├── GamepadSlotWorker.cs     # Hosted UDP listener + dead-man ticker
 │   │   │   ├── HidMaestroBackend.cs     # Windows UMDF2 primary adapter
-│   │   │   ├── LinuxUinputBackend.cs    # Linux /dev/uinput adapter
-│   │   │   └── ViGEmCompatBackend.cs    # Optional detect-only fallback
+│   │   │   └── LinuxUinputBackend.cs    # Linux /dev/uinput adapter
 │   │   └── NamedPipeIpcServer.cs        # GetGamepadSlots / ConfigureGamepadSlots IPC
 │   └── EtherBus.UI/
 │       └── MainWindow.xaml(.cs)         # Gamepads view (slot count, labels, bindings, conflicts)

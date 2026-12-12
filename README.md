@@ -10,30 +10,35 @@ EtherBus shares physical USB peripherals across a local network using standard U
 1. **Generic USB over IP (`TCP 3240`)**: Forwards USB Control, Bulk, Interrupt, and (through the Android `usbfs` JNI bridge) Isochronous transfers straight into native OS drivers (`usbip-win2` on Windows, `vhci_hcd` on Linux). Works with cameras, 3D printers, audio interfaces, DualSense and Switch Pro controllers, steering wheels, and opt-in storage.
 2. **Persistent Virtual Gamepad Slots (`UDP 3245`, optional)**: Mounts 1 to 4 virtual Xbox 360 controllers in Session 0 on Windows (**HIDMaestro** UMDF2, MIT) or `/dev/uinput` on Linux (axes, buttons, and D-pad). Physical USB XInput controllers stream HMAC-SHA256 authenticated input at their native polling rate while the virtual pads stay mounted across dock, sleep, and wake cycles.
 
-> **Network scope**: Standard USB/IP (`TCP 3240`) and the `TCP 3241` control channel run in plaintext. Use EtherBus on a trusted private LAN or over a WireGuard or Tailscale tunnel.
+> **Network scope**: Standard USB/IP (`TCP 3240`) and read-only discovery (`TCP 3241`) run in plaintext. Configuration uses paired, certificate-pinned TLS (`TCP 3246`). Use a trusted private LAN or WireGuard/Tailscale for USB data and gamepad-payload confidentiality. See [Control pairing](docs/CONTROL-PAIRING.md).
 
 ## Platform Support
 
 | Platform | Role | Backends / Drivers | Packaging |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **Windows 11 (x64)** | USB/IP Client + Persistent Gamepads | `usbip-win2` VHCI + `HIDMaestro` (UMDF2) | WiX v5 `.msi`, Portable `.zip` |
 | **Linux (x64 / arm64)** | USB/IP Client + Persistent Gamepads | Kernel `vhci_hcd` + `/dev/uinput` | Debian `.deb` (`systemd`), Docker |
 | **Android TV / Shield** | USB/IP Host + UDP XInput Producer | Native `usbfs` JNI + Direct `UsbManager` | Signed R8 Release `.apk` |
 
-*Planned: Headless Linux / Raspberry Pi USB Host mode and mutual-TLS control-plane encryption.*
+*Planned: Headless Linux / Raspberry Pi USB Host mode and symmetric-node authentication.*
+
+Current local verification and outstanding installation/hardware acceptance are
+tracked in [Audit remediation](docs/AUDIT-REMEDIATION.md).
 
 ## Install
 
 ```powershell
 # Windows: silent MSI install (registers Session 0 EtherBusService, Firewall rule, and Start Menu shortcut)
-msiexec /i EtherBus-v1.2.0-win-x64.msi /qn /norestart
+msiexec /i EtherBus-v1.2.2-win-x64.msi /qn /norestart
 ```
 
 ```bash
 # Linux (Debian, Ubuntu, Raspberry Pi OS; use the arm64 package on Pi/SBC; requires dotnet-runtime-10.0)
-sudo apt update && sudo apt install ./etherbus-service_1.2.0-1_amd64.deb usbip
+sudo apt update && sudo apt install ./etherbus-service_1.2.2-1_amd64.deb usbip
 ```
 
+- **Linux prerequisites and upgrades**: Follow the distribution-specific runtime feed and state migration guidance in [Linux operation](docs/LINUX.md).
+- **Windows servicing**: MSI owns installation, repair and removal. See [Packaging](docs/PACKAGING.md) for portable-script wrappers, routed-peer firewall scope and legacy migration.
 - **NVIDIA Shield / Android TV**: Download the release APK (`com.etherbus.android`) from GitHub Releases or track releases in Obtainium.
 
 ## Architecture
@@ -48,11 +53,30 @@ sudo apt update && sudo apt install ./etherbus-service_1.2.0-1_amd64.deb usbip
 ```powershell
 .\dev.ps1 doctor            # Verify portable toolchain (.NET 10, JDK 21, Android SDK, adb, scrcpy)
 .\dev.ps1 test-all          # Run all Windows (.NET 10 xUnit) and Android (:core + :app JVM) unit tests
+.\dev.ps1 style-check       # Check .NET/Kotlin formatting and Android lint
+.\dev.ps1 style-fix         # Apply the repository's .NET and Kotlin formatters
 .\dev.ps1 win-publish       # Build ReadyToRun Windows release + portable ZIP
 .\dev.ps1 win-msi           # Build WinGet-compliant WiX v5 MSI installer
 .\dev.ps1 android-publish   # Build R8-minified Android Release APK
 .\dev.ps1 linux-docker-test # Build and smoke-test EtherBus.Service in Linux Docker
 ```
+
+Build the .NET solution and installer custom-action project before the first
+style check so their restore assets exist. `.editorconfig` and `.gitattributes`
+define shared whitespace and line endings. CI runs `dotnet format` and pinned
+Spotless/ktfmt checks; Linux packaging also runs shellcheck. Android uses JDK 21
+for Gradle and compilation while retaining Java/JVM 17 bytecode compatibility.
+
+`windows/` contains the cross-platform .NET workspace and Windows-only UI/tools;
+the root `global.json` selects .NET 10. For a read-only Windows controller check:
+
+```powershell
+dotnet run --file windows\scripts\Monitor-Gamepads.cs -- --seconds 30
+```
+
+The monitor reads all four XInput slots. Authenticated input injection is covered
+by the loopback test suite; physical controller behavior uses the acceptance
+scenarios in Spec 001.
 
 ## License & Attribution
 

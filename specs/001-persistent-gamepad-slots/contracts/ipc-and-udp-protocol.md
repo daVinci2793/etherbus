@@ -6,6 +6,7 @@
 public interface IVirtualGamepadBackend : IAsyncDisposable
 {
     string BackendName { get; }
+    bool SupportsRumble { get; }
     Result<string> ProbeAvailability();
     Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, CancellationToken ct);
     Task<Result<bool>> UnmountSlotAsync(int slotIndex, CancellationToken ct);
@@ -18,7 +19,6 @@ Implementations:
 
 - `HidMaestroBackend` (Windows UMDF2 primary)
 - `LinuxUinputBackend` (Linux `/dev/uinput` primary)
-- `ViGEmCompatBackend` (Windows detect-only optional fallback)
 - `NullVirtualGamepadBackend` (deterministic unit testing)
 
 ## 2. Local IPC Commands (`\\.\pipe\EtherBus.Control.v1` / `/run/etherbus/control.sock`)
@@ -63,11 +63,11 @@ Implementations:
 | 16 | 4 | SequenceNumber (`uint`) |
 | 20 | 16 | Truncated HMAC-SHA256 tag (128-bit) over bytes `0..19` |
 
-## 4. Authoritative PC-to-Android Lease Provisioning (TCP Port `3241`)
+## 4. Authoritative PC-to-Android Lease Provisioning (TLS Port `3246`)
 
 To prevent split-brain configuration between the gaming PC and the Android TV host, the gaming PC (`EtherBus.Service`) is the **single source of truth** for virtual gamepad slot bindings, custom labels, emulated profiles, and the 32-byte HMAC shared key. Android holds bindings **in memory only** under a bounded lease.
 
-- **Command**: `SET_GAMEPAD_SLOTS <json>\n` (mutating; gated by `isTrustedControlPeer`)
+- **Command**: `AUTH <credential> SET_GAMEPAD_SLOTS <json>\n`, sent only over certificate-pinned TLS after [local pairing](../../../docs/CONTROL-PAIRING.md). TCP `3241` retains read-only discovery.
 - **Payload**:
 
   ```json
@@ -83,6 +83,11 @@ To prevent split-brain configuration between the gaming PC and the Android TV ho
   }
   ```
 
-- **Push Cadence**: Sent immediately on service startup and `ConfigureGamepadSlots`, plus every **10 seconds** while at least one slot is bound (auto-healing Shield reboots within <= 10s).
+- **Destination**: Android uses the authenticated TCP peer as the UDP destination; `targetIp` is retained in the client payload for compatibility and hashing.
+- **Key Lifetime**: Each configured host receives an independent runtime key. Reconfiguration, process restart and pairing changes replace it. Slot-specific keys are accepted only during a current authenticated lease.
+- **Push Cadence**: Sent immediately on service startup and `ConfigureGamepadSlots`, plus every **10 seconds** while at least one slot is bound. Recovery after a host restart begins at the next successful renewal.
 - **Idempotency (`NOOP_RENEW`)**: If `configHash`, `targetIp`, and `udpPort` match Android's active lease, Android extends `leaseExpiresAtMs` without interrupting live USB interrupt streams.
 - **Lease Expiry (`35s TTL`)**: If the gaming PC shuts down or `EtherBus.Service` stops renewing, Android expires the lease after 35s, cleanly releases all claimed USB interfaces so controllers return to native Shield control, and transitions the Android Gamepads tab to `PC Offline`.
+- **Clock**: Android lease deadlines use elapsed realtime, including deep sleep.
+  PC dead-man and packet-rate decisions use elapsed time; UTC timestamps are
+  observation metadata. OS suspend acceptance remains separate.

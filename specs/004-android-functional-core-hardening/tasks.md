@@ -2,11 +2,12 @@
 
 ## Phase 1: P0 Security & Concurrency Hardening [US1]
 
-- [x] T001 [US1] Repoint `AndroidUpdateChecker.kt` to `daVinci2793/etherbus` and remove `REQUEST_INSTALL_PACKAGES` from `AndroidManifest.xml` (FR-001)
-- [x] T002 [US1] Remove `permissiveTrustManager` (CWE-295) from `TlsSocketFactoryHelper.kt` and fail closed on invalid TLS certificates (FR-002)
+- [x] T001 [US1] Repoint updates to `daVinci2793/etherbus` and expose user-initiated APK permission/installer handoff states (FR-001)
+- [x] T002 [US1] Replace unused TLS/WAN pairing stubs with a Keystore server identity and pinned TLS control authorization (FR-002)
 - [x] T003 [US1] Add atomic `tryAcquireExclusiveDevice(busId)` in `UsbHostManager.kt` and wire into `UsbIpServerWorker.kt` (FR-003)
 - [x] T004 [US1] Fix `UsbGamepadStreamManager.kt` `CoroutineStart.LAZY` race, device-absence stale-input neutralization, and call `shutdown()` + reset `leaseState` in `UsbIpServerService.stopServer()` (FR-004)
-- [x] T005 [P] [US1] Expand `SecurityHardeningTest.kt` to verify `TlsSocketFactoryHelper` fail-closed context, `AndroidUpdateChecker` repo target, and stale-input neutralization rules (FR-001, FR-002, FR-004)
+- [x] T005 [P] [US1] Verify updater trust, one-use pairing, authorization policy, .NET TLS pin rejection and stale-input rules (FR-001, FR-002, FR-004)
+- [ ] T005a [US1] Run `ControlTlsIdentityTest` on authorized API 26 and current-API Android targets; verify TV pairing/fingerprint confirmation and revocation (FR-002, external acceptance)
 
 ## Phase 2: Pure JVM Functional Core (`android:core`) [US2]
 
@@ -18,14 +19,16 @@
 ## Phase 3: Prune Dead Upstream Surface, Structured Concurrency & Release Verification [US3]
 
 - [x] T009 [US3] Retire broken `ClientTab` from `android/app/src/main/java/com/usbanywhere/ui/AppNavHost.kt` (clean 3-tab TV rail: `Server`, `Gamepad`, `Settings`) and verify orphaned dead files (`IsochronousJitterBuffer.kt`, `FfbJitterGuard.kt`, `DualSenseAndSimRacingTest.kt`) are removed (FR-007)
-- [x] T010 [P] [US3] Audit and convert remaining active unstructured `CoroutineScope(Dispatchers.IO)` fields (`MainActivity.kt` done; `UsbIpServerService.kt` done; audit `GamepadInputManager.kt` / `SunshineHandoffServer.kt`) to `SupervisorJob` with deterministic cancellation (FR-008)
+- [x] T010 [P] [US3] Scope active activity/service work to its lifecycle and retire the unused input simulation and Sunshine listener (FR-008).
 - [x] T011 [P] [US3] Introduce lightweight `AppContainer` in `android/app/src/main/java/com/usbanywhere/AppContainer.kt` for explicit server/manager wiring (FR-009)
 - [x] T012 [US3] Tighten `android/app/proguard-rules.pro` (remove unnecessary legacy wildcard keeps) and verify `.\dev.ps1 android-test` + `.\dev.ps1 android-publish` pass cleanly (FR-010, SC-003)
 - [ ] T013 [US3] Run live NVIDIA Shield verification (deploy APK, confirm 3-tab TV rail + active PC lease sync + Adopted Storage protection) per `quickstart.md` and Constitution Article V.2 (SC-004)
 
 ## Phase 4: Convergence
+
 - [x] T014 CRITICAL: Delegate storage-export and remote-BIND checks in `UsbHostManager.kt` and `UsbIpServerService.kt` to pure `com.etherbus.core.UsbStoragePolicy.evaluateExportPolicy` per Constitution I.1, III.1, FR-005 (partial)
-- [x] T015 Add `SupervisorJob()` to remaining unstructured `CoroutineScope` fields (`GamepadInputManager.kt:37`, `SunshineHandoffServer.kt:43`, `UsbIpClient.kt:45`, `SerialBridge.kt:23`, `NsdDiscoveryHelper.kt:29`) with deterministic cancellation per FR-008 (partial)
+- [x] T015 Retire unreferenced Android client/discovery, simulated input, multiplayer, profile, audio and WAN helpers and their stub-only tests. Preserve the active server, physical USB capture and protocol tests.
 - [x] T016 Wire `AppContainer` into `UsbIpServerService.kt` so active server/manager dependencies are explicitly constructed via `AppContainer` instead of ad-hoc lookups per FR-009 (partial)
 - [x] T017 Extract pure stale-input neutralization predicate into `android:core` and add unit test coverage in `EtherBusCoreTest.kt` per FR-004, T005 (partial)
 - [x] T018 Remove unused `ClientTab` / `ClientViewModel` imports from `AppNavHost.kt` per FR-007 (partial)
+- [ ] T019 Execute `AppNavigationTest` on an authorized Android target and confirm TV focus, restored tab selection and pairing dialogs against the EtherBus dark palette.

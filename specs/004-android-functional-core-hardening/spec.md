@@ -2,7 +2,7 @@
 
 **Feature Branch**: `004-android-functional-core-hardening`
 **Created**: 2026-12-10
-**Status**: In Progress (Phase 1 & Phase 2a Complete; Phase 2b & Phase 3 Ready)
+**Status**: Source implementation and local JVM/native/R8 gates complete; Android Keystore, navigation and physical-device acceptance remain open in `tasks.md`.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -10,7 +10,7 @@
 
 A user runs EtherBus on an NVIDIA Shield TV / Android TV box on their home network. The Android app MUST NOT download updates from an untrusted upstream repository, MUST NOT bypass TLS certificate validation, MUST NOT allow two concurrent USB/IP import requests to corrupt a shared USB handle, and MUST NOT replay stale held gamepad inputs if a physical controller disconnects or freezes.
 
-**Independent Test**: Run `:app:testDebugUnitTest` and verify `AndroidUpdateChecker` targets `daVinci2793/etherbus`, `AndroidManifest.xml` omits `REQUEST_INSTALL_PACKAGES`, `TlsSocketFactoryHelper.createTlsContext()` uses the platform trust store, `UsbHostManager.tryAcquireExclusiveDevice` rejects concurrent duplicate claims, and `UsbGamepadStreamManager` neutralizes stale held inputs and cleanly shuts down its watchdog in `stopServer()`.
+**Independent Test**: Run `:app:testDebugUnitTest` and verify trusted updater URLs, explicit installer permission/handoff states, atomic USB claims and stale-input neutralization. .NET loopback TLS tests verify pin rejection before credentials are sent. Run `ControlTlsIdentityTest` separately on authorized API 26 and current-API test targets to verify Android Keystore TLS handshakes.
 
 ### User Story 2 - Pure Kotlin JVM Functional Core (`android:core`) (Priority: P1)
 
@@ -34,8 +34,8 @@ A user opens EtherBus on their TV and sees only working, purposeful tabs (`Serve
 
 ### Functional Requirements
 
-- **FR-001**: System MUST target `daVinci2793/etherbus` in `AndroidUpdateChecker` and MUST NOT request `REQUEST_INSTALL_PACKAGES` in `AndroidManifest.xml`.
-- **FR-002**: System MUST fail closed on TLS certificate validation (`OWASP MASVS-NETWORK-1`, `RFC 8446`) and MUST NOT contain a permissive no-op `X509TrustManager`.
+- **FR-001**: System MUST target `daVinci2793/etherbus` in `AndroidUpdateChecker`. APK installation permission and installer handoff MUST follow an explicit user action; handoff success MUST be distinguished from completed installation.
+- **FR-002**: Credential-bearing control connections MUST validate the confirmed TLS certificate pin before sending application data (`OWASP MASVS-NETWORK-1`, `RFC 8446`). Identity inspection may display an untrusted certificate fingerprint and MUST send no application request.
 - **FR-003**: System MUST acquire USB device handles atomically (`tryAcquireExclusiveDevice`) so concurrent `OP_REQ_IMPORT` workers cannot share or close the same `UsbDeviceConnection`.
 - **FR-004**: System MUST register gamepad stream jobs lazily (`CoroutineStart.LAZY`) before starting, neutralize stale held inputs when a USB device detaches or stalls, and call `shutdown()` + reset `leaseState` on `UsbIpServerService.stopServer()`.
 - **FR-005**: System MUST isolate pure domain logic (`CoreResult<T>`, `GamepadUdpCodec`, `XInputReportParser`, `GamepadLeaseReducer`, `UsbCategoryPolicy`) inside a pure Kotlin JVM module (`android:core`) with zero `android.*` imports (Constitution Article I.1, I.2).
@@ -48,7 +48,7 @@ A user opens EtherBus on their TV and sees only working, purposeful tabs (`Serve
 ### Success Criteria *(mandatory)*
 
 - **SC-001**: `./gradlew :core:test` executes pure JVM unit tests with zero Android runtime dependencies and 100% pass rate in under 5 seconds.
-- **SC-002**: Zero `permissiveTrustManager` references, zero `oscarlosu-lab` update endpoints, and zero `REQUEST_INSTALL_PACKAGES` permissions remain in `android/`.
+- **SC-002**: Update URLs resolve only to the EtherBus release repository. APK permission and installer handoff require a user action; failed permission/handoff states are surfaced. Pairing tests reject mismatched pins before credentials are transmitted.
 - **SC-003**: `./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease` passes with 0 errors.
 - **SC-004**: Live NVIDIA Shield verification confirms `Server`, `Gamepad`, and `Settings` tabs render cleanly with D-pad focus and active PC lease sync.
 
