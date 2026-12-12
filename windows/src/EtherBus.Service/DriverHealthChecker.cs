@@ -1,17 +1,45 @@
-using System.Security.Cryptography;
 using EtherBus.Core;
 
 namespace EtherBus.Service;
 
 /// <summary>
 /// Cross-platform USB/IP driver and binary health checker.
-/// Checks usbip-win2 binary + SHA-256 on Windows, and usbip + vhci_hcd kernel module on Linux.
+/// Checks a started USB/IP hub on Windows, and usbip + vhci_hcd kernel module on Linux.
 /// </summary>
 public sealed class DriverHealthChecker
 {
+    private readonly object _gate = new();
+    private readonly TimeProvider _time;
+    private readonly Func<DriverStatus> _probe;
+    private DriverStatus? _cached;
+    private long _checkedAt;
+
+    public DriverHealthChecker(TimeProvider? timeProvider = null, Func<DriverStatus>? probe = null)
+    {
+        _time = timeProvider ?? TimeProvider.System;
+        _probe = probe ?? Probe;
+    }
+
     public DriverStatus Check()
     {
-        if (OperatingSystem.IsWindows())
+        lock (_gate)
+        {
+            if (_cached is not null && _time.GetElapsedTime(_checkedAt) < TimeSpan.FromSeconds(10))
+                return _cached;
+            try { _cached = _probe(); }
+            catch (Exception ex)
+            {
+                _cached = new DriverStatus(false, OperatingSystem.IsWindows() ? "Windows" : "Linux",
+                    null, $"Driver status unavailable: {ex.Message}");
+            }
+            _checkedAt = _time.GetTimestamp();
+            return _cached;
+        }
+    }
+
+    private static DriverStatus Probe()
+    {
+        if (OperatingSystem.IsWindowsVersionAtLeast(6))
         {
             var candidates = new[]
             {
@@ -29,12 +57,13 @@ public sealed class DriverHealthChecker
                     Summary: "usbip-win2 driver binary not found in trusted paths.");
             }
 
-            var sha256 = ComputeSha256(exe);
+            var ready = WindowsInstallation.HubExists(requireStarted: true);
             return new DriverStatus(
-                IsReady: true,
+                IsReady: ready,
                 Platform: "Windows",
                 BinaryPath: exe,
-                Summary: $"usbip-win2 ready (SHA-256: {sha256[..12]}...).");
+                Summary: ready ? "USB/IP root hub is started with no device problem reported."
+                    : "USB/IP tools are present, but no healthy started root hub was found. Install or repair the MSI, then check Device Manager.");
         }
 
         var unixExe = new[] { "/usr/sbin/usbip", "/usr/bin/usbip", "/sbin/usbip" }.FirstOrDefault(File.Exists);
@@ -53,9 +82,4 @@ public sealed class DriverHealthChecker
                 : "usbip found, but vhci_hcd kernel module is not loaded (modprobe vhci-hcd).");
     }
 
-    private static string ComputeSha256(string filePath)
-    {
-        using var stream = File.OpenRead(filePath);
-        return Convert.ToHexString(SHA256.HashData(stream));
-    }
 }

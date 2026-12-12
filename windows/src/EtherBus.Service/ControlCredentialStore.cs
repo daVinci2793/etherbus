@@ -1,0 +1,114 @@
+using System.Text.Json;
+using EtherBus.Core;
+
+namespace EtherBus.Service;
+
+internal sealed record ControlCredential(string Fingerprint, string ClientId, string Token, string[] Hosts, DateTimeOffset PairedAt)
+{
+    public PairedHost Public => new(Fingerprint, ClientId, Hosts, PairedAt);
+    public override string ToString() => "ControlCredential [private]";
+}
+
+public sealed class ControlCredentialStore(ServiceStateStore stateStore)
+{
+    private readonly string _path = Path.Combine(Path.GetDirectoryName(stateStore.StatePath)!, "controllers.json");
+    private readonly object _gate = new();
+
+    public Result<IReadOnlyList<PairedHost>> List()
+    {
+        lock (_gate)
+        {
+            var loaded = Load();
+            return loaded.IsSuccess
+                ? Result<IReadOnlyList<PairedHost>>.Ok(loaded.Value!.Select(c => c.Public).ToArray())
+                : Result<IReadOnlyList<PairedHost>>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+        }
+    }
+
+    internal Result<ControlCredential> Find(string host, string fingerprint)
+    {
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess) return Result<ControlCredential>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            var knownHost = loaded.Value!.FirstOrDefault(c => c.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase));
+            if (knownHost is not null && !string.Equals(knownHost.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase))
+                return Result<ControlCredential>.Fail("HOST_IDENTITY_CHANGED", "Host identity changed. Compare fingerprints and pair again.");
+            var credential = loaded.Value!.FirstOrDefault(c => string.Equals(c.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase));
+            return credential is null
+                ? Result<ControlCredential>.Fail("NOT_PAIRED", "Pair this host before changing its policy or gamepad slots.")
+                : Result<ControlCredential>.Ok(credential);
+        }
+    }
+
+    internal Result<PairedHost> Save(ControlCredential credential, string host)
+    {
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess) return Result<PairedHost>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            var existing = loaded.Value!.FirstOrDefault(c => c.Fingerprint == credential.Fingerprint);
+            var next = loaded.Value!.Where(c => c.Fingerprint != credential.Fingerprint)
+                .Select(c => c with { Hosts = c.Hosts.Where(h => !string.Equals(h, host, StringComparison.OrdinalIgnoreCase)).ToArray() })
+                .Where(c => c.Hosts.Length > 0)
+                .ToList();
+            if (next.Count >= 64) return Result<PairedHost>.Fail("PAIRING_LIMIT", "Forget an existing host before pairing another.");
+            credential = credential with { Hosts = (existing?.Hosts ?? []).Concat(credential.Hosts).Append(host).Distinct(StringComparer.OrdinalIgnoreCase).TakeLast(16).ToArray() };
+            next.Add(credential);
+            var saved = Write(next);
+            return saved.IsSuccess ? Result<PairedHost>.Ok(credential.Public) : Result<PairedHost>.Fail(saved.ErrorCode, saved.ErrorMessage);
+        }
+    }
+
+    public Result<bool> Forget(string host)
+    {
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess) return Result<bool>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            return Write(loaded.Value!.Where(c => !c.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase) &&
+                !string.Equals(c.Fingerprint, host, StringComparison.OrdinalIgnoreCase)).ToList());
+        }
+    }
+
+    private Result<List<ControlCredential>> Load()
+    {
+        try
+        {
+            if (new FileInfo(_path).Length > 1024 * 1024) throw new InvalidDataException();
+            var credentials = JsonSerializer.Deserialize<List<ControlCredential>>(File.ReadAllBytes(_path), IpcFraming.JsonOptions);
+            if (credentials is null || credentials.Count > 64 || credentials.Any(c =>
+                c is null || !RemoteControlClient.IsFingerprint(c.Fingerprint) ||
+                !System.Text.RegularExpressions.Regex.IsMatch(c.Token ?? "", "^[0-9a-f]{32}$") ||
+                !Guid.TryParse(c.ClientId, out _) || c.Hosts is null || c.Hosts.Length > 16 ||
+                c.Hosts.Any(h => !DeviceLifecycleEngine.ValidateHostAddress(h).IsSuccess)))
+                throw new InvalidDataException();
+            if (credentials.Select(c => c.Fingerprint).Distinct(StringComparer.OrdinalIgnoreCase).Count() != credentials.Count ||
+                credentials.SelectMany(c => c.Hosts).Distinct(StringComparer.OrdinalIgnoreCase).Count() != credentials.Sum(c => c.Hosts.Length))
+                throw new InvalidDataException();
+            return Result<List<ControlCredential>>.Ok(credentials);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return Result<List<ControlCredential>>.Ok([]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return Result<List<ControlCredential>>.Fail("PAIRING_STORE_ERROR", "Private pairing state could not be read. Preserve the file and repair its permissions or restore a backup.");
+        }
+    }
+
+    private Result<bool> Write(List<ControlCredential> credentials)
+    {
+        try
+        {
+            PrivateStateFile.CreateDirectory(Path.GetDirectoryName(_path)!);
+            PrivateStateFile.WriteAtomic(_path, JsonSerializer.SerializeToUtf8Bytes(credentials, IpcFraming.JsonOptions), overwrite: true);
+            return Result<bool>.Ok(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Result<bool>.Fail("PAIRING_SAVE_ERROR", "Private pairing state could not be saved.");
+        }
+    }
+}

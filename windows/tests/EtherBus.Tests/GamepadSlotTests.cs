@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using EtherBus.Core;
 using EtherBus.Service.Gamepads;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace EtherBus.Tests;
@@ -8,6 +9,138 @@ namespace EtherBus.Tests;
 public class GamepadSlotTests
 {
     private static byte[] CreateTestKey() => RandomNumberGenerator.GetBytes(32);
+
+    public enum TestAxis { X, Y, Rx, Ry, Z, Rz }
+    public enum TestButtons : uint { None = 0 }
+    public enum TestHat { None = 8, North = 0, NorthEast, East, SouthEast, South, SouthWest, West, NorthWest }
+
+    public struct TestHidState
+    {
+        public Dictionary<TestAxis, float> Axes;
+        public TestButtons Buttons;
+        public TestHat Hat;
+    }
+
+    public sealed class TestController : IDisposable
+    {
+        public TestHidState LastState { get; private set; }
+        public bool Disposed { get; private set; }
+        public void SubmitState(in TestHidState state) => LastState = state;
+        public void Dispose() => Disposed = true;
+    }
+
+    [Fact]
+    public void HidMaestro_CachedWriterMapsExtremesButtonsAndNeutralHat()
+    {
+        using var controller = new TestController();
+        var write = HidMaestroStateWriter.Create(controller, typeof(TestHidState), typeof(TestAxis), typeof(TestButtons), typeof(TestHat));
+        write(new GamepadInputState(0x9501, 0, 255, short.MinValue, short.MaxValue, short.MaxValue, short.MinValue));
+        Assert.Equal(0f, controller.LastState.Axes[TestAxis.X]);
+        Assert.Equal(0f, controller.LastState.Axes[TestAxis.Y]);
+        Assert.Equal(1f, controller.LastState.Axes[TestAxis.Rx]);
+        Assert.Equal(1f, controller.LastState.Axes[TestAxis.Ry]);
+        Assert.Equal(0f, controller.LastState.Axes[TestAxis.Z]);
+        Assert.Equal(1f, controller.LastState.Axes[TestAxis.Rz]);
+        Assert.Equal(1537u, (uint)controller.LastState.Buttons);
+        Assert.Equal(TestHat.NorthEast, controller.LastState.Hat);
+        write(GamepadInputState.Neutral);
+        Assert.Equal(TestHat.None, controller.LastState.Hat);
+        write(GamepadInputState.Neutral with { Buttons = 0x3000 });
+        Assert.Equal(TestHat.None, controller.LastState.Hat);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Backends_UnmountWaitsForInFlightReport_AndRejectsUseAfterDispose(bool linux)
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var unmountStarted = new ManualResetEventSlim();
+        var disposed = 0;
+        var reports = 0;
+        void Write()
+        {
+            Interlocked.Increment(ref reports);
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+            Assert.Equal(0, Volatile.Read(ref disposed));
+        }
+
+        IVirtualGamepadBackend backend;
+        using var controller = new TestController();
+        if (linux)
+        {
+            var adapter = new LinuxUinputBackend(NullLogger<LinuxUinputBackend>.Instance, (_, _, _, _) => Write());
+            adapter.RegisterMountedDevice(1, new LinuxUinputBackend.UinputDeviceHandle(42, _ =>
+            {
+                Interlocked.Increment(ref disposed);
+                return true;
+            }));
+            backend = adapter;
+        }
+        else
+        {
+            var adapter = new HidMaestroBackend(NullLogger<HidMaestroBackend>.Instance);
+            adapter.RegisterMountedController(1, controller, _ => Write());
+            backend = adapter;
+        }
+
+        await using (backend)
+        {
+            var push = Task.Run(async () => await backend.PushStateAsync(1, GamepadInputState.Neutral, CancellationToken.None));
+            Task<Result<bool>>? unmount = null;
+            try
+            {
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
+                unmount = Task.Run(async () =>
+                {
+                    unmountStarted.Set();
+                    return await backend.UnmountSlotAsync(1, CancellationToken.None);
+                });
+                Assert.True(unmountStarted.Wait(TimeSpan.FromSeconds(5)));
+                Assert.NotSame(unmount, await Task.WhenAny(unmount, Task.Delay(100)));
+                Assert.False(controller.Disposed);
+                Assert.Equal(0, Volatile.Read(ref disposed));
+            }
+            finally
+            {
+                release.Set();
+                await push;
+                if (unmount is not null) Assert.True((await unmount).IsSuccess);
+            }
+
+            var previousReports = reports;
+            await backend.PushStateAsync(1, GamepadInputState.Neutral, CancellationToken.None);
+            Assert.Equal(previousReports, reports);
+            if (linux) Assert.Equal(1, disposed);
+            else Assert.True(controller.Disposed);
+        }
+        Assert.Equal("BACKEND_DISPOSED", (await backend.MountSlotAsync(new GamepadSlotConfig(1, "P1"), CancellationToken.None)).ErrorCode);
+    }
+
+    [Fact]
+    public void GamepadSlotWorker_SharedKeyPersistsAndRejectsCorruptKey()
+    {
+        var statePath = Path.Combine(Path.GetTempPath(), $"etherbus-key-test-{Guid.NewGuid():N}", "state.json");
+        try
+        {
+            var first = GamepadSlotWorker.LoadOrCreateSharedKey(statePath);
+            var second = GamepadSlotWorker.LoadOrCreateSharedKey(statePath);
+
+            Assert.Equal(32, first.Length);
+            Assert.Equal(first, second);
+
+            File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(statePath)!, "gamepad.key"), new byte[31]);
+            Assert.Throws<InvalidDataException>(() => GamepadSlotWorker.LoadOrCreateSharedKey(statePath));
+        }
+        finally
+        {
+            var dir = Path.GetDirectoryName(statePath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
 
     [Fact]
     public void GamepadUdpCodec_InputFrame_RoundTripsAndRejectsTampering()
@@ -84,24 +217,24 @@ public class GamepadSlotTests
         var activeState = new GamepadInputState(0x0010, 0, 255, 32767, 0, 0, 0);
 
         // First packet accepted -> Active
-        var d1 = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100, 1, activeState), t0);
+        var d1 = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100, 1, activeState), t0, TimeSpan.Zero);
         Assert.True(d1.Accepted);
         Assert.Equal(GamepadSlotState.Active, d1.UpdatedStatus.State);
         Assert.Equal(activeState, d1.StateToEmit);
 
         // Replay (same epoch, seq <= 1) -> rejected
-        var replay = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100, 1, activeState), t0.AddMilliseconds(50));
+        var replay = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100, 1, activeState), t0.AddMilliseconds(50), TimeSpan.FromMilliseconds(50));
         Assert.False(replay.Accepted);
         Assert.Equal("REPLAY_OR_OUT_OF_ORDER", replay.DropReason);
 
         // Dead-man timeout after 501 ms -> slot transitions to Disconnected
-        Assert.Empty(router.EvaluateDeadManTimeouts(t0.AddMilliseconds(400)));
-        var timedOut = router.EvaluateDeadManTimeouts(t0.AddMilliseconds(501));
+        Assert.Empty(router.EvaluateDeadManTimeouts(TimeSpan.FromMilliseconds(400)));
+        var timedOut = router.EvaluateDeadManTimeouts(TimeSpan.FromMilliseconds(501));
         Assert.Equal(new[] { 1 }, timedOut);
         Assert.Equal(GamepadSlotState.Disconnected, router.GetStatuses()[0].State);
 
         // Explicit disconnect neutralizes state and zeroes rumble
-        var d2 = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.Disconnect, 1, 100, 2, activeState), t0.AddMilliseconds(600));
+        var d2 = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.Disconnect, 1, 100, 2, activeState), t0.AddMilliseconds(600), TimeSpan.FromMilliseconds(600));
         Assert.True(d2.Accepted);
         Assert.Equal(GamepadInputState.Neutral, d2.StateToEmit);
         Assert.True(d2.ZeroRumble);
@@ -118,11 +251,11 @@ public class GamepadSlotTests
         router.RegisterMountedSlot(new GamepadSlotConfig(1, "P1"), 0);
         var now = DateTimeOffset.UtcNow;
 
-        Assert.True(router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 1, GamepadInputState.Neutral), now).Accepted);
-        Assert.True(router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 200UL, 1, GamepadInputState.Neutral), now.AddMilliseconds(5)).Accepted);
+        Assert.True(router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 1, GamepadInputState.Neutral), now, TimeSpan.Zero).Accepted);
+        Assert.True(router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 200UL, 1, GamepadInputState.Neutral), now.AddMilliseconds(5), TimeSpan.FromMilliseconds(5)).Accepted);
 
         // Old epoch 100 is now retired and MUST be rejected even with a higher sequence number
-        var replay = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 99, GamepadInputState.Neutral), now.AddMilliseconds(10));
+        var replay = router.ApplyFrame(new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 99, GamepadInputState.Neutral), now.AddMilliseconds(10), TimeSpan.FromMilliseconds(10));
         Assert.False(replay.Accepted);
         Assert.Equal("RETIRED_EPOCH", replay.DropReason);
     }
@@ -138,15 +271,32 @@ public class GamepadSlotTests
         {
             router.ApplyFrame(
                 new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 500UL, seq, GamepadInputState.Neutral),
-                t0.AddMilliseconds(seq * 10));
+                t0.AddMilliseconds(seq * 10), TimeSpan.FromMilliseconds(seq * 10));
         }
 
         // Frame 101 at +1010 ms closes the 1-second rolling window (~100 Hz)
         var res = router.ApplyFrame(
             new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 500UL, 101, GamepadInputState.Neutral),
-            t0.AddMilliseconds(1010));
+            t0.AddMilliseconds(1010), TimeSpan.FromMilliseconds(1010));
         Assert.True(res.Accepted);
         Assert.True(res.UpdatedStatus.PacketsPerSecond >= 90.0 && res.UpdatedStatus.PacketsPerSecond <= 110.0);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void Router_UsesElapsedTimeWhenUtcJumps(int hours)
+    {
+        var router = new GamepadSlotRouter();
+        router.RegisterMountedSlot(new GamepadSlotConfig(1, "P1", DeadManTimeoutMs: 500), 0);
+        var utc = DateTimeOffset.UtcNow;
+        router.ApplyFrame(new(GamepadUdpMessageType.State, 1, 42, 1, GamepadInputState.Neutral), utc, TimeSpan.Zero);
+        var changed = router.ApplyFrame(new(GamepadUdpMessageType.State, 1, 42, 2, GamepadInputState.Neutral),
+            utc.AddHours(hours), TimeSpan.FromSeconds(1));
+        Assert.Equal(2, changed.UpdatedStatus.PacketsPerSecond);
+        Assert.Equal(utc.AddHours(hours), changed.UpdatedStatus.LastPacketUtc);
+        Assert.Empty(router.EvaluateDeadManTimeouts(TimeSpan.FromMilliseconds(1500)));
+        Assert.Equal([1], router.EvaluateDeadManTimeouts(TimeSpan.FromMilliseconds(1501)));
     }
 
     [Fact]
@@ -212,15 +362,26 @@ public class GamepadSlotTests
     public void RumbleRateLimiter_CapsHighFrequencyUpdates_AndAlwaysAllowsZeroStop()
     {
         var limiter = new EtherBus.Service.Gamepads.RumbleRateLimiter(maxHz: 30);
-        var t0 = DateTimeOffset.UtcNow;
-
-        Assert.True(limiter.ShouldSend(1, 200, 100, t0));
+        Assert.True(limiter.ShouldSend(1, 200, 100, TimeSpan.Zero));
         // 10 ms later (< 33.3 ms) -> throttled
-        Assert.False(limiter.ShouldSend(1, 220, 110, t0.AddMilliseconds(10)));
+        Assert.False(limiter.ShouldSend(1, 220, 110, TimeSpan.FromMilliseconds(10)));
         // Zero-motor shutoff MUST bypass throttle immediately
-        Assert.True(limiter.ShouldSend(1, 0, 0, t0.AddMilliseconds(12)));
+        Assert.True(limiter.ShouldSend(1, 0, 0, TimeSpan.FromMilliseconds(12)));
         // After 35 ms -> allowed again
-        Assert.True(limiter.ShouldSend(1, 150, 50, t0.AddMilliseconds(50)));
+        Assert.True(limiter.ShouldSend(1, 150, 50, TimeSpan.FromMilliseconds(50)));
+    }
+
+    [Fact]
+    public void RumbleRateLimiter_AdmitsOneConcurrentUpdatePerInterval()
+    {
+        var limiter = new EtherBus.Service.Gamepads.RumbleRateLimiter();
+        var accepted = 0;
+        Parallel.For(0, 1000, _ =>
+        {
+            if (limiter.ShouldSend(1, 128, 128, TimeSpan.Zero))
+                Interlocked.Increment(ref accepted);
+        });
+        Assert.Equal(1, accepted);
     }
 
     [Fact]
@@ -251,7 +412,7 @@ public class GamepadSlotTests
         var recv = await receiver.ReceiveAsync();
         var dec = GamepadUdpCodec.DecodeInputFrame(recv.Buffer, key);
         Assert.True(dec.IsSuccess);
-        var decision = router.ApplyFrame(dec.Value!, DateTimeOffset.UtcNow);
+        var decision = router.ApplyFrame(dec.Value!, DateTimeOffset.UtcNow, TimeSpan.Zero);
         Assert.True(decision.Accepted);
         await backend.PushStateAsync(1, decision.StateToEmit!, CancellationToken.None);
         Assert.Equal(expectedState, backend.LastStates[1]);
@@ -264,7 +425,7 @@ public class GamepadSlotTests
 
         var recvDisc = await receiver.ReceiveAsync();
         var decDisc = GamepadUdpCodec.DecodeInputFrame(recvDisc.Buffer, key);
-        var discDecision = router.ApplyFrame(decDisc.Value!, DateTimeOffset.UtcNow);
+        var discDecision = router.ApplyFrame(decDisc.Value!, DateTimeOffset.UtcNow, TimeSpan.FromMilliseconds(1));
         Assert.True(discDecision.ZeroRumble);
         await backend.PushStateAsync(1, discDecision.StateToEmit!, CancellationToken.None);
         Assert.Equal(GamepadInputState.Neutral, backend.LastStates[1]);

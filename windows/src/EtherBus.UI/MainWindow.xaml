@@ -90,13 +90,17 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Host IP" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource FgSecondary}"/>
-                                <TextBox Grid.Column="1" x:Name="txtHostIp" Text="10.10.30.175" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
+                                <TextBox Grid.Column="1" x:Name="txtHostIp" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
                                          ToolTip="IP address or hostname of a remote EtherBus / USB/IP server"/>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal">
                                     <ui:Button x:Name="btnScanLan" Appearance="Primary" Icon="{ui:SymbolIcon Search24}" Content="Scan LAN" Height="34" Margin="0,0,8,0" Click="BtnScanLan_Click"
                                                ToolTip="Broadcast UDP 3241 and probe local /24 subnets for USB/IP hosts"/>
                                     <ui:Button x:Name="btnQueryHost" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowSync24}" Content="Query Host" Height="34" Margin="0,0,8,0" Click="BtnQueryHost_Click"
                                                ToolTip="Query exported USB devices on the specified host"/>
+                                    <ui:Button Content="Pair" Height="34" Margin="0,0,8,0" Click="BtnPairHost_Click"
+                                               ToolTip="Confirm the Android fingerprint and pair for encrypted control"/>
+                                    <ui:Button Content="Unpair" Height="34" Margin="0,0,8,0" Click="BtnForgetHost_Click"
+                                               ToolTip="Revoke this PC on the specified host and remove local credentials"/>
                                     <ui:Button x:Name="btnRefresh" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise24}" Content="Refresh" Height="34" Click="BtnRefresh_Click"
                                                ToolTip="Refresh live attached ports and daemon snapshot"/>
                                 </StackPanel>
@@ -136,7 +140,7 @@
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock x:Name="txtGamepadBackendTitle" Text="Virtual Gamepads" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                                        <TextBlock x:Name="txtGamepadBackendStatus" Text="Keep virtual controllers mounted so player numbers never shift when physical controllers sleep." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="txtGamepadBackendStatus" Text="Keep virtual controllers mounted to retain player assignments while physical controllers sleep." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -185,8 +189,8 @@
                             <ui:CardControl Icon="{ui:SymbolIcon WeatherMoon24}" Margin="0,0,0,8">
                                 <ui:CardControl.Header>
                                     <StackPanel>
-                                        <TextBlock Text="Auto-detach on system sleep" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                                        <TextBlock Text="Release remote USB ports cleanly before Windows enters sleep" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
+                                        <TextBlock Text="Try to detach on system sleep" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock Text="Best effort: Windows can suspend before detach finishes. Live ports are reconciled after resume." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <ui:ToggleSwitch x:Name="tglAutoDetachSleep" Click="SettingToggle_Click"/>

@@ -1,9 +1,14 @@
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.Json;
 using EtherBus.Core;
 using EtherBus.Service;
+using EtherBus.Service.Gamepads;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -11,6 +16,170 @@ namespace EtherBus.Tests;
 
 public class EtherBusTests
 {
+    [Fact]
+    public void SnapshotContent_IgnoresObservationsButDetectsDeviceChanges()
+    {
+        var device = new RemoteUsbDevice("192.0.2.1", "1-2", "Controller", "1234", "5678");
+        var first = new ServiceSnapshot(1, 123, "test", false, false,
+            [new AttachedUsbDevice(1, device.ServerIp, device.BusId, device.Description, device.HardwareId, DateTimeOffset.UtcNow)],
+            [new DiscoveredHost(device.ServerIp, 2, [device], DateTimeOffset.UtcNow)], [], DateTimeOffset.UtcNow,
+            new ServiceConfig(GamepadSlots: [new GamepadSlotConfig(1, "Player")]));
+        var polled = first with
+        {
+            Version = 99,
+            CapturedAtUtc = first.CapturedAtUtc.AddMinutes(1),
+            AttachedDevices = [first.AttachedDevices[0] with { AttachedAtUtc = first.CapturedAtUtc.AddMinutes(1) }],
+            DiscoveredHosts = [first.DiscoveredHosts[0] with { LatencyMs = 8, LastQueriedUtc = first.CapturedAtUtc.AddMinutes(1) }],
+            Config = first.Config! with { GamepadSlots = [new GamepadSlotConfig(1, "Player")] }
+        };
+        Assert.True(SnapshotContent.Equal(first, polled));
+        Assert.False(SnapshotContent.Equal(first, polled with { AttachedDevices = [] }));
+        Assert.False(SnapshotContent.Equal(first, polled with
+        {
+            DiscoveredHosts = [polled.DiscoveredHosts[0] with { Devices = [device with { HostPolicy = FavoriteAttachPolicy.Manual }] }]
+        }));
+    }
+
+    [Fact]
+    public async Task SidecarLifetime_StopsOnOwnerIdentityMismatchOrShutdownSignal()
+    {
+        using var owner = Process.GetCurrentProcess();
+        using var shutdown = new EventWaitHandle(false, EventResetMode.ManualReset);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await WindowsServiceWorker.WaitForOwnerExitAsync(owner, 1, shutdown, timeout.Token);
+        var waiting = WindowsServiceWorker.WaitForOwnerExitAsync(owner, owner.StartTime.ToUniversalTime().Ticks, shutdown, timeout.Token);
+        Assert.False(waiting.IsCompleted);
+        shutdown.Set();
+        await waiting;
+        Assert.False(owner.HasExited);
+    }
+
+    [Fact]
+    public void DriverHealth_CachesProbeUntilMonotonicDeadline()
+    {
+        var clock = new ProbeClock();
+        var probes = 0;
+        var checker = new DriverHealthChecker(clock, () =>
+        {
+            probes++;
+            return new DriverStatus(true, "test", null, "ready");
+        });
+        checker.Check();
+        checker.Check();
+        Assert.Equal(1, probes);
+        clock.Timestamp = TimeSpan.FromSeconds(10).Ticks;
+        checker.Check();
+        Assert.Equal(2, probes);
+    }
+
+    private sealed class ProbeClock : TimeProvider
+    {
+        internal long Timestamp;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Timestamp;
+    }
+
+    [Fact]
+    public async Task UsbIpBackend_UnknownPortsPreventDuplicateAttachPlanning()
+    {
+        var commands = new List<string>();
+        using var backend = new UsbIpBackend(
+            NullLogger<UsbIpBackend>.Instance,
+            () => "usbip",
+            (_, args, _) =>
+            {
+                commands.Add(args[0]);
+                return Task.FromResult(Result<string>.Fail("USBIP_ERROR", "Driver unavailable."));
+            });
+
+        var snapshot = await backend.ListAttachedPortsAsync(CancellationToken.None);
+        var attached = await backend.AttachDeviceAsync("127.0.0.1", "1-2", CancellationToken.None);
+
+        Assert.False(snapshot.IsSuccess);
+        Assert.False(attached.IsSuccess);
+        Assert.Equal("USBIP_ERROR", attached.ErrorCode);
+        Assert.Equal(["port", "port"], commands);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkerSupervision_ExitsOnFaultButNotRequestedShutdown(bool shuttingDown)
+    {
+        var exitCode = 0;
+        using var stopping = new CancellationTokenSource();
+        if (shuttingDown) stopping.Cancel();
+
+        await WorkerSupervision.RunAsync(
+            _ => Task.FromException(new OperationCanceledException()),
+            NullLogger.Instance, stopping.Token, code => exitCode = code);
+
+        Assert.Equal(shuttingDown ? 0 : 1, exitCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProcessRunner_TerminatesTimedOutOrCanceledChild(bool cancelCaller)
+    {
+        var info = new ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows()
+                ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
+                : "/bin/sh",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30" })
+                info.ArgumentList.Add(arg);
+        }
+        else
+        {
+            info.ArgumentList.Add("-c");
+            info.ArgumentList.Add("sleep 30");
+        }
+
+        using var process = new Process { StartInfo = info };
+        using var cts = new CancellationTokenSource();
+        if (cancelCaller) cts.CancelAfter(TimeSpan.FromMilliseconds(300));
+        var run = ProcessRunner.RunAsync(process,
+            cancelCaller ? TimeSpan.FromSeconds(10) : TimeSpan.FromMilliseconds(300), cts.Token);
+        if (cancelCaller)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        else
+            Assert.Equal("USBIP_TIMEOUT", (await run).ErrorCode);
+        Assert.True(process.HasExited);
+    }
+
+    [Fact]
+    public async Task ProcessRunner_BoundsOutputAndTerminatesTheWriter()
+    {
+        var info = new ProcessStartInfo
+        {
+            FileName = OperatingSystem.IsWindows()
+                ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
+                : "/bin/sh",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        var arguments = OperatingSystem.IsWindows()
+            ? new[] { "-NoProfile", "-NonInteractive", "-Command", "[Console]::Write(('x' * 600000)); Start-Sleep -Seconds 30" }
+            : new[] { "-c", "head -c 600000 /dev/zero; sleep 30" };
+        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        using var process = new Process { StartInfo = info };
+
+        var result = await ProcessRunner.RunAsync(process, TimeSpan.FromSeconds(10), CancellationToken.None);
+
+        Assert.Equal("PROC_OUTPUT_ERROR", result.ErrorCode);
+        Assert.True(process.HasExited);
+    }
+
     [Fact]
     public void Result_MapAndBind_PropagateFailureWithoutThrowing()
     {
@@ -175,8 +344,11 @@ public class EtherBusTests
     }
 
     [Fact]
+    [Trait("Platform", "Windows")]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public void PipeSecurityFactory_EnforcesLeastPrivilegeAcls()
     {
+        if (!OperatingSystem.IsWindows()) return;
         var security = PipeSecurityFactory.BuildPipeSecurity();
         var rules = security.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
             .OfType<PipeAccessRule>()
@@ -204,8 +376,10 @@ public class EtherBusTests
             var fav = new SavedFavorite("10.10.30.175", "1-65", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
             var cfg = new ServiceConfig(AutoScanOnStart: false, AutoConnectFavorites: true, SunshineHandoff: true, AutoDetachOnSleep: true, DefaultHostIp: "10.10.30.175", SunshinePort: 47990);
 
-            Assert.True(store.Save(new PersistedServiceState([fav], cfg)).IsSuccess);
-            var reloaded = store.Load();
+            Assert.True(store.Update(_ => new PersistedServiceState([fav], cfg)).IsSuccess);
+            var loaded = store.Load();
+            Assert.True(loaded.IsSuccess);
+            var reloaded = loaded.Value!;
             Assert.Single(reloaded.Favorites);
             Assert.NotNull(reloaded.Config);
             Assert.Equal(47990, reloaded.Config!.SunshinePort);
@@ -217,5 +391,209 @@ public class EtherBusTests
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
                 Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void ServiceStateStore_UpdateDoesNotReplaceUnreadableState()
+    {
+        var tempPath = Path.Combine(Path.GetTempPath(), $"etherbus-invalid-state-test-{Guid.NewGuid():N}", "state.json");
+        const string invalidJson = "{ invalid json";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(tempPath)!);
+            File.WriteAllText(tempPath, invalidJson);
+            var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, tempPath);
+
+            var result = store.Update(state => state with { Favorites = Array.Empty<SavedFavorite>() });
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal("STATE_LOAD_ERROR", result.ErrorCode);
+            Assert.Equal(invalidJson, File.ReadAllText(tempPath));
+        }
+        finally
+        {
+            var dir = Path.GetDirectoryName(tempPath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    [Trait("Platform", "Windows")]
+    public void ServiceStateStore_SeparatesPortableAndMachineStatePaths()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+
+        Assert.Equal(
+            Path.Combine(localAppData, "EtherBus", "state.json"),
+            ServiceStateStore.ResolveDefaultStatePath(machineService: false));
+        Assert.Equal(
+            Path.Combine(commonAppData, "EtherBus", "state.json"),
+            ServiceStateStore.ResolveDefaultStatePath(machineService: true));
+    }
+
+    [Theory]
+    [InlineData("{ invalid json")]
+    [InlineData("{\"favorites\":null}")]
+    [InlineData("{\"favorites\":[],\"config\":{\"gamepadSlots\":[{\"slotIndex\":9,\"label\":\"Invalid\"}]}}")]
+    public async Task RejectedState_IsVisibleInHealthAndDoesNotReplaceMountedSlots(string invalidState)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"etherbus-health-test-{Guid.NewGuid():N}");
+        var statePath = Path.Combine(directory, "state.json");
+        await using var backend = new NullVirtualGamepadBackend();
+        try
+        {
+            var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, statePath);
+            using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, store, backend);
+            Assert.True((await worker.ConfigureSlotsAsync([new GamepadSlotConfig(1, "Existing")], CancellationToken.None)).IsSuccess);
+            File.WriteAllText(statePath, invalidState);
+            Assert.False(store.Load().IsSuccess);
+            Assert.NotNull(store.HealthError);
+
+            using var usbip = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance);
+            var server = new NamedPipeIpcServer(NullLogger<NamedPipeIpcServer>.Instance, usbip, store,
+                new LanHostDiscovery(NullLogger<LanHostDiscovery>.Instance), new DriverHealthChecker(), worker);
+            var response = await server.DispatchAsync(new IpcRequest("health", IpcCommands.GetHealth), CancellationToken.None);
+            var health = JsonSerializer.Deserialize<ServiceHealth>(response.PayloadJson!, IpcFraming.JsonOptions)!;
+            Assert.False(string.IsNullOrEmpty(health.ConfigurationError));
+
+            var changed = await worker.ConfigureSlotsAsync([new GamepadSlotConfig(2, "Replacement")], CancellationToken.None);
+            Assert.False(changed.IsSuccess);
+            Assert.Contains(1, backend.LastStates.Keys);
+            Assert.DoesNotContain(2, backend.LastStates.Keys);
+            Assert.Equal(invalidState, File.ReadAllText(statePath));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task IpcUpdateConfig_PreservesWorkerOwnedGamepadSlots()
+    {
+        var statePath = Path.Combine(Path.GetTempPath(), $"etherbus-ipc-state-test-{Guid.NewGuid():N}", "state.json");
+        var backend = new NullVirtualGamepadBackend();
+        try
+        {
+            var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, statePath);
+            using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, store, backend);
+            var server = new NamedPipeIpcServer(
+                NullLogger<NamedPipeIpcServer>.Instance,
+                new UsbIpBackend(NullLogger<UsbIpBackend>.Instance),
+                store,
+                new LanHostDiscovery(NullLogger<LanHostDiscovery>.Instance),
+                new DriverHealthChecker(),
+                worker);
+
+            var initial = await server.DispatchAsync(new IpcRequest("initial", IpcCommands.GetConfig), CancellationToken.None);
+            Assert.True(initial.Ok);
+            var snapshotVersion = server.BuildSnapshot().Version;
+            server.SetStreamActive(false);
+            server.SetPowerSuspended(false);
+            Assert.Equal(snapshotVersion, server.BuildSnapshot().Version);
+            server.SetStreamActive(true);
+            Assert.Equal(snapshotVersion + 1, server.BuildSnapshot().Version);
+            server.SetStreamActive(true);
+            Assert.Equal(snapshotVersion + 1, server.BuildSnapshot().Version);
+            var staleConfig = JsonSerializer.Deserialize<ServiceConfig>(initial.PayloadJson!, IpcFraming.JsonOptions)!;
+
+            var slots = new[] { new GamepadSlotConfig(1, "Player 1", BoundHardwareId: "2dc8:310b") };
+            var configured = await server.DispatchAsync(
+                new IpcRequest("slots", IpcCommands.ConfigureGamepadSlots, JsonSerializer.Serialize(new ConfigureGamepadSlotsPayload(slots), IpcFraming.JsonOptions)),
+                CancellationToken.None);
+            Assert.True(configured.Ok);
+            Assert.Contains(1, backend.LastStates.Keys);
+
+            var firstFavorite = new SavedFavorite("10.10.30.175", "1-1", "First", "", FavoriteAttachPolicy.Manual);
+            var secondFavorite = new SavedFavorite("10.10.30.176", "1-2", "Second", "", FavoriteAttachPolicy.Manual);
+            var replacementFavorite = firstFavorite with { Description = "First updated" };
+            foreach (var favorite in new[] { firstFavorite, secondFavorite, replacementFavorite })
+            {
+                var saved = await server.DispatchAsync(
+                    new IpcRequest("favorite", IpcCommands.SaveFavorite, JsonSerializer.Serialize(favorite, IpcFraming.JsonOptions)),
+                    CancellationToken.None);
+                Assert.True(saved.Ok);
+            }
+
+            var updated = await server.DispatchAsync(
+                new IpcRequest("settings", IpcCommands.UpdateConfig, JsonSerializer.Serialize(staleConfig with
+                {
+                    AutoConnectFavorites = false,
+                    GamepadSlots = [new GamepadSlotConfig(9, "", DeadManTimeoutMs: 1)]
+                }, IpcFraming.JsonOptions)),
+                CancellationToken.None);
+
+            Assert.True(updated.Ok);
+            var persisted = store.Load().Value!.Config;
+            Assert.False(persisted!.AutoConnectFavorites);
+            Assert.Equal(slots, persisted.GamepadSlots);
+            Assert.Equal(
+                new[] { "First updated", "Second" },
+                store.Load().Value!.Favorites.Select(f => f.Description).OrderBy(description => description, StringComparer.Ordinal));
+        }
+        finally
+        {
+            await backend.DisposeAsync();
+            var dir = Path.GetDirectoryName(statePath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task QueryHostAsync_ControlTimeoutFallsBackToUsbIpPort()
+    {
+        using var controlListener = new TcpListener(IPAddress.Loopback, 0);
+        using var usbIpListener = new TcpListener(IPAddress.Loopback, 0);
+        controlListener.Start();
+        usbIpListener.Start();
+        var controlPort = ((IPEndPoint)controlListener.LocalEndpoint).Port;
+        var usbIpPort = ((IPEndPoint)usbIpListener.LocalEndpoint).Port;
+
+        var backend = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance);
+        var query = backend.QueryHostAsync(
+            "127.0.0.1",
+            CancellationToken.None,
+            controlPort,
+            usbIpPort,
+            TimeSpan.FromMilliseconds(500),
+            TimeSpan.FromSeconds(1));
+
+        using var controlClient = await controlListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        using var fallbackClient = await usbIpListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        var result = await query.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(result.IsSuccess);
+        Assert.Empty(result.Value!.Devices);
+    }
+
+    [Fact]
+    public async Task QueryHostAsync_CallerCancellationIsPropagated()
+    {
+        using var controlListener = new TcpListener(IPAddress.Loopback, 0);
+        using var usbIpListener = new TcpListener(IPAddress.Loopback, 0);
+        controlListener.Start();
+        usbIpListener.Start();
+        var controlPort = ((IPEndPoint)controlListener.LocalEndpoint).Port;
+        var usbIpPort = ((IPEndPoint)usbIpListener.LocalEndpoint).Port;
+        using var cancellation = new CancellationTokenSource();
+
+        var backend = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance);
+        var query = backend.QueryHostAsync(
+            "127.0.0.1",
+            cancellation.Token,
+            controlPort,
+            usbIpPort,
+            TimeSpan.FromSeconds(2),
+            TimeSpan.FromSeconds(1));
+
+        using var controlClient = await controlListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => query);
+        Assert.False(usbIpListener.Pending());
     }
 }

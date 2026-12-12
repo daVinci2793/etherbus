@@ -7,14 +7,24 @@ using System.Windows.Media;
 using EtherBus.Core;
 using Wpf.Ui.Appearance;
 using Wpf.Ui.Controls;
+using MessageBoxButton = System.Windows.MessageBoxButton;
+using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace EtherBus.UI;
 
 public partial class MainWindow : FluentWindow
 {
     private readonly EtherBusIpcClient _ipc = new();
+    private readonly CancellationTokenSource _windowLifetime = new();
+    private Process? _ownedSidecar;
+    private EventWaitHandle? _sidecarShutdown;
+    private bool _closing;
+    private bool _readyToClose;
     private ServiceSnapshot? _lastSnapshot;
+    private (int Pid, long Version)? _renderedSnapshot;
+    private readonly Dictionary<string, System.Windows.Controls.TextBlock> _hostLatencyLabels = new(StringComparer.OrdinalIgnoreCase);
     private ServiceConfig _currentConfig = new();
+    private bool _settingsLoaded;
     private List<GamepadSlotConfig> _editableSlots = [];
     private bool _suppressSettingEvents;
     private bool _isAutoPolling;
@@ -38,11 +48,23 @@ public partial class MainWindow : FluentWindow
             ApplicationTheme.Dark);
 
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTickAsync();
-        Closed += (_, _) => _autoRefreshTimer.Stop();
+        Closing += async (_, e) =>
+        {
+            if (_readyToClose) return;
+            e.Cancel = true;
+            if (_closing) return;
+            _closing = true;
+            _autoRefreshTimer.Stop();
+            await _windowLifetime.CancelAsync();
+            await StopOwnedSidecarAsync();
+            _readyToClose = true;
+            Close();
+        };
+        Closed += (_, _) => _windowLifetime.Dispose();
         Loaded += async (_, _) =>
         {
             await ConnectOrStartSidecarAsync();
-            _autoRefreshTimer.Start();
+            if (!_closing) _autoRefreshTimer.Start();
         };
     }
 
@@ -64,7 +86,7 @@ public partial class MainWindow : FluentWindow
                     if (!string.IsNullOrWhiteSpace(ip) && DeviceLifecycleEngine.ValidateHostAddress(ip).IsSuccess)
                         await _ipc.QueryHostAsync(ip);
                 }
-                await RefreshSnapshotAsync();
+                await RefreshSnapshotAsync(preserveEditingFocus: true);
             }
             else if (viewGamepads.Visibility == Visibility.Visible)
             {
@@ -81,6 +103,7 @@ public partial class MainWindow : FluentWindow
     {
         var res = await _ipc.GetGamepadSlotsAsync();
         if (!res.IsSuccess) return;
+        UpdateGamepadControlStatus(res.Value!);
 
         var statusOk = (Brush)FindResource("StatusOk");
         var statusWarn = (Brush)FindResource("StatusWarn");
@@ -114,14 +137,24 @@ public partial class MainWindow : FluentWindow
 
     private async Task ConnectOrStartSidecarAsync()
     {
-        var health = await _ipc.GetHealthAsync();
-        if (!health.IsSuccess)
+        var health = await _ipc.GetHealthAsync(_windowLifetime.Token);
+        if (!health.IsSuccess && !_closing)
         {
             TryStartEphemeralSidecar();
-            await Task.Delay(700);
-            health = await _ipc.GetHealthAsync();
+            using var startup = CancellationTokenSource.CreateLinkedTokenSource(_windowLifetime.Token);
+            startup.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                while (!health.IsSuccess && _ownedSidecar is { HasExited: false })
+                {
+                    await Task.Delay(150, startup.Token);
+                    health = await _ipc.GetHealthAsync(startup.Token);
+                }
+            }
+            catch (OperationCanceledException) when (startup.IsCancellationRequested) { }
         }
 
+        if (_closing) return;
         UpdateServiceBadge(health);
         if (health.IsSuccess)
             await RefreshSnapshotAsync();
@@ -131,15 +164,27 @@ public partial class MainWindow : FluentWindow
 
     private void TryStartEphemeralSidecar()
     {
+        if (_ownedSidecar is { HasExited: false }) return;
+        using var installed = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\EtherBusService");
+        if (installed is not null)
+        {
+            SetStatus("The installed service is unavailable. Check EtherBusService in Windows Services.");
+            return;
+        }
         var svcExe = ResolveServiceExe();
         if (svcExe is null) return;
 
         try
         {
-            Process.Start(new ProcessStartInfo
+            _ownedSidecar?.Dispose();
+            _sidecarShutdown?.Dispose();
+            var eventName = @"Local\EtherBus.Sidecar." + Guid.NewGuid().ToString("N");
+            _sidecarShutdown = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
+            using var current = Process.GetCurrentProcess();
+            _ownedSidecar = Process.Start(new ProcessStartInfo
             {
                 FileName = svcExe,
-                Arguments = $"--ephemeral --parent-pid {Environment.ProcessId}",
+                Arguments = $"--ephemeral --parent-pid {Environment.ProcessId} --parent-start-ticks={current.StartTime.ToUniversalTime().Ticks} --shutdown-event={eventName}",
                 WorkingDirectory = Path.GetDirectoryName(svcExe)!,
                 UseShellExecute = false,
                 CreateNoWindow = true
@@ -149,6 +194,33 @@ public partial class MainWindow : FluentWindow
         catch (Exception ex)
         {
             SetStatus($"Could not launch sidecar: {ex.Message}");
+        }
+    }
+
+    private async Task StopOwnedSidecarAsync()
+    {
+        var process = _ownedSidecar;
+        if (process is null) return;
+        try
+        {
+            _sidecarShutdown?.Set();
+            if (!process.HasExited)
+            {
+                try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (TimeoutException)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                }
+            }
+        }
+        catch (Exception ex) { SetStatus($"Could not finish stopping the owned sidecar: {ex.Message}"); }
+        finally
+        {
+            process.Dispose();
+            _ownedSidecar = null;
+            _sidecarShutdown?.Dispose();
+            _sidecarShutdown = null;
         }
     }
 
@@ -201,6 +273,14 @@ public partial class MainWindow : FluentWindow
                 txtServiceModeTitle.Text = "App-Only Mode";
                 txtServiceDetails.Text = $"Running as a local portable engine (PID {h.Pid}). Install the Windows Service to run automatically from boot.";
             }
+            if (!string.IsNullOrEmpty(h.ConfigurationError))
+            {
+                txtServiceBadge.Text = "Configuration issue";
+                txtServiceBadge.Foreground = (Brush)FindResource("StatusWarn");
+                badgeService.Background = new SolidColorBrush(Color.FromRgb(0x33, 0x24, 0x10));
+                badgeService.ToolTip = h.ConfigurationError;
+                txtServiceDetails.Text = h.ConfigurationError;
+            }
         }
         else
         {
@@ -215,6 +295,7 @@ public partial class MainWindow : FluentWindow
     private void ApplyConfigToUi(ServiceConfig cfg)
     {
         _currentConfig = cfg;
+        _settingsLoaded = true;
         _suppressSettingEvents = true;
         try
         {
@@ -233,7 +314,7 @@ public partial class MainWindow : FluentWindow
         }
     }
 
-    private async Task RefreshSnapshotAsync()
+    private async Task RefreshSnapshotAsync(bool preserveEditingFocus = false)
     {
         var health = await _ipc.GetHealthAsync();
         UpdateServiceBadge(health);
@@ -251,17 +332,27 @@ public partial class MainWindow : FluentWindow
         }
 
         _lastSnapshot = snap.Value!;
-        if (_lastSnapshot.Config is not null)
+        var pendingSettings = _settingsLoaded &&
+            (txtDefaultHostIp.Text != _currentConfig.DefaultHostIp || txtSunshinePort.Text != _currentConfig.SunshinePort.ToString());
+        if (_lastSnapshot.Config is not null && (!_settingsLoaded || !SnapshotContent.SettingsEqual(_currentConfig, _lastSnapshot.Config))
+            && !pendingSettings
+            && !viewSettings.IsKeyboardFocusWithin)
             ApplyConfigToUi(_lastSnapshot.Config);
-        RenderSnapshot(_lastSnapshot);
+        var identity = (_lastSnapshot.ServicePid, _lastSnapshot.Version);
+        if (_renderedSnapshot != identity && !(preserveEditingFocus && panelCards.IsKeyboardFocusWithin))
+        {
+            RenderSnapshot(_lastSnapshot);
+            _renderedSnapshot = identity;
+        }
+        foreach (var host in _lastSnapshot.DiscoveredHosts)
+            if (_hostLatencyLabels.TryGetValue(host.ServerIp, out var label))
+                label.Text = $"{host.LatencyMs:F1} ms";
 
         var drv = await _ipc.GetDriverStatusAsync();
         if (drv.IsSuccess)
         {
             txtDriverTitle.Text = drv.Value!.IsReady ? "USB/IP Driver · Ready" : "USB/IP Driver · Missing";
-            txtDriverDetails.Text = drv.Value.IsReady
-                ? "Signed virtual USB hub driver is active."
-                : drv.Value.Summary;
+            txtDriverDetails.Text = drv.Value.Summary;
             txtDriverDetails.ToolTip = $"{drv.Value.Summary} ({drv.Value.BinaryPath ?? "not found"})";
         }
 
@@ -272,7 +363,7 @@ public partial class MainWindow : FluentWindow
                 ? $"Virtual Gamepad Driver · Ready"
                 : $"Virtual Gamepad Driver · Setup Required";
             txtGamepadDriverDetails.Text = gp.Value.BackendReady
-                ? $"{gp.Value.BackendName} user-mode driver is active."
+                ? $"{gp.Value.BackendName} input is available. Rumble: {(gp.Value.SupportsRumble ? "supported" : "unavailable")}."
                 : gp.Value.BackendStatus;
             txtGamepadDriverDetails.ToolTip = $"{gp.Value.BackendName}: {gp.Value.BackendStatus}";
         }
@@ -281,6 +372,8 @@ public partial class MainWindow : FluentWindow
 
     private void RenderOfflineCard()
     {
+        _renderedSnapshot = null;
+        _hostLatencyLabels.Clear();
         panelCards.Children.Clear();
         panelCards.Children.Add(new Border
         {
@@ -300,6 +393,7 @@ public partial class MainWindow : FluentWindow
 
     private void RenderSnapshot(ServiceSnapshot snap)
     {
+        _hostLatencyLabels.Clear();
         panelCards.Children.Clear();
         var bgPanel = (Brush)FindResource("BgPanel");
         var bgRow = (Brush)FindResource("BgRow");
@@ -378,7 +472,7 @@ public partial class MainWindow : FluentWindow
                 Padding = new Thickness(24),
                 Child = new System.Windows.Controls.TextBlock
                 {
-                    Text = "No remote USB/IP hosts queried yet. Enter a host IP above (for example 10.10.30.175) and click Query Host.",
+                    Text = "No remote USB/IP hosts queried yet. Scan the LAN or enter a host IP above and click Query Host.",
                     Foreground = fgSecondary,
                     HorizontalAlignment = HorizontalAlignment.Center
                 }
@@ -392,7 +486,9 @@ public partial class MainWindow : FluentWindow
             var hostStack = new StackPanel();
             var hdr = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             hdr.Children.Add(new System.Windows.Controls.TextBlock { Text = host.ServerIp, FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, VerticalAlignment = VerticalAlignment.Center });
-            hdr.Children.Add(MakePill($"{host.LatencyMs:F1} ms", statusOk, "#142B22"));
+            var latencyPill = MakePill($"{host.LatencyMs:F1} ms", statusOk, "#142B22");
+            _hostLatencyLabels[host.ServerIp] = (System.Windows.Controls.TextBlock)latencyPill.Child;
+            hdr.Children.Add(latencyPill);
             hdr.Children.Add(MakePill($"{host.Devices.Count} device{(host.Devices.Count == 1 ? "" : "s")}", fgSecondary, "#222632"));
             hostStack.Children.Add(hdr);
             hostStack.Children.Add(new Separator { Background = border, Margin = new Thickness(0, 10, 0, 6) });
@@ -442,7 +538,11 @@ public partial class MainWindow : FluentWindow
                     if (isFav)
                         await _ipc.RemoveFavoriteAsync(host.ServerIp, dev.BusId, dev.HardwareId);
                     else
-                        await _ipc.SaveFavoriteAsync(new SavedFavorite(host.ServerIp, dev.BusId, dev.Description, dev.HardwareId, dev.HostPolicy ?? FavoriteAttachPolicy.OnlyDuringStream));
+                    {
+                        var saved = await _ipc.SaveFavoriteAsync(new SavedFavorite(host.ServerIp, dev.BusId, dev.Description, dev.HardwareId, dev.HostPolicy ?? FavoriteAttachPolicy.OnlyDuringStream));
+                        SetStatus(!saved.IsSuccess ? saved.ErrorMessage : saved.Value!.RemotePolicyError is { } error
+                            ? $"Favorite saved locally. Host policy: {error}" : "Favorite and host policy saved.");
+                    }
                     await RefreshSnapshotAsync();
                 };
                 right.Children.Add(btnFav);
@@ -549,7 +649,9 @@ public partial class MainWindow : FluentWindow
                         _ => FavoriteAttachPolicy.OnlyDuringStream
                     };
                     var res = await _ipc.SaveFavoriteAsync(capturedFav with { Policy = nextPolicy });
-                    SetStatus(res.IsSuccess ? $"Updated '{capturedFav.Description}' policy to {nextPolicy}." : $"Policy update failed: {res.ErrorMessage}");
+                    SetStatus(!res.IsSuccess ? $"Policy update failed: {res.ErrorMessage}" :
+                        res.Value!.RemotePolicyError is { } error ? $"Policy saved locally. Host policy: {error}" :
+                        $"Updated '{capturedFav.Description}' policy to {nextPolicy}.");
                     await RefreshSnapshotAsync();
                 };
                 fRight.Children.Add(btnPolicy);
@@ -634,6 +736,75 @@ public partial class MainWindow : FluentWindow
             return;
         }
         await RefreshSnapshotAsync();
+    }
+
+    private async void BtnPairHost_Click(object sender, RoutedEventArgs e)
+    {
+        var host = txtHostIp.Text.Trim();
+        SetStatus("Reading the host's TLS fingerprint...");
+        var identity = await _ipc.InspectControlIdentityAsync(host, _windowLifetime.Token);
+        if (!identity.IsSuccess) { SetStatus(identity.ErrorMessage); return; }
+        var fingerprint = identity.Value!.Fingerprint;
+        var formatted = string.Join(" ", fingerprint.Chunk(8).Select(chars => new string(chars)));
+        if (System.Windows.MessageBox.Show(this,
+            $"On Android, open Settings > Pair a PC.\n\nCompare the ENTIRE fingerprint:\n\n{formatted}\n\nDoes it match the Android screen? Continue only on a trusted connection.",
+            "Confirm host identity", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            SetStatus("Pairing cancelled.");
+            return;
+        }
+        var code = PromptPairingCode();
+        if (code is null) return;
+        var paired = await _ipc.PairHostAsync(new(host, fingerprint, code), _windowLifetime.Token);
+        SetStatus(paired.IsSuccess ? "Host paired. Gamepad leases will synchronize automatically." : paired.ErrorMessage);
+    }
+
+    private string? PromptPairingCode()
+    {
+        var input = new System.Windows.Controls.PasswordBox { MaxLength = 6, Margin = new Thickness(0, 12, 0, 12) };
+        var error = new System.Windows.Controls.TextBlock();
+        var confirm = new System.Windows.Controls.Button { Content = "Pair", IsDefault = true, MinWidth = 90 };
+        var cancel = new System.Windows.Controls.Button { Content = "Cancel", IsCancel = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(confirm);
+        buttons.Children.Add(cancel);
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        panel.Children.Add(new System.Windows.Controls.TextBlock { Text = "Enter the six-digit code shown on Android." });
+        panel.Children.Add(input);
+        panel.Children.Add(error);
+        panel.Children.Add(buttons);
+        var dialog = new Window
+        {
+            Owner = this,
+            Title = "Pair host",
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = panel,
+            Background = (Brush)FindResource("BgPanel"),
+            Foreground = (Brush)FindResource("FgPrimary")
+        };
+        confirm.Click += (_, _) =>
+        {
+            if (System.Text.RegularExpressions.Regex.IsMatch(input.Password, "^[0-9]{6}$")) dialog.DialogResult = true;
+            else error.Text = "Enter exactly six digits.";
+        };
+        dialog.Loaded += (_, _) => input.Focus();
+        return dialog.ShowDialog() == true ? input.Password : null;
+    }
+
+    private async void BtnForgetHost_Click(object sender, RoutedEventArgs e)
+    {
+        var host = txtHostIp.Text.Trim();
+        if (System.Windows.MessageBox.Show(this, "Revoke this PC on the host and remove its local pairing?",
+            "Unpair host", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        var result = await _ipc.ForgetHostAsync(new(host), _windowLifetime.Token);
+        if (!result.IsSuccess && System.Windows.MessageBox.Show(this,
+            $"{result.ErrorMessage}\n\nRevoke this PC in Android Settings. Remove only the local credentials now?",
+            "Host could not be unpaired", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
+            result = await _ipc.ForgetHostAsync(new(host, LocalOnly: true), _windowLifetime.Token);
+        SetStatus(result.IsSuccess ? "Local pairing removed." : result.ErrorMessage);
     }
 
     private void TxtHostIp_KeyDown(object sender, KeyEventArgs e)
@@ -734,9 +905,7 @@ public partial class MainWindow : FluentWindow
 
         var data = res.Value!;
         txtGamepadBackendTitle.Text = data.BackendReady ? "Virtual Gamepads · Ready" : "Virtual Gamepads · Elevation Required";
-        txtGamepadBackendStatus.Text = data.BackendReady
-            ? "Keep virtual controllers mounted so player numbers stay fixed across sleep and wake."
-            : data.BackendStatus;
+        UpdateGamepadControlStatus(data);
         txtGamepadBackendStatus.ToolTip = $"{data.BackendName}: {data.BackendStatus}";
 
         bannerGamepadElevation.Visibility = data.BackendReady ? Visibility.Collapsed : Visibility.Visible;
@@ -750,6 +919,13 @@ public partial class MainWindow : FluentWindow
         cmbSlotCount.SelectedIndex = Math.Clamp(_editableSlots.Count, 0, 4);
         _suppressSettingEvents = false;
         RenderGamepadSlotEditors(data.Slots);
+    }
+
+    private void UpdateGamepadControlStatus(GamepadSlotsResponse data)
+    {
+        var backend = data.BackendReady ? "Virtual controllers remain mounted across physical-controller sleep and wake." : data.BackendStatus;
+        txtGamepadBackendStatus.Text = string.Join("\n", new[] { backend }
+            .Concat((data.Hosts ?? []).Select(h => $"{h.Host}: {h.Message}")));
     }
 
     private void CmbSlotCount_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -942,29 +1118,30 @@ public partial class MainWindow : FluentWindow
 
     private async void BtnInstallService_Click(object sender, RoutedEventArgs e)
     {
-        var installScript = Path.Combine(AppContext.BaseDirectory, "Install-EtherBus.ps1");
-        if (!File.Exists(installScript))
+        var selection = new Microsoft.Win32.OpenFileDialog
         {
-            SetStatus("Install-EtherBus.ps1 not found beside EtherBus.UI.exe.");
-            return;
-        }
+            Title = "Select the downloaded EtherBus release MSI",
+            Filter = "EtherBus Windows installer (*.msi)|*.msi",
+            CheckFileExists = true
+        };
+        if (selection.ShowDialog(this) != true) return;
         try
         {
-            var proc = Process.Start(new ProcessStartInfo
+            _autoRefreshTimer.Stop();
+            await StopOwnedSidecarAsync();
+            using var process = Process.Start(new ProcessStartInfo
             {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{installScript}\"",
-                UseShellExecute = true,
-                Verb = "runas"
+                FileName = Path.Combine(Environment.SystemDirectory, "msiexec.exe"),
+                Arguments = $"/i \"{selection.FileName}\" /norestart",
+                UseShellExecute = true
             });
-            if (proc is not null)
-                await proc.WaitForExitAsync();
-            await ConnectOrStartSidecarAsync();
-            await RefreshGamepadSlotsAsync();
+            if (process is null) throw new InvalidOperationException("Windows Installer did not start.");
+            Close();
         }
         catch (Exception ex)
         {
             SetStatus($"Service install canceled or failed: {ex.Message}");
+            _autoRefreshTimer.Start();
         }
     }
 

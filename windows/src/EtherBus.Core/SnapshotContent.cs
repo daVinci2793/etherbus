@@ -1,0 +1,24 @@
+namespace EtherBus.Core;
+
+public static class SnapshotContent
+{
+    public static bool SettingsEqual(ServiceConfig? left, ServiceConfig? right) =>
+        left is null || right is null ? left == right
+            : left with { GamepadSlots = null } == right with { GamepadSlots = null }
+                && (left.GamepadSlots ?? []).SequenceEqual(right.GamepadSlots ?? []);
+
+    public static bool Equal(ServiceSnapshot left, ServiceSnapshot right) =>
+        left.ServicePid == right.ServicePid &&
+        left.ServiceAccount == right.ServiceAccount &&
+        left.IsStreamActive == right.IsStreamActive &&
+        left.IsPowerSuspended == right.IsPowerSuspended &&
+        SettingsEqual(left.Config, right.Config) &&
+        left.Favorites.SequenceEqual(right.Favorites) &&
+        left.AttachedDevices.Select(d => d with { AttachedAtUtc = default })
+            .SequenceEqual(right.AttachedDevices.Select(d => d with { AttachedAtUtc = default })) &&
+        left.DiscoveredHosts.Count == right.DiscoveredHosts.Count &&
+        left.DiscoveredHosts.Zip(right.DiscoveredHosts).All(pair =>
+            pair.First.ServerIp == pair.Second.ServerIp &&
+            pair.First.Devices.OrderBy(d => d.BusId, StringComparer.Ordinal)
+                .SequenceEqual(pair.Second.Devices.OrderBy(d => d.BusId, StringComparer.Ordinal)));
+}

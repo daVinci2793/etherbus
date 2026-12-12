@@ -61,6 +61,8 @@ public static partial class GamepadValidation
 
     public static Result<GamepadSlotConfig> ValidateSlotConfig(GamepadSlotConfig slot)
     {
+        if (!Enum.IsDefined(slot.Profile))
+            return Result<GamepadSlotConfig>.Fail("INVALID_PROFILE", "Unknown virtual gamepad profile.");
         if (slot.SlotIndex is < 1 or > 4)
             return Result<GamepadSlotConfig>.Fail("INVALID_SLOT_INDEX", $"SlotIndex {slot.SlotIndex} must be between 1 and 4.");
 

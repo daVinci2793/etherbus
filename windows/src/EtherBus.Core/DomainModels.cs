@@ -49,7 +49,7 @@ public sealed record ServiceConfig(
     bool AutoConnectFavorites = true,
     bool SunshineHandoff = true,
     bool AutoDetachOnSleep = true,
-    string DefaultHostIp = "10.10.30.175",
+    string DefaultHostIp = "",
     int SunshinePort = 47989,
     IReadOnlyList<GamepadSlotConfig>? GamepadSlots = null);
 

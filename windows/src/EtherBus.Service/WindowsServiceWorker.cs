@@ -4,7 +4,7 @@ using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
-public sealed record ServiceRunOptions(bool Ephemeral, int? ParentPid);
+public sealed record ServiceRunOptions(bool Ephemeral, int? ParentPid, long? ParentStartTicks = null, string? ShutdownEvent = null);
 
 /// <summary>
 /// Cross-platform hosted daemon worker supporting Windows Service, Linux systemd,
@@ -32,33 +32,35 @@ public sealed class WindowsServiceWorker : BackgroundService
         _lifetime = lifetime;
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        WorkerSupervision.RunAsync(RunAsync, _logger, stoppingToken);
+
+    private async Task RunAsync(CancellationToken stoppingToken)
     {
+        using IDisposable? powerMonitor = OperatingSystem.IsWindows()
+            ? new SessionPowerMonitor(
+                _loggerFactory.CreateLogger<SessionPowerMonitor>(),
+                suspended => _ipcServer.SetPowerSuspended(suspended))
+            : null;
+
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var owner = _options.Ephemeral && _options.ParentPid is int parentPid
+            ? WatchParentProcessAsync(parentPid, lifetime.Token)
+            : Task.Delay(Timeout.Infinite, lifetime.Token);
+        var ipc = _ipcServer.RunAsync(lifetime.Token);
         try
         {
-            using IDisposable? powerMonitor = OperatingSystem.IsWindows()
-                ? new SessionPowerMonitor(
-                    _loggerFactory.CreateLogger<SessionPowerMonitor>(),
-                    suspended => _ipcServer.SetPowerSuspended(suspended))
-                : null;
-
-            if (_options.Ephemeral && _options.ParentPid is int parentPid)
-            {
-                _ = WatchParentProcessAsync(parentPid, stoppingToken);
-            }
-
             _logger.LogInformation("EtherBus Service active (PID {Pid}, Ephemeral={Ephemeral}).",
                 Environment.ProcessId, _options.Ephemeral);
-            await _ipcServer.RunAsync(stoppingToken).ConfigureAwait(false);
+            var completed = await Task.WhenAny(ipc, owner).ConfigureAwait(false);
+            await completed.ConfigureAwait(false);
+            await ipc.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        finally
         {
-            _logger.LogInformation("EtherBus Service stopping gracefully.");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogCritical(ex, "Fatal error in EtherBus Service; exiting with code 1 for SCM/systemd recovery.");
-            Environment.Exit(1);
+            await lifetime.CancelAsync().ConfigureAwait(false);
+            try { await Task.WhenAll(ipc, owner).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         }
     }
 
@@ -67,7 +69,10 @@ public sealed class WindowsServiceWorker : BackgroundService
         try
         {
             using var parent = Process.GetProcessById(parentPid);
-            await parent.WaitForExitAsync(ct).ConfigureAwait(false);
+            using var shutdown = OperatingSystem.IsWindows() && _options.ShutdownEvent is not null
+                ? EventWaitHandle.OpenExisting(_options.ShutdownEvent)
+                : null;
+            await WaitForOwnerExitAsync(parent, _options.ParentStartTicks, shutdown, ct).ConfigureAwait(false);
         }
         catch (ArgumentException)
         {
@@ -78,7 +83,14 @@ public sealed class WindowsServiceWorker : BackgroundService
             return;
         }
 
-        _logger.LogInformation("Parent UI process {ParentPid} exited; shutting down ephemeral sidecar.", parentPid);
+        _logger.LogInformation("Owner {ParentPid} exited or requested shutdown; stopping ephemeral sidecar.", parentPid);
         _lifetime.StopApplication();
+    }
+
+    internal static async Task WaitForOwnerExitAsync(Process parent, long? startTicks, WaitHandle? shutdown, CancellationToken ct)
+    {
+        if (startTicks is long expected && parent.StartTime.ToUniversalTime().Ticks != expected) return;
+        while (!parent.HasExited && shutdown?.WaitOne(0) != true)
+            await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
     }
 }

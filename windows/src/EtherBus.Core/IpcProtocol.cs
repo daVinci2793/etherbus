@@ -28,6 +28,10 @@ public static class IpcCommands
     public const string GetGamepadSlots = "GetGamepadSlots";
     public const string ConfigureGamepadSlots = "ConfigureGamepadSlots";
     public const string NeutralizeSlot = "NeutralizeSlot";
+    public const string InspectControlIdentity = "InspectControlIdentity";
+    public const string PairHost = "PairHost";
+    public const string ForgetHost = "ForgetHost";
+    public const string ListPairedHosts = "ListPairedHosts";
 }
 
 public sealed record IpcRequest(
@@ -51,13 +55,14 @@ public sealed record ServiceHealth(
     bool IsElevated,
     int AttachedPortCount,
     DateTimeOffset StartedAtUtc,
-    bool IsWindowsService = false);
+    bool IsWindowsService = false,
+    string? ConfigurationError = null);
 
 public sealed record QueryHostPayload(string ServerIp);
 public sealed record AttachDevicePayload(string ServerIp, string BusId, string? Description = null, string? ReceiveMode = null);
 public sealed record DetachPortPayload(int Port);
 public sealed record RemoveFavoritePayload(string ServerIp, string BusId, string? HardwareId = null);
-public sealed record GamepadSlotsResponse(string BackendName, bool BackendReady, string BackendStatus, IReadOnlyList<GamepadSlotStatus> Slots);
+public sealed record GamepadSlotsResponse(string BackendName, bool BackendReady, string BackendStatus, IReadOnlyList<GamepadSlotStatus> Slots, bool SupportsRumble = false, IReadOnlyList<ControlHostStatus>? Hosts = null);
 public sealed record ConfigureGamepadSlotsPayload(IReadOnlyList<GamepadSlotConfig> Slots);
 public sealed record NeutralizeSlotPayload(int SlotIndex);
 

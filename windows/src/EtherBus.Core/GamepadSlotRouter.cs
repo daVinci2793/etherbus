@@ -8,7 +8,7 @@ public sealed record SlotFrameDecision(
     string? DropReason = null);
 
 /// <summary>
-/// Pure functional state machine for persistent virtual gamepad slots:
+/// Deterministic state machine for persistent virtual gamepad slots:
 /// validates slot collections, enforces replay/out-of-order rejection, and evaluates dead-man timeouts.
 /// </summary>
 public sealed class GamepadSlotRouter
@@ -16,7 +16,7 @@ public sealed class GamepadSlotRouter
     private sealed record EpochCursor(ulong Epoch, uint LastSeq);
     private sealed class PpsWindow
     {
-        public DateTimeOffset WindowStartUtc;
+        public TimeSpan WindowStart;
         public int Count;
         public double LastPps;
     }
@@ -25,9 +25,12 @@ public sealed class GamepadSlotRouter
     private readonly Dictionary<int, GamepadSlotStatus> _slots = new();
     private readonly Dictionary<int, HashSet<ulong>> _retiredEpochs = new();
     private readonly Dictionary<int, PpsWindow> _ppsWindows = new();
+    private readonly Dictionary<int, TimeSpan> _lastReceived = new();
 
-    public static Result<IReadOnlyList<GamepadSlotConfig>> ValidateSlotSet(IReadOnlyList<GamepadSlotConfig> slots)
+    public static Result<IReadOnlyList<GamepadSlotConfig>> ValidateSlotSet(IReadOnlyList<GamepadSlotConfig>? slots)
     {
+        if (slots is null)
+            return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("INVALID_SLOTS", "A slot collection is required.");
         if (slots.Count > 4)
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("TOO_MANY_SLOTS", "Maximum 4 persistent gamepad slots supported.");
 
@@ -37,6 +40,8 @@ public sealed class GamepadSlotRouter
 
         foreach (var raw in slots)
         {
+            if (raw is null)
+                return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("INVALID_SLOT", "A slot entry cannot be null.");
             var res = GamepadValidation.ValidateSlotConfig(raw);
             if (!res.IsSuccess)
                 return Result<IReadOnlyList<GamepadSlotConfig>>.Fail(res.ErrorCode, res.ErrorMessage);
@@ -75,6 +80,7 @@ public sealed class GamepadSlotRouter
             _cursors.Clear();
             _retiredEpochs.Clear();
             _ppsWindows.Clear();
+            _lastReceived.Clear();
         }
     }
 
@@ -113,7 +119,7 @@ public sealed class GamepadSlotRouter
         }
     }
 
-    public SlotFrameDecision ApplyFrame(GamepadUdpInputFrame frame, DateTimeOffset nowUtc)
+    public SlotFrameDecision ApplyFrame(GamepadUdpInputFrame frame, DateTimeOffset nowUtc, TimeSpan elapsed)
     {
         lock (_gate)
         {
@@ -142,6 +148,7 @@ public sealed class GamepadSlotRouter
             {
                 retired.Add(frame.SessionEpoch);
                 _ppsWindows.Remove(frame.SlotIndex);
+                _lastReceived.Remove(frame.SlotIndex);
                 var disconnected = current with { State = GamepadSlotState.Disconnected, LastPacketUtc = nowUtc, PacketsPerSecond = 0 };
                 _slots[frame.SlotIndex] = disconnected;
                 return new SlotFrameDecision(true, disconnected, GamepadInputState.Neutral, ZeroRumble: true);
@@ -149,37 +156,38 @@ public sealed class GamepadSlotRouter
 
             if (!_ppsWindows.TryGetValue(frame.SlotIndex, out var win))
             {
-                win = new PpsWindow { WindowStartUtc = nowUtc, Count = 0, LastPps = 0 };
+                win = new PpsWindow { WindowStart = elapsed, Count = 0, LastPps = 0 };
                 _ppsWindows[frame.SlotIndex] = win;
             }
             if (frame.MessageType == GamepadUdpMessageType.State)
                 win.Count++;
-            var windowElapsedSec = (nowUtc - win.WindowStartUtc).TotalSeconds;
+            var windowElapsedSec = (elapsed - win.WindowStart).TotalSeconds;
             if (windowElapsedSec >= 1.0)
             {
                 win.LastPps = Math.Round(win.Count / windowElapsedSec, 1);
                 win.Count = 0;
-                win.WindowStartUtc = nowUtc;
+                win.WindowStart = elapsed;
             }
 
             var nextState = current.State == GamepadSlotState.Conflict ? GamepadSlotState.Conflict : GamepadSlotState.Active;
             var updated = current with { State = nextState, LastPacketUtc = nowUtc, PacketsPerSecond = win.LastPps };
             _slots[frame.SlotIndex] = updated;
+            _lastReceived[frame.SlotIndex] = elapsed;
             return new SlotFrameDecision(true, updated, frame.State, ZeroRumble: false);
         }
     }
 
-    public IReadOnlyList<int> EvaluateDeadManTimeouts(DateTimeOffset nowUtc)
+    public IReadOnlyList<int> EvaluateDeadManTimeouts(TimeSpan elapsed)
     {
         lock (_gate)
         {
             var timedOutSlots = new List<int>();
             foreach (var (slotIndex, status) in _slots.ToList())
             {
-                if (status.State != GamepadSlotState.Active || status.LastPacketUtc is null)
+                if (status.State != GamepadSlotState.Active || !_lastReceived.TryGetValue(slotIndex, out var lastReceived))
                     continue;
 
-                var elapsedMs = (nowUtc - status.LastPacketUtc.Value).TotalMilliseconds;
+                var elapsedMs = (elapsed - lastReceived).TotalMilliseconds;
                 if (elapsedMs > status.Config.DeadManTimeoutMs)
                 {
                     _slots[slotIndex] = status with { State = GamepadSlotState.Disconnected, PacketsPerSecond = 0 };

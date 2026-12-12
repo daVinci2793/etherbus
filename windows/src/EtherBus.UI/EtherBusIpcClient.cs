@@ -29,8 +29,17 @@ public sealed class EtherBusIpcClient
     public Task<Result<JsonElement>> DetachPortAsync(int port, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.DetachPort, new DetachPortPayload(port), ct);
 
-    public Task<Result<SavedFavorite>> SaveFavoriteAsync(SavedFavorite favorite, CancellationToken ct = default) =>
-        SendAsync<SavedFavorite>(IpcCommands.SaveFavorite, favorite, ct);
+    public Task<Result<FavoriteSaveResponse>> SaveFavoriteAsync(SavedFavorite favorite, CancellationToken ct = default) =>
+        SendAsync<FavoriteSaveResponse>(IpcCommands.SaveFavorite, favorite, ct);
+
+    public Task<Result<ControlIdentity>> InspectControlIdentityAsync(string host, CancellationToken ct = default) =>
+        SendAsync<ControlIdentity>(IpcCommands.InspectControlIdentity, new QueryHostPayload(host), ct);
+
+    public Task<Result<PairedHost>> PairHostAsync(PairHostPayload payload, CancellationToken ct = default) =>
+        SendAsync<PairedHost>(IpcCommands.PairHost, payload, ct);
+
+    public Task<Result<System.Text.Json.JsonElement>> ForgetHostAsync(ForgetHostPayload payload, CancellationToken ct = default) =>
+        SendAsync<System.Text.Json.JsonElement>(IpcCommands.ForgetHost, payload, ct);
 
     public Task<Result<JsonElement>> RemoveFavoriteAsync(string serverIp, string busId, string? hardwareId = null, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.RemoveFavorite, new RemoveFavoritePayload(serverIp, busId, hardwareId), ct);
