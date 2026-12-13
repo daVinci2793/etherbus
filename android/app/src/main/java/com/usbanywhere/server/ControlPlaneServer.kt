@@ -290,7 +290,7 @@ internal class ControlPlaneServer(
                             if (client is SSLSocket) client.startHandshake()
                             val line =
                                 TcpControlRequestReader.readLine(client, acceptedAtNanos)?.trim()
-                                    ?: ""
+                            if (line.isNullOrEmpty()) return@launch
                             val response =
                                 synchronized(controlMutationLock) {
                                     coroutineContext.ensureActive()
@@ -360,13 +360,20 @@ internal class ControlPlaneServer(
                 controller != null,
             )
         if (denial != null) {
-            if (denial == "UNAUTHORIZED") auth?.reportRejected(address)
+            if (
+                denial == "UNAUTHORIZED" &&
+                    request.command != "VERIFY" &&
+                    auth?.isRecentlyRevokedToken(request.token) != true
+            ) {
+                auth?.reportRejected(address)
+            }
             return controlError(denial, "Use paired TLS control on a private LAN or tunnel")
         }
 
         return when (request.command) {
             "PAIR" -> handlePair(checkNotNull(auth), request.argument, address, controller)
             "UNPAIR" -> handleUnpair(checkNotNull(controller))
+            "VERIFY" -> JSONObject().put("status", "OK").toString()
             "LIST" -> handleList()
             "SET_GAMEPAD_SLOTS" ->
                 handleSetGamepadSlots(request.argument, address, checkNotNull(controller))

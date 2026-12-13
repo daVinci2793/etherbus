@@ -123,6 +123,22 @@ internal sealed class ServiceSnapshotStore
 
     public void RecordDiscoveredHost(DiscoveredHost host) => _hosts[host.ServerIp] = host;
 
+    public bool RemoveDiscoveredHost(string serverIp) => _hosts.TryRemove(serverIp, out _);
+
+    public void ReplaceDiscoveredHosts(IEnumerable<DiscoveredHost> hosts)
+    {
+        var updated = new Dictionary<string, DiscoveredHost>(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in hosts)
+            updated[host.ServerIp] = host;
+        foreach (var existingKey in _hosts.Keys)
+        {
+            if (!updated.ContainsKey(existingKey))
+                _hosts.TryRemove(existingKey, out _);
+        }
+        foreach (var kv in updated)
+            _hosts[kv.Key] = kv.Value;
+    }
+
     public Result<bool> SyncHostPolicies(DiscoveredHost host)
     {
         _hosts[host.ServerIp] = host;

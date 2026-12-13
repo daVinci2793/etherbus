@@ -229,19 +229,21 @@ public sealed class GamepadSlotWorker : BackgroundService
                 _hostStatuses.TryRemove(trackedHost, out _);
         }
 
+        var hasAnyPairedHosts = pairedResult.IsSuccess && pairedResult.Value!.Count > 0;
         var workItems = activeGroups.Values
             .Select(g => (g.IdentityKey, g.CandidateHosts, Slots: (IReadOnlyList<GamepadSlotConfig>?)g.Slots))
             .Concat(clearingTargets.Values.Select(c => (c.IdentityKey, c.CandidateHosts, Slots: (IReadOnlyList<GamepadSlotConfig>?)null)))
             .ToArray();
 
         await Task.WhenAll(workItems.Select(item =>
-            SyncIdentityLeaseAsync(item.IdentityKey, item.CandidateHosts, item.Slots, ct))).ConfigureAwait(false);
+            SyncIdentityLeaseAsync(item.IdentityKey, item.CandidateHosts, item.Slots, hasAnyPairedHosts, ct))).ConfigureAwait(false);
     }
 
     private async Task SyncIdentityLeaseAsync(
         string identityKey,
         IReadOnlyList<string> candidateHosts,
         IReadOnlyList<GamepadSlotConfig>? hostSlots,
+        bool hasAnyPairedHosts,
         CancellationToken ct)
     {
         var primaryHost = candidateHosts[0];
@@ -263,28 +265,36 @@ public sealed class GamepadSlotWorker : BackgroundService
 
         try
         {
-            Result<JsonElement> result = Result<JsonElement>.Fail("CONTROL_UNAVAILABLE", "No host candidates available.");
+            Result<JsonElement> result;
             var attemptedHost = primaryHost;
-            foreach (var candidate in candidateHosts)
+            if (!hasAnyPairedHosts)
             {
-                attemptedHost = candidate;
-                result = await _controlClient.SendAsync(candidate, localIp =>
+                result = Result<JsonElement>.Fail("NOT_PAIRED", "Pair this host before changing its policy or gamepad slots.");
+            }
+            else
+            {
+                result = Result<JsonElement>.Fail("CONTROL_UNAVAILABLE", "No host candidates available.");
+                foreach (var candidate in candidateHosts)
                 {
-                    var configHash = GamepadSlotRouter.ComputeSlotSyncHash(localIp, GamepadUdpCodec.DefaultUdpPort, key, orderedSlots);
-                    var payload = JsonSerializer.Serialize(new
+                    attemptedHost = candidate;
+                    result = await _controlClient.SendAsync(candidate, localIp =>
                     {
-                        targetIp = localIp,
-                        udpPort = GamepadUdpCodec.DefaultUdpPort,
-                        keyBase64 = keyB64,
-                        configHash,
-                        leaseTtlMs = LeaseTtlMs,
-                        bindings
-                    }, LeaseJsonOptions);
-                    return $"SET_GAMEPAD_SLOTS {payload}";
-                }, ct).ConfigureAwait(false);
+                        var configHash = GamepadSlotRouter.ComputeSlotSyncHash(localIp, GamepadUdpCodec.DefaultUdpPort, key, orderedSlots);
+                        var payload = JsonSerializer.Serialize(new
+                        {
+                            targetIp = localIp,
+                            udpPort = GamepadUdpCodec.DefaultUdpPort,
+                            keyBase64 = keyB64,
+                            configHash,
+                            leaseTtlMs = LeaseTtlMs,
+                            bindings
+                        }, LeaseJsonOptions);
+                        return $"SET_GAMEPAD_SLOTS {payload}";
+                    }, ct).ConfigureAwait(false);
 
-                if (result.IsSuccess || result.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE"))
-                    break;
+                    if (result.IsSuccess || result.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE"))
+                        break;
+                }
             }
 
             if (hostSlots is not null)

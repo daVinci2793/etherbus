@@ -110,13 +110,32 @@ public sealed class NamedPipeIpcServer
 
                         var hostRes = await _backend.QueryHostAsync(payload.ServerIp, ct).ConfigureAwait(false);
                         if (!hostRes.IsSuccess)
+                        {
+                            var validatedHost = DeviceLifecycleEngine.ValidateHostAddress(payload.ServerIp);
+                            if (validatedHost.IsSuccess)
+                                _snapshotStore.RemoveDiscoveredHost(validatedHost.Value!);
                             return Fail(req.RequestId, hostRes.ErrorCode, hostRes.ErrorMessage);
+                        }
 
                         var synced = _snapshotStore.SyncHostPolicies(hostRes.Value!);
                         if (!synced.IsSuccess)
                             return Fail(req.RequestId, synced.ErrorCode, synced.ErrorMessage);
 
                         return Ok(req.RequestId, hostRes.Value!);
+                    }
+
+                case IpcCommands.RemoveHost:
+                    {
+                        var payload = Deserialize<QueryHostPayload>(req.PayloadJson);
+                        if (payload is null)
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "RemoveHost payload is required.");
+
+                        var validatedHost = DeviceLifecycleEngine.ValidateHostAddress(payload.ServerIp);
+                        if (!validatedHost.IsSuccess)
+                            return Fail(req.RequestId, validatedHost.ErrorCode, validatedHost.ErrorMessage);
+
+                        var removed = _snapshotStore.RemoveDiscoveredHost(validatedHost.Value!);
+                        return Ok(req.RequestId, new { removed });
                     }
 
                 case IpcCommands.AttachDevice:
@@ -232,6 +251,12 @@ public sealed class NamedPipeIpcServer
                         return result.IsSuccess ? Ok(req.RequestId, result.Value!) : Fail(req.RequestId, result.ErrorCode, result.ErrorMessage);
                     }
 
+                case IpcCommands.VerifyPairedHosts:
+                    {
+                        var result = await _controlClient.VerifyPairedHostsAsync(ct).ConfigureAwait(false);
+                        return result.IsSuccess ? Ok(req.RequestId, result.Value!) : Fail(req.RequestId, result.ErrorCode, result.ErrorMessage);
+                    }
+
                 case IpcCommands.RemoveFavorite:
                     {
                         var payload = Deserialize<RemoveFavoritePayload>(req.PayloadJson);
@@ -273,6 +298,7 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.ScanLan:
                     {
                         var scanRes = await _lanDiscovery.ScanAsync(ct).ConfigureAwait(false);
+                        var discovered = new System.Collections.Concurrent.ConcurrentBag<DiscoveredHost>();
                         using var gate = new SemaphoreSlim(8, 8);
                         await Task.WhenAll(scanRes.DiscoveredHosts.Select(async ip =>
                         {
@@ -283,7 +309,7 @@ public sealed class NamedPipeIpcServer
                                 hostCts.CancelAfter(TimeSpan.FromSeconds(3));
                                 var hostRes = await _backend.QueryHostAsync(ip, hostCts.Token).ConfigureAwait(false);
                                 if (hostRes.IsSuccess)
-                                    _snapshotStore.RecordDiscoveredHost(hostRes.Value!);
+                                    discovered.Add(hostRes.Value!);
                             }
                             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                             {
@@ -294,6 +320,7 @@ public sealed class NamedPipeIpcServer
                                 gate.Release();
                             }
                         })).ConfigureAwait(false);
+                        _snapshotStore.ReplaceDiscoveredHosts(discovered);
                         return Ok(req.RequestId, scanRes);
                     }
 

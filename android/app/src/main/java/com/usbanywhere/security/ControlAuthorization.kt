@@ -33,6 +33,7 @@ class ControlAuthorization private constructor(context: Context) {
     private val preferences =
         context.getSharedPreferences("etherbus_control_authorization", Context.MODE_PRIVATE)
     private var entries = load()
+    private val revokedDigests = LinkedHashSet<String>()
     private val mutableControllers = MutableStateFlow(entries.map { it.controller })
     val controllers = mutableControllers.asStateFlow()
     private val mutableRejection = MutableStateFlow("")
@@ -79,7 +80,29 @@ class ControlAuthorization private constructor(context: Context) {
 
     @Synchronized
     fun revoke(id: String) {
+        val removed = entries.filter { it.controller.id == id }
         save(entries.filterNot { it.controller.id == id })
+        removed.forEach {
+            if (revokedDigests.size >= 64) {
+                revokedDigests.iterator().let { iter ->
+                    if (iter.hasNext()) {
+                        iter.next()
+                        iter.remove()
+                    }
+                }
+            }
+            revokedDigests.add(it.digest)
+        }
+        mutableRejection.value = ""
+    }
+
+    @Synchronized
+    fun isRecentlyRevokedToken(token: String?): Boolean {
+        if (token == null || !token.matches(Regex("[0-9a-f]{32}"))) return false
+        val candidate = digest(token).toByteArray(Charsets.US_ASCII)
+        return revokedDigests.any {
+            MessageDigest.isEqual(candidate, it.toByteArray(Charsets.US_ASCII))
+        }
     }
 
     @Synchronized
@@ -90,6 +113,11 @@ class ControlAuthorization private constructor(context: Context) {
                 "Unpaired control request from $address. Pair this PC to allow changes."
             lastRejectionAt = now
         }
+    }
+
+    @Synchronized
+    fun clearRejection() {
+        mutableRejection.value = ""
     }
 
     private fun load(): List<Entry> {

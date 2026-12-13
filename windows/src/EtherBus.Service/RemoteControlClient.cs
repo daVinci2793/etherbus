@@ -63,12 +63,46 @@ public sealed class RemoteControlClient(ControlCredentialStore credentials)
             Result<JsonElement>.Fail(result.ErrorCode, result.ErrorMessage);
     }
 
+    public async Task<Result<IReadOnlyList<PairedHost>>> VerifyPairedHostsAsync(CancellationToken ct)
+    {
+        var listed = credentials.List();
+        if (!listed.IsSuccess || listed.Value!.Count == 0)
+            return listed;
+
+        using var gate = new SemaphoreSlim(4, 4);
+        await Task.WhenAll(listed.Value.Select(async paired =>
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                foreach (var alias in paired.Hosts)
+                {
+                    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    probeCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                    var probe = await SendAsync(alias, _ => "VERIFY", probeCts.Token).ConfigureAwait(false);
+                    if (probe.IsSuccess || probe.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE"))
+                        break;
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Offline or slow host retains its local pairing safely.
+            }
+            finally
+            {
+                gate.Release();
+            }
+        })).ConfigureAwait(false);
+
+        return credentials.List();
+    }
+
     public async Task<Result<bool>> ForgetAsync(ForgetHostPayload payload, CancellationToken ct)
     {
         if (!payload.LocalOnly)
         {
             var revoked = await SendAsync(payload.Host, _ => "UNPAIR", ct).ConfigureAwait(false);
-            if (!revoked.IsSuccess && revoked.ErrorCode != "UNAUTHORIZED")
+            if (!revoked.IsSuccess && revoked.ErrorCode is not ("UNAUTHORIZED" or "NOT_PAIRED"))
                 return Result<bool>.Fail(revoked.ErrorCode, revoked.ErrorMessage);
         }
         return credentials.Forget(payload.Host.Trim());
@@ -135,9 +169,13 @@ public sealed class RemoteControlClient(ControlCredentialStore credentials)
             var body = document.RootElement;
             var status = body.GetProperty("status").GetString();
             if (status != "OK")
+            {
+                if (status == "UNAUTHORIZED" && credential is not null)
+                    credentials.ForgetIfTokenMatches(credential.Fingerprint, credential.Token);
                 return Result<Exchange>.Fail(status == "UNAUTHORIZED" ? "UNAUTHORIZED" : "CONTROL_DENIED",
                     status == "UNAUTHORIZED" ? "Pairing was revoked or is missing. Pair this PC again." :
                     "Host rejected the request. Check pairing, export permissions and gamepad lease ownership on Android.");
+            }
             if (credential is not null && !credential.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
             {
                 var saved = credentials.TryAddHostAlias(credential.Fingerprint, credential.Token, host);

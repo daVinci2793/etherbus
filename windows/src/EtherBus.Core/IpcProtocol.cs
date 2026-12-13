@@ -16,6 +16,7 @@ public static class IpcCommands
     public const string GetHealth = "GetHealth";
     public const string GetSnapshot = "GetSnapshot";
     public const string QueryHost = "QueryHost";
+    public const string RemoveHost = "RemoveHost";
     public const string AttachDevice = "AttachDevice";
     public const string DetachPort = "DetachPort";
     public const string DetachAll = "DetachAll";
@@ -32,6 +33,7 @@ public static class IpcCommands
     public const string PairHost = "PairHost";
     public const string ForgetHost = "ForgetHost";
     public const string ListPairedHosts = "ListPairedHosts";
+    public const string VerifyPairedHosts = "VerifyPairedHosts";
 }
 
 public sealed record IpcRequest(

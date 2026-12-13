@@ -213,6 +213,38 @@ public sealed class RemoteControlTests
         Assert.Empty(host.ProvisionedBindings.Last());
     }
 
+    [Fact]
+    public async Task UnauthorizedResponseOverPinnedTls_AutomaticallyForgetsMatchingCredentialAndPreservesRotatedToken()
+    {
+        await using var host = new TlsHost();
+        Assert.True((await host.Pair()).IsSuccess);
+        Assert.Single(host.Store.List().Value!);
+
+        host.Revoked = true;
+        var rejected = await host.Client.SendAsync("127.0.0.1", _ => "LIST", CancellationToken.None);
+        Assert.False(rejected.IsSuccess);
+        Assert.Equal("UNAUTHORIZED", rejected.ErrorCode);
+        Assert.Empty(host.Store.List().Value!);
+
+        // Re-pair with a fresh token and verify ForgetIfTokenMatches ignores a stale token.
+        host.Revoked = false;
+        Assert.True((await host.Pair()).IsSuccess);
+        var staleForget = host.Store.ForgetIfTokenMatches(host.Fingerprint, new string('0', 32));
+        Assert.True(staleForget.IsSuccess);
+        Assert.False(staleForget.Value);
+        Assert.Single(host.Store.List().Value!);
+
+        // VerifyPairedHostsAsync clears a host when the peer reports UNAUTHORIZED, even with 0 gamepad slots.
+        var stillValid = await host.Client.VerifyPairedHostsAsync(CancellationToken.None);
+        Assert.True(stillValid.IsSuccess);
+        Assert.Single(stillValid.Value!);
+
+        host.Revoked = true;
+        var afterRevoke = await host.Client.VerifyPairedHostsAsync(CancellationToken.None);
+        Assert.True(afterRevoke.IsSuccess);
+        Assert.Empty(afterRevoke.Value!);
+    }
+
     private sealed class ManualClock : TimeProvider
     {
         internal long Timestamp;

@@ -126,6 +126,22 @@ public sealed class ControlCredentialStore(ServiceStateStore stateStore)
         }
     }
 
+    internal Result<bool> ForgetIfTokenMatches(string fingerprint, string expectedToken)
+    {
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess) return Result<bool>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            var list = loaded.Value!;
+            var removed = list.RemoveAll(c =>
+                string.Equals(c.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(c.Token, expectedToken, StringComparison.Ordinal));
+            if (removed == 0) return Result<bool>.Ok(false);
+            var saved = Write(list);
+            return saved.IsSuccess ? Result<bool>.Ok(true) : Result<bool>.Fail(saved.ErrorCode, saved.ErrorMessage);
+        }
+    }
+
     private Result<List<ControlCredential>> Load()
     {
         try
