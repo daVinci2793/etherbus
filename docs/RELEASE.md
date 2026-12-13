@@ -65,10 +65,19 @@ availability depends on the GitHub plan and must be confirmed before publication
 Attestations establish build provenance; Windows Authenticode and APT signing are
 separate work tracked in Spec 003.
 
+Release publication runs the Windows formatting and custom-action checks, Linux
+portable tests and Debian package/IPC checks, and Android Spotless and lint gates
+on the exact release commit before uploading assets. Publication uses a
+tag-scoped concurrency group and re-checks the tag commit SHA and draft status
+immediately before upload.
+
 Actions are pinned to verified commit SHAs. Dependabot proposes updates for Actions,
-NuGet, Gradle and container images. CodeQL builds C#, Kotlin and the JNI bridge
-separately; private repositories must enable the required Code Security capability
-and set `ENABLE_CODEQL=true`. Public repositories run it automatically.
+NuGet (including `packaging/windows/CustomActions`), Gradle and container images.
+CodeQL builds C#, Kotlin and the JNI bridge separately; repositories must switch
+from GitHub Code Scanning Default Setup to Advanced Setup before enabling this
+workflow so SARIF uploads do not collide. Private repositories also enable the
+required Code Security capability and set `ENABLE_CODEQL=true`; public
+repositories run it automatically.
 
 References: [GitHub attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
 and [compiled-language CodeQL](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/codeql-for-compiled-languages).

@@ -11,6 +11,7 @@ updates:
     directories:
       - /windows
       - /packaging/windows
+      - /packaging/windows/CustomActions
     schedule:
       interval: weekly
     groups:

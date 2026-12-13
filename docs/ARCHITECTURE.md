@@ -49,9 +49,9 @@ Mirrors the same **Functional Core, Imperative Shell** architecture as `.NET`:
 - **`android:core` (`com.etherbus.core`, pure Kotlin JVM library)**: Zero `android.*` imports on its compile classpath. Contains `CoreResult<T>`, `GamepadLeaseReducer` (idempotent `NOOP_RENEW`, 35s TTL expiry, `FR-010` serial-number disambiguation), `GamepadUdpCodec` (HMAC-SHA256 56-byte input / 36-byte rumble), `XInputReportParser` (20-byte report decoder + stale held-input neutralization predicate), and `UsbStoragePolicy`.
 - **`android:app` (application ID `com.etherbus.android`, imperative Android shell)**:
   - **Explicit Dependency Wiring (`AppContainer`)** and structured concurrency (`SupervisorJob` / `lifecycleScope` cancelled cleanly in `onDestroy()`).
-  - **Atomic USB Handle Ownership**: `UsbHostManager.tryAcquireExclusiveDevice` coordinates raw USB/IP and persistent gamepad users. Unshare and detach notify the owner; connection-identity-checked release protects newer attachments.
-  - **Ordered USB/IP Teardown**: native sessions own a duplicate descriptor. Shutdown cancels work, waits for control transfers and the reaper, closes the Android connection, then destroys native state. Slow shutdown retains ownership until cleanup can finish safely. Submit and unlink responses share one serialization gate.
-  - **Bounded Network Work**: Read-only TCP `3241` and paired TLS `3246` share 32 client permits, an 8 KiB request limit and a 2.5-second deadline. USB/IP accepts 16 clients, bounds partial frames to 5 seconds, and limits pending data to 8 MiB per session. Each session queues at most 32 control transfers.
+  - **Atomic USB Handle Ownership**: `DeviceOwnershipCoordinator` inside `UsbHostManager` coordinates raw USB/IP (`RAW_USBIP`) and persistent gamepad (`GAMEPAD_SLOT`) ownership atomically. Gamepad leases preempt matching raw USB/IP owners, `GamepadStreamOrchestrator` awaits old stream handle release before reconfiguration restarts, and serial-aware share policy re-evaluates identical devices once permission reveals their serial number.
+  - **Ordered USB/IP Teardown**: `UrbSession` (backed by `ControlTransferRunner`, `IsochronousTransferCodec`, and `UsbDescriptorHelper`) owns a duplicate descriptor. Shutdown cancels work, waits for control transfers and the reaper, closes the Android connection, then destroys native state. Unlinked control transfers are purged immediately from the 32-slot bounded executor queue. Submit and unlink responses share one serialization gate.
+  - **Bounded Network Work**: `ControlPlaneServer` hosts read-only TCP `3241`, paired TLS `3246`, and UDP discovery, sharing 32 client permits, an 8 KiB request limit, and a 2.5-second deadline. Ports `3241` and `3246` are reserved from the USB/IP port setting, explicit bind addresses fail closed without widening to `0.0.0.0`, and TLS listener errors surface in `STATUS` and the TV UI. USB/IP accepts 16 clients, bounds partial frames to 5 seconds, and limits pending data to 8 MiB per session.
   - **Storage Policy**: Each current attachment needs explicit local storage approval. Every listing and acquisition path checks current identity and policy.
   - **Updates**: SHA-256-verified APKs are handed to Android's package installer after local permission is granted; installer handoff and permission failures have distinct UI states.
   - **10-Foot Material 3 TV UI**: Clean 3-tab Left `NavigationRail` (`Server`, `Gamepad`, `Settings`), high-density horizontal device cards, `.tvFocusRing()` on every interactive element, live read-only Persistent Virtual Gamepads telemetry view, and NN/g two-tier Progressive Disclosure on Settings.
@@ -66,11 +66,21 @@ holder with deterministic decisions, rather than an immutable reducer: it owns
 at most four slot cursors and receives both elapsed time and UTC observations.
 Native handles, socket ownership and persistence stay in service adapters.
 
+On .NET, `IpcTransportListener` owns the Windows Named Pipe and Linux Unix Domain
+Socket accept loops (keeping an owned listener open across client saturation and
+bounding per-command dispatch), `ServiceSnapshotStore` manages thread-safe
+snapshot and normalized slot state, and `NamedPipeIpcServer` routes IPC commands.
+`GamepadSlotWorker` groups paired Android leases by certificate fingerprint and
+delegates rate-limited, order-preserving rumble transmission to `RumbleDispatcher`,
+which serializes limiter decisions, UDP sends, and ownership revocation under one
+lock. `EtherBus.UI` splits sidecar lifecycle into `SidecarManager` and view logic
+into focused partial files (`MainWindow.Devices.cs`, `MainWindow.Gamepads.cs`,
+`MainWindow.Settings.cs`).
+
 The worker serializes native remounts, incoming frames and neutralization through
 one routing semaphore. Slow TLS renewals use a separate configuration semaphore.
-A short rumble-send lock orders sequence allocation, UDP sends and ownership
-revocation, and never waits for a native call. This bounds coordination without
-introducing an actor framework or allocating a new slot graph for every report.
+This bounds coordination without introducing an actor framework or allocating a
+new slot graph for every report.
 
 Desktop polling remains a bounded request/response path. Content versions skip
 unchanged visual trees, pending edits retain focus, and expensive probes are

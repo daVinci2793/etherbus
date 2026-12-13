@@ -167,6 +167,23 @@ recovery and hosted release gates remain separate.
   verification of one frame costs 0.83 µs on the acceptance PC, about 0.08% of
   one core at 1,000 frames per second. Its 16-byte tag adds 0.13 µs of
   serialization time per frame at 1 Gbit/s.
+- Second-pass remediation and structural hardening on `feature/audit-remediation`
+  resolved additional edge-case defects and split oversized imperative shells:
+  `.NET` IPC transport, snapshot state, and rumble dispatch were extracted from
+  `NamedPipeIpcServer` and `GamepadSlotWorker`; `MainWindow.xaml.cs` was split
+  into `SidecarManager`, `UiElementFactory`, and partial view files; Android
+  discovery/control listeners, ownership coordination, stream orchestration, and
+  URB helpers were extracted from `UsbIpServerService` and `UrbSession`. Local
+  verification on the final worktree passes 112 Windows `.NET` tests, 107 Linux
+  container `.NET` tests, 78 Android JVM tests, `dev.ps1 style-check` (dotnet
+  format, Spotless, Android lint), 0-warning `.NET` Release + ReadyToRun
+  publish, `Test-DesktopLifecycle.ps1` (6/6 immediate and polling closes with
+  exit zero), WiX v5 MSI build/ICE validation, Debian `shellcheck`/`lintian`/
+  `systemd-analyze` checks, live Linux Unix IPC authorization smoke, native
+  Android debug APK assembly, and Android TV API 36 emulator instrumentation
+  (`ControlTlsIdentityTest` and `AppNavigationTest`). Re-running Windows MSI
+  installation/rollback acceptance and remaining physical hardware checks
+  remains required before release.
 
 ## Implementation decisions
 

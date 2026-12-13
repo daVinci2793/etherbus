@@ -55,11 +55,14 @@ Administrator-authored configuration belongs under `/etc/etherbus`. Mutable
 in the control group does not grant direct key access.
 
 Startup copies legacy state and keys from `/etc/etherbus` before constructing the
-gamepad worker. Existing destination files must match during migration. Conflicts
-stop startup and preserve both copies for administrator recovery. A completion
-record prevents old state from replacing subsequent changes and rejects missing
-migrated files. Non-root state moves from `$XDG_CONFIG_HOME/etherbus` to
-`$XDG_STATE_HOME/etherbus`, with the usual `~/.config` and `~/.local/state` defaults.
+gamepad worker, tightening writable legacy secret files to mode `0600` when the
+source mount permits it. Existing destination files must match during migration.
+Conflicts stop startup and preserve both copies for administrator recovery. The
+completion record stores each migrated filename and its SHA-256 digest so
+subsequent startups reject missing migrated files and detect post-migration edits
+made to `/etc/etherbus` after a downgrade. Non-root state moves from
+`$XDG_CONFIG_HOME/etherbus` to `$XDG_STATE_HOME/etherbus`, with the usual
+`~/.config` and `~/.local/state` defaults.
 
 Legacy source copies remain available for rollback. They are a migration-time
 backup: a downgrade requires stopping EtherBus and deliberately restoring the
@@ -72,19 +75,24 @@ Docker deployments must persist `/var/lib/etherbus`. During upgrade, mount the o
 ## Service and package checks
 
 Remote gamepad and policy changes require [control pairing](CONTROL-PAIRING.md).
-Use `etherbus-service --pair HOST` through the authorized local socket, compare
-the full Android fingerprint, then enter the code on standard input. The
-`--list-paired`, `--unpair HOST` and `--forget-local HOST` commands manage the
-service's credentials without exposing them.
+The Debian package installs `/usr/bin/etherbus-service` as a wrapper around
+`/usr/lib/etherbus/EtherBus.Service`. Use `etherbus-service --pair HOST` through
+the authorized local socket, compare the full Android fingerprint, then enter the
+code on standard input. The `--list-paired`, `--unpair HOST` and
+`--forget-local HOST` commands manage the service's credentials without exposing
+them.
 
 The unit preserves writable USB/IP connection records in `/run/vhci_hcd`.
-Tmpfiles creates that directory; it survives daemon restarts so already-attached
-ports remain identifiable. The systemd sandbox leaves USB sysfs and `/dev/uinput`
-available and permits netlink for network-interface discovery.
+Tmpfiles creates that directory via basename `etherbus.conf` so administrator
+overrides in `/etc/tmpfiles.d/etherbus.conf` take precedence; it survives daemon
+restarts so already-attached ports remain identifiable. The systemd sandbox leaves
+USB sysfs and `/dev/uinput` available and permits netlink for network-interface
+discovery.
 
-Maintainer scripts preserve administrator disablement and use Debian's
-`deb-systemd-invoke` policy checks. Purging removes EtherBus configuration/state
-but retains the system group and USB/IP runtime records.
+Maintainer scripts preserve administrator disablement, guard optional systemd
+helpers in `postrm` so removal and purge rely solely on Essential packages, and
+use Debian's `deb-systemd-invoke` policy checks. Purging removes EtherBus
+configuration/state but retains the system group and USB/IP runtime records.
 
 `dev.ps1 linux-docker-test` runs portable .NET tests and checks root-service IPC
 from a supplementary group member and an unrelated user. It also checks socket

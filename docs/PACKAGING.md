@@ -48,10 +48,13 @@ service installers:
 .\Uninstall-EtherBus.ps1
 ```
 
-Both wrappers accept `-Quiet` and `-WhatIf`. Windows Installer requests elevation.
-Exit `3010` means success with a required restart; `/norestart` and the package's
-default reboot suppression leave the timing to the administrator. MSI uses Restart
-Manager for files in use, rather than terminating every process with the same name.
+Both wrappers accept `-Quiet` and `-WhatIf`; `Install-EtherBus.ps1` also accepts
+`-ExpectedSha256` and `-AllowUnsigned`, verifies Authenticode signatures when
+present, and holds a read-only handle on the MSI across verification and
+execution. Windows Installer requests elevation. Exit `3010` means success with a
+required restart; `/norestart` and the package's default reboot suppression leave
+the timing to the administrator. MSI uses Restart Manager for files in use, rather
+than terminating every process with the same name.
 
 On a Windows desktop, check clean startup and shutdown against the installed or
 published UI before hardware acceptance:
@@ -80,16 +83,26 @@ rollback. Placing a rollback action before an early `RemoveExistingProducts`
 would violate ICE63's execution-script restriction.
 
 The advertised shortcut is created after old-product removal so an old feature's
-uninstall cannot remove the replacement shortcut. The prior firewall rule is
-renamed and disabled during the transaction, preserving its complete native
-configuration for rollback. On success its disabled backup is removed; a failed
-backup cleanup is logged without re-enabling the old broad rule.
+uninstall cannot remove the replacement shortcut. Setup requires Windows
+Installer rollback to be enabled (`NOT RollbackDisabled`) and resolves
+`INSTALLFOLDER` before costing. Both installer-managed firewall rules (Private
+and Domain) are renamed and disabled during component installation, preserving
+their complete native configurations for rollback. On commit, each live
+replacement rule is verified before its disabled backup is removed, and orphaned
+disabled backups with valid live replacements are cleaned idempotently on the
+next run.
 
-Both maintenance invocations verify the installed helper against the SHA-256
-bound from the MSI payload and hold a read-only file handle through execution.
-A locked or same-version stale binary fails setup rather than running an older
-installer protocol. First-party executable versions must increase with each
-published release.
+Maintenance validates `%ProgramFiles%\EtherBus` and its `drivers` subdirectory for
+trusted ownership, absence of reparse points, and non-admin write denial, and
+hardens both `%ProgramData%\EtherBus` and pre-existing sensitive state files to
+`SYSTEM` + `Administrators` only. Driver setup verifies pinned SHA-256 digests
+and holds read-only handles on `EtherBus.Service.exe`, `devnode.exe`, and the
+`usbip2_ude.{inf,sys,cat}` files through execution. Pending driver reboot state
+lives in a volatile HKLM registry key so pre-reboot repairs preserve exit `3010`
+and Windows clears the marker automatically after restart. A locked or
+same-version stale binary fails setup rather than running an older installer
+protocol. First-party executable versions must increase with each published
+release.
 
 Uninstallation removes MSI-owned application files, the service, shortcut and
 firewall rules. `%ProgramData%\EtherBus` and installed device-driver packages remain
