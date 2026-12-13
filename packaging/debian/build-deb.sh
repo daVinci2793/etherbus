@@ -18,6 +18,7 @@ trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p \
   "$STAGE/DEBIAN" \
+  "$STAGE/usr/bin" \
   "$STAGE/usr/lib/etherbus" \
   "$STAGE/usr/lib/systemd/system" \
   "$STAGE/usr/lib/tmpfiles.d" \
@@ -25,10 +26,15 @@ mkdir -p \
   "$STAGE/usr/share/doc/$PKG_NAME" \
   "$OUT_DIR"
 
-# 1. Install FHS binaries (strip debug PDBs) & merged-/usr systemd unit
+# 1. Install FHS binaries (strip debug PDBs), CLI wrapper & merged-/usr systemd unit
 cp -a "$PUBLISH_DIR"/. "$STAGE/usr/lib/etherbus/"
 rm -f "$STAGE/usr/lib/etherbus/"*.pdb
 chmod 0755 "$STAGE/usr/lib/etherbus/EtherBus.Service"
+cat <<'EOF' > "$STAGE/usr/bin/etherbus-service"
+#!/bin/sh
+exec /usr/lib/etherbus/EtherBus.Service "$@"
+EOF
+chmod 0755 "$STAGE/usr/bin/etherbus-service"
 install -m 0644 "$SCRIPT_DIR/etherbus.service" "$STAGE/usr/lib/systemd/system/etherbus.service"
 install -m 0644 "$SCRIPT_DIR/etherbus.tmpfiles" "$STAGE/usr/lib/tmpfiles.d/etherbus.conf"
 install -m 0644 "$SCRIPT_DIR/etherbus.modules" "$STAGE/usr/lib/modules-load.d/etherbus.conf"

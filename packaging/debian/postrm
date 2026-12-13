@@ -2,15 +2,19 @@
 set -e
 case "$1" in
     remove)
-        deb-systemd-helper mask etherbus.service >/dev/null || true
+        if [ -x "$(command -v deb-systemd-helper)" ]; then
+            deb-systemd-helper mask etherbus.service >/dev/null || true
+        fi
         ;;
     purge)
-        deb-systemd-helper purge etherbus.service >/dev/null || true
-        deb-systemd-helper unmask etherbus.service >/dev/null || true
+        if [ -x "$(command -v deb-systemd-helper)" ]; then
+            deb-systemd-helper purge etherbus.service >/dev/null || true
+            deb-systemd-helper unmask etherbus.service >/dev/null || true
+        fi
         rm -rf /var/lib/etherbus /etc/etherbus /run/etherbus
         ;;
 esac
-if [ -d /run/systemd/system ]; then
-    systemctl --system daemon-reload
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl --system daemon-reload >/dev/null || true
 fi
 exit 0

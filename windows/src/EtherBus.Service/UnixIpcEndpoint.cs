@@ -111,28 +111,58 @@ internal sealed partial class UnixIpcEndpoint
         return (BitConverter.ToUInt32(credentials[4..8]), BitConverter.ToUInt32(credentials[8..12]));
     }
 
-    internal static async Task<NetworkStream> ConnectClientAsync(CancellationToken ct)
+    internal static Task<NetworkStream> ConnectClientAsync(CancellationToken ct)
     {
         uint uid = GetEffectiveUid();
         string[] paths = uid == 0 ? [SystemSocketPath] : [SystemSocketPath, ResolveUserSocketPath()];
-        foreach (string path in paths)
+        return ConnectClientAsync(paths, uid, ct);
+    }
+
+    internal static Task<NetworkStream> ConnectClientAsync(
+        IEnumerable<string> candidatePaths,
+        uint uid,
+        CancellationToken ct) =>
+        ConnectClientAsync(candidatePaths, uid, SystemSocketPath, null, null, ct);
+
+    internal static async Task<NetworkStream> ConnectClientAsync(
+        IEnumerable<string> candidatePaths,
+        uint uid,
+        string systemSocketPath,
+        Func<string, CancellationToken, Task<Socket>>? connectSocket,
+        Func<Socket, uint>? getPeerUid,
+        CancellationToken ct)
+    {
+        foreach (string path in candidatePaths)
         {
-            var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            Socket? socket = null;
             try
             {
-                await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), ct).ConfigureAwait(false);
-                uint expectedUid = path == SystemSocketPath ? 0 : uid;
-                if (GetPeerIdentity(socket).Uid != expectedUid)
+                if (connectSocket is not null)
+                {
+                    socket = await connectSocket(path, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                    await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), ct).ConfigureAwait(false);
+                }
+
+                uint expectedUid = string.Equals(path, systemSocketPath, StringComparison.Ordinal) ? 0 : uid;
+                uint actualUid = getPeerUid is not null ? getPeerUid(socket) : GetPeerIdentity(socket).Uid;
+                if (actualUid != expectedUid)
                     throw new IOException("The IPC server has an unexpected owner.");
                 return new NetworkStream(socket, ownsSocket: true);
             }
-            catch (SocketException ex) when (ex.NativeErrorCode == 2 && path == SystemSocketPath && uid != 0)
+            catch (SocketException ex) when (
+                uid != 0 &&
+                string.Equals(path, systemSocketPath, StringComparison.Ordinal) &&
+                ex.SocketErrorCode is SocketError.AddressNotAvailable or SocketError.ConnectionRefused or SocketError.AccessDenied)
             {
-                socket.Dispose();
+                socket?.Dispose();
             }
             catch
             {
-                socket.Dispose();
+                socket?.Dispose();
                 throw;
             }
         }
