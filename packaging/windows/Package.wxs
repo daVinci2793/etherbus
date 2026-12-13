@@ -20,15 +20,15 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <Property Id="REBOOT" Value="ReallySuppress" />
-    <SetProperty Id="eb_expected_installfolder" Value="[ProgramFiles6432Folder]EtherBus"
+    <SetProperty Id="eb_expected_installfolder" Value="[ProgramFiles64Folder]EtherBus"
                  Before="LaunchConditions" Sequence="both" />
-    <SetProperty Id="eb_expected_installfolder_slash" Value="[ProgramFiles6432Folder]EtherBus\"
+    <SetProperty Id="eb_expected_installfolder_slash" Value="[ProgramFiles64Folder]EtherBus\"
                  Before="LaunchConditions" Sequence="both" />
     <Launch Condition="NOT RollbackDisabled"
             Message="EtherBus setup requires Windows Installer rollback to be enabled." />
     <Launch Condition="NOT INSTALLFOLDER OR INSTALLFOLDER~=eb_expected_installfolder OR INSTALLFOLDER~=eb_expected_installfolder_slash"
             Message="EtherBus must be installed to the protected Program Files\EtherBus directory. Custom INSTALLFOLDER overrides are not supported." />
-    <SetProperty Id="INSTALLFOLDER" Value="[ProgramFiles6432Folder]EtherBus"
+    <SetProperty Id="INSTALLFOLDER" Value="[ProgramFiles64Folder]EtherBus"
                  Before="CostFinalize" Sequence="both" />
     <Property Id="NETFRAMEWORK48_RELEASE">
       <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"
@@ -61,6 +61,15 @@
 
     <WixVariable Id="WixUILicenseRtf" Value="LICENSE.rtf" />
     <ui:WixUI Id="WixUI_Minimal" />
+
+    <UI>
+      <ProgressText Action="StageFirewallRule" Message="Staging Windows Firewall rules..." />
+      <ProgressText Action="RollbackFirewallRule" Message="Restoring previous Windows Firewall rules..." />
+      <ProgressText Action="CommitFirewallRule" Message="Finalizing Windows Firewall rules..." />
+      <ProgressText Action="InstallUsbIpDriver" Message="Installing USB/IP virtual host controller driver..." />
+      <ProgressText Action="ConfigureService" Message="Configuring EtherBus Windows Service..." />
+      <ProgressText Action="RollbackServiceConfiguration" Message="Restoring previous EtherBus Service configuration..." />
+    </UI>
 
     <Binary Id="InstallationActions" SourceFile="$(var.EtherBus.CustomActions.TargetDir)EtherBus.CustomActions.CA.dll" />
     <Property Id="RollbackServiceConfiguration" Hidden="yes" />
