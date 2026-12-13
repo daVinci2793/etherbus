@@ -22,7 +22,7 @@ recovery and hosted release gates remain separate.
 | 3 | P1 | Silent-host reconnect isolation | Verified | Internal timeout fallback, explicit failed snapshots, and per-favorite error boundaries implemented. |
 | 4 | P1 | Android USB descriptor ownership | External | Worker-coordinated unshare/detach, shared raw/gamepad ownership, and deferred cleanup retain handles until users stop; physical-device teardown remains external. |
 | 5 | P1 | Protected service state | Verified | Upgrade and both startup-mode repairs preserve private machine state. The protected root is SYSTEM-owned, existing files retain trusted Administrators ownership, and non-elevated reads of state and key are denied. |
-| 6 | P1 | Bounded SCM recovery | Partial | Native query confirms restart after five seconds, restart after five seconds, then NONE, with a one-day reset. A single controlled process failure recovered in 5.42 seconds with both slots ready. Full retry exhaustion belongs on a disposable target. |
+| 6 | P1 | Bounded SCM recovery | Verified | Native query confirms restart after five seconds, restart after five seconds, then NONE, with a one-day reset. Verified on both the main PC (single recovery in 5.42 s) and a disposable Windows 11 IoT Enterprise LTSC VM (strikes 1 and 2 recovered automatically in ~6 s; strike 3 exhausted the budget and stayed Stopped). |
 | 7 | P1 | Serialized gamepad backend lifetimes | Verified | Both adapters serialize complete operations; HIDMaestro caches its report writer, uinput owns a SafeHandle, and frame failures are rate-limited warnings. Fake-device concurrency tests pass. |
 | 8 | P1 | USB/IP unlink ordering | External | Pending transitions and responses serialized; deterministic JVM regression passes; hardware conformance pending. |
 | 9 | P1 | Bounded Android network work | Verified | TCP 3241 and TLS 3246 share 32 clients, 8 KiB/2.5 s requests. USB/IP: 16 clients, 5 s frames, 32 queued controls, 8 MiB data-URB budget. Per-run socket ownership closes blocked clients and rejects late sockets after stop. JVM regressions, native APK and lint pass. |
@@ -38,7 +38,7 @@ recovery and hosted release gates remain separate.
 | 19 | P2 | Maintainer-specific defaults | Verified | Product host fields start empty and point to discovery; deployment/mirroring require an explicit device address. .NET tests and Release build pass. |
 | 20 | P2 | UI polling and startup | Verified | Meaningful versions, cached probes, bounded readiness and owned sidecar shutdown implemented; edits retain focus. Installed navigation, single-backend use, Fluent two-step pairing, Gamepads slot management, and live editing under controller traffic passed. Queuing the final Close on the dispatcher fixes reentrant shutdown; installed builds pass repeated immediate and polling close cycles with exit code zero and no crash events. |
 | 21 | P2 | Functional boundaries | Verified | Pure protocol/policy decisions and explicit adapters retained. Architecture documents the bounded synchronized slot router and separate effect/renewal locks instead of a broad actor rewrite. |
-| 22 | P2 | Linux service packaging | External | Kernel peer authorization, private state migration, bounded IPC and hardened packaging implemented. Linux suites, live authorization, lintian/shellcheck and installed-unit validation pass. Real systemd/kernel acceptance remains. |
+| 22 | P2 | Linux service packaging | Partial | Kernel peer authorization, private state migration, bounded IPC and hardened packaging implemented. Linux suites, live authorization, lintian/shellcheck and installed-unit validation pass. Real Debian 12 (kernel 6.1, systemd) Hyper-V acceptance passed: `.deb` install, `ProtectSystem=strict`, `/etc/etherbus` migration + `0644->0600` legacy key tightening, `/usr/bin/etherbus-service` CLI, supplementary `etherbus` group IPC + key denial, live `/dev/uinput` Xbox 360 device creation (`js1`/`event2`), `usbip port`, disable-preserving reinstall, and `apt purge`. Native `arm64` execution remains external. |
 | 23 | P2 | Linux rumble claims | Verified | IPC exposes SupportsRumble; UI reports availability. Linux remains input-only, T022 is explicitly deferred, and spec/research claims now match. |
 | 24 | P2 | Android service lifecycle | External | Notification-based Android 12+ entry, restartable gamepad scopes and per-run socket cleanup implemented. JVM regressions, native APK and lint pass; real notification/TV lifecycle acceptance remains. |
 | 25 | P2 | Obsolete upstream code and names | Verified | Removed unused Android client/discovery, simulated-input, multiplayer/profile/audio/WAN paths and ViGEm stub, plus stub-only tests. Preserve application/component/JNI IDs, stored settings and discovery compatibility; avoid a migration with no runtime benefit. |
@@ -193,6 +193,34 @@ recovery and hosted release gates remain separate.
   firewall rules with zero leftover backups. Hosted CI/CodeQL, disposable
   v1.2.0/v1.2.1 MSI upgrade/recovery exhaustion, real Linux host acceptance,
   and optional USB drive/mouse hotplug remain tracked as external gates.
+- Real Debian 12 (`6.1.0-58-amd64`) Hyper-V VM acceptance verified the `.deb`
+  package end to end on real `systemd` and Linux kernel modules (`uinput`,
+  `vhci-hcd`): `dotnet-runtime-10.0` (`10.0.16`) per `docs/LINUX.md`, legacy
+  `/etc/etherbus` migration to `/var/lib/etherbus` (`0700`/`0600`) with SHA-256
+  completion record and `0644->0600` legacy key tightening, active `systemd`
+  service under `ProtectSystem=strict`, `/usr/bin/etherbus-service` CLI,
+  supplementary `etherbus` group acceptance vs unrelated-user rejection and key
+  confidentiality, live `/dev/uinput` virtual gamepad creation (`EtherBus
+  Virtual Pad 1` on `js1`/`event2`, `supportsRumble: false`), live `usbip port`
+  via `GetSnapshot` (`portEnumerationError: null`), disable-preserving
+  reinstall, and clean `apt purge`.
+- Disposable Windows 11 IoT Enterprise LTSC 2024 (`10.0.26100`) Hyper-V VM
+  acceptance caught that `usbip-win2` (`devnode.exe`, `usbip.exe`,
+  `libusbip.dll`) dynamically requires Microsoft Visual C++ 2015-2022
+  Redistributable (x64, including `msvcp140_atomic_wait.dll`), failing cold
+  installs with `0xC0000135` when absent. `Package.wxs` now validates the
+  VC++ x64 runtime upfront in a `<Launch>` condition with install guidance,
+  and WinGet docs declare `Microsoft.VCRedist.2015+.x64`. With VC++ x64
+  installed (`v14.44.35211.00`), all five disposable Windows 11 suites passed:
+  cold first-time `1.2.2.9` install (exit `0`, delayed Session 0 service
+  running, `USBip 3.X Emulated Host Controller` created in PnP, Private and
+  Domain firewall rules, protected `%ProgramData%\EtherBus` SDDL), clean
+  uninstall retaining `%ProgramData%\EtherBus`, historical `v1.2.0` ->
+  `1.2.2.9` upgrade (exit `0`, zero leftover firewall backups), historical
+  `v1.2.1` -> `1.2.2.9` upgrade (exit `0`, zero leftover firewall backups),
+  and full 3-strike SCM recovery exhaustion (strikes 1 and 2 recovered in ~6 s;
+  strike 3 stayed `Stopped`). Native `arm64` `.deb` execution and physical USB
+  storage/mouse hotplug remain tracked as external gates.
 
 ## Implementation decisions
 

@@ -183,8 +183,10 @@ public sealed class RemoteControlTests
     public async Task HostAliasesSharingPairedFingerprint_ProduceOneCombinedLeaseAndRuntimeKey()
     {
         await using var host = new TlsHost();
-        Assert.True((await host.Pair()).IsSuccess);
-        Assert.True((await host.Client.SendAsync("localhost", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).IsSuccess);
+        var paired = await host.Pair();
+        Assert.True(paired.IsSuccess, $"{paired.ErrorCode}: {paired.ErrorMessage}; TLS={host.HandshakeFailure}");
+        var aliased = await host.Client.SendAsync("localhost", _ => "SET_POLICY 1234:abcd always", CancellationToken.None);
+        Assert.True(aliased.IsSuccess, $"{aliased.ErrorCode}: {aliased.ErrorMessage}; TLS={host.HandshakeFailure}");
         Assert.Equal(2, host.Store.List().Value!.Single().Hosts.Count);
 
         await using var backend = new NullVirtualGamepadBackend();
@@ -256,6 +258,7 @@ public sealed class RemoteControlTests
     {
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("etherbus-control-");
         private readonly TcpListener _listener;
+        private readonly TcpListener? _ipv6Listener;
         private readonly string _address;
         private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(30));
         private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -285,19 +288,36 @@ public sealed class RemoteControlTests
             State = new(NullLogger<ServiceStateStore>.Instance, Path.Combine(_directory.FullName, "state.json"));
             Store = sharedStore ?? new(State);
             _listener.Start();
-            Client = new(Store) { Port = ((IPEndPoint)_listener.LocalEndpoint).Port };
-            _serving = ServeAsync();
+            var boundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            if (address is null && Socket.OSSupportsIPv6)
+            {
+                // Also bind IPv6 loopback on the same port so Windows "localhost" (::1-first) never burns SYN retries.
+                try
+                {
+                    var v6 = new TcpListener(IPAddress.IPv6Loopback, boundPort);
+                    v6.Start();
+                    _ipv6Listener = v6;
+                }
+                catch (SocketException)
+                {
+                    // IPv6 loopback unavailable or port already bound on IPv6.
+                }
+            }
+            Client = new(Store) { Port = boundPort, RequestTimeout = TimeSpan.FromSeconds(15) };
+            _serving = _ipv6Listener is null
+                ? ServeAsync(_listener)
+                : Task.WhenAll(ServeAsync(_listener), ServeAsync(_ipv6Listener));
         }
 
         internal Task<Result<PairedHost>> Pair() => Client.PairAsync(new(_address, Fingerprint, "123456"), _stop.Token);
 
-        private async Task ServeAsync()
+        private async Task ServeAsync(TcpListener listener)
         {
             try
             {
                 while (!_stop.IsCancellationRequested)
                 {
-                    using var connection = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    using var connection = await listener.AcceptTcpClientAsync(_stop.Token);
                     await using var tls = new SslStream(connection.GetStream());
                     try
                     {
@@ -345,6 +365,7 @@ public sealed class RemoteControlTests
         {
             await _stop.CancelAsync();
             _listener.Stop();
+            _ipv6Listener?.Stop();
             await _serving;
             _certificate.Dispose();
             _key.Dispose();

@@ -16,6 +16,7 @@ integration. Build checks and target-machine acceptance are tracked separately i
 
 - **WinGet / MSI Compliance**:
   - `Scope="perMachine"` into `%ProgramFiles%\EtherBus` with stable `UpgradeCode` (`{E7B4C910-6A22-4F58-B8D3-2F49E1C0A111}`) and `<MajorUpgrade>` (clean in-place upgrades, downgrades blocked).
+  - Prerequisite launch checks verify `.NET Framework 4.8+` (for the installer custom-action shim) and `Microsoft Visual C++ 2015-2022 Redistributable (x64)` (`msvcp140_atomic_wait.dll`, required by `usbip-win2` `usbip.exe`/`devnode.exe`/`libusbip.dll`; install via `winget install Microsoft.VCRedist.2015+.x64` or `https://aka.ms/vs/17/release/vc_redist.x64.exe`).
   - Full Add/Remove Programs metadata (`Publisher`, `ARPURLINFOABOUT`, `ARPHELPLINK`, `ARPCOMMENTS`).
   - Native `ServiceInstall` + `ServiceControl` for Session 0 `EtherBusService`
     (`LocalSystem`). The installed maintenance helper configures delayed automatic
