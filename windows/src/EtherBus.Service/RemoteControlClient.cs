@@ -14,6 +14,7 @@ public sealed class RemoteControlClient(ControlCredentialStore credentials)
 {
     public const int TlsPort = 3246;
     internal int Port { get; init; } = TlsPort;
+    internal ControlCredentialStore Credentials => credentials;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
 
     internal static bool IsFingerprint(string? value) =>
@@ -139,7 +140,7 @@ public sealed class RemoteControlClient(ControlCredentialStore credentials)
                     "Host rejected the request. Check pairing, export permissions and gamepad lease ownership on Android.");
             if (credential is not null && !credential.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
             {
-                var saved = credentials.Save(credential, host);
+                var saved = credentials.TryAddHostAlias(credential.Fingerprint, credential.Token, host);
                 if (!saved.IsSuccess) return Result<Exchange>.Fail(saved.ErrorCode, saved.ErrorMessage);
             }
             return Result<Exchange>.Ok(new(fingerprint!, body.Clone()));

@@ -34,6 +34,7 @@ public class EtherBusTests
         };
         Assert.True(SnapshotContent.Equal(first, polled));
         Assert.False(SnapshotContent.Equal(first, polled with { AttachedDevices = [] }));
+        Assert.False(SnapshotContent.Equal(first, polled with { PortEnumerationError = "Driver missing." }));
         Assert.False(SnapshotContent.Equal(first, polled with
         {
             DiscoveredHosts = [polled.DiscoveredHosts[0] with { Devices = [device with { HostPolicy = FavoriteAttachPolicy.Manual }] }]
@@ -507,8 +508,8 @@ public class EtherBusTests
             Assert.True(configured.Ok);
             Assert.Contains(1, backend.LastStates.Keys);
 
-            var firstFavorite = new SavedFavorite("10.10.30.175", "1-1", "First", "", FavoriteAttachPolicy.Manual);
-            var secondFavorite = new SavedFavorite("10.10.30.176", "1-2", "Second", "", FavoriteAttachPolicy.Manual);
+            var firstFavorite = new SavedFavorite("10.10.30.175", "1-1", "First", "1234:5678", FavoriteAttachPolicy.Manual);
+            var secondFavorite = new SavedFavorite("10.10.30.176", "1-2", "Second", "1234:5679", FavoriteAttachPolicy.Manual);
             var replacementFavorite = firstFavorite with { Description = "First updated" };
             foreach (var favorite in new[] { firstFavorite, secondFavorite, replacementFavorite })
             {
@@ -595,5 +596,154 @@ public class EtherBusTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => query);
         Assert.False(usbIpListener.Pending());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    [InlineData("not-a-vid-pid")]
+    [InlineData("1234:zzzz")]
+    public void ServiceConfigurationValidation_RejectsNullOrMalformedHardwareId(string? hardwareId)
+    {
+        var fav = new SavedFavorite("10.10.30.175", "1-1", "Pad", hardwareId!, FavoriteAttachPolicy.Manual);
+        var result = ServiceConfigurationValidation.Validate(new PersistedServiceState([fav]));
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_HARDWARE_ID", result.ErrorCode);
+    }
+
+    [Fact]
+    public void ServiceConfigurationValidation_AllowsLegacyEmptyHardwareId()
+    {
+        var fav = new SavedFavorite("10.10.30.175", "1-1", "Legacy Pad", "", FavoriteAttachPolicy.Manual);
+        var result = ServiceConfigurationValidation.Validate(new PersistedServiceState([fav]));
+
+        Assert.True(result.IsSuccess);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ReturnsDegradedSnapshotWithPortEnumerationError_WhenPortListFails()
+    {
+        var statePath = Path.Combine(Path.GetTempPath(), $"etherbus-degraded-snap-{Guid.NewGuid():N}", "state.json");
+        await using var gamepadBackend = new NullVirtualGamepadBackend();
+        try
+        {
+            var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, statePath);
+            using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, store, gamepadBackend);
+            using var usbip = new UsbIpBackend(
+                NullLogger<UsbIpBackend>.Instance,
+                () => "usbip",
+                (_, _, _) => Task.FromResult(Result<string>.Fail("USBIP_ERROR", "VHCI driver is not installed.")));
+            var server = new NamedPipeIpcServer(
+                NullLogger<NamedPipeIpcServer>.Instance,
+                usbip,
+                store,
+                new LanHostDiscovery(NullLogger<LanHostDiscovery>.Instance),
+                new DriverHealthChecker(),
+                worker);
+
+            var response = await server.DispatchAsync(new IpcRequest("snap-1", IpcCommands.GetSnapshot), CancellationToken.None);
+
+            Assert.True(response.Ok);
+            var snapshot = JsonSerializer.Deserialize<ServiceSnapshot>(response.PayloadJson!, IpcFraming.JsonOptions)!;
+            Assert.Empty(snapshot.AttachedDevices);
+            Assert.Equal("VHCI driver is not installed.", snapshot.PortEnumerationError);
+            Assert.NotNull(snapshot.Config);
+        }
+        finally
+        {
+            var dir = Path.GetDirectoryName(statePath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ConfigureGamepadSlots_PublishesNormalizedSortedSlotsToSnapshotConfig()
+    {
+        var statePath = Path.Combine(Path.GetTempPath(), $"etherbus-norm-slots-{Guid.NewGuid():N}", "state.json");
+        await using var gamepadBackend = new NullVirtualGamepadBackend();
+        try
+        {
+            var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, statePath);
+            using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, store, gamepadBackend);
+            using var usbip = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance);
+            var server = new NamedPipeIpcServer(
+                NullLogger<NamedPipeIpcServer>.Instance,
+                usbip,
+                store,
+                new LanHostDiscovery(NullLogger<LanHostDiscovery>.Instance),
+                new DriverHealthChecker(),
+                worker);
+
+            var rawSlots = new[]
+            {
+                new GamepadSlotConfig(2, "  Player Two  ", VirtualGamepadProfile.Xbox360, BoundHostIp: " 10.10.30.175 ", BoundHardwareId: " 2DC8:3106 ", BoundSerial: "  SER-2  "),
+                new GamepadSlotConfig(1, "  Player One  ", VirtualGamepadProfile.Xbox360, BoundHostIp: " 10.10.30.175 ", BoundHardwareId: " 2DC8:310B ", BoundSerial: "   ")
+            };
+
+            var configured = await server.DispatchAsync(
+                new IpcRequest("cfg-1", IpcCommands.ConfigureGamepadSlots,
+                    JsonSerializer.Serialize(new ConfigureGamepadSlotsPayload(rawSlots), IpcFraming.JsonOptions)),
+                CancellationToken.None);
+
+            Assert.True(configured.Ok);
+            var snapshotSlots = server.BuildSnapshot().Config!.GamepadSlots!;
+            Assert.Equal(2, snapshotSlots.Count);
+            Assert.Equal(1, snapshotSlots[0].SlotIndex);
+            Assert.Equal("Player One", snapshotSlots[0].Label);
+            Assert.Equal("10.10.30.175", snapshotSlots[0].BoundHostIp);
+            Assert.Equal("2dc8:310b", snapshotSlots[0].BoundHardwareId);
+            Assert.Null(snapshotSlots[0].BoundSerial);
+            Assert.Equal(2, snapshotSlots[1].SlotIndex);
+            Assert.Equal("Player Two", snapshotSlots[1].Label);
+            Assert.Equal("2dc8:3106", snapshotSlots[1].BoundHardwareId);
+            Assert.Equal("SER-2", snapshotSlots[1].BoundSerial);
+        }
+        finally
+        {
+            var dir = Path.GetDirectoryName(statePath);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task IpcTransportListener_BoundsStalledCommandDispatchWithTimeout()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(30), IpcTransportListener.GetCommandTimeout(IpcCommands.ScanLan));
+        Assert.Equal(TimeSpan.FromSeconds(15), IpcTransportListener.GetCommandTimeout(IpcCommands.GetSnapshot));
+
+        using var tcpListener = new TcpListener(IPAddress.Loopback, 0);
+        tcpListener.Start();
+        var port = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
+
+        using var client = new TcpClient();
+        var connectTask = client.ConnectAsync(IPAddress.Loopback, port);
+        using var serverClient = await tcpListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        await connectTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var transport = new IpcTransportListener(NullLogger.Instance, _ => TimeSpan.FromMilliseconds(100));
+        var serverTask = transport.HandleStreamClientAsync(
+            serverClient.GetStream(),
+            () => serverClient.Connected,
+            async (req, ct) =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                return new IpcResponse(req.RequestId, true);
+            },
+            cts.Token);
+
+        await using var clientStream = client.GetStream();
+        await IpcFraming.WriteFrameAsync(clientStream, new IpcRequest("slow-1", IpcCommands.GetSnapshot), cts.Token);
+        var readRes = await IpcFraming.ReadFrameAsync<IpcResponse>(clientStream, cts.Token);
+
+        Assert.True(readRes.IsSuccess);
+        Assert.False(readRes.Value!.Ok);
+        Assert.Equal("COMMAND_TIMEOUT", readRes.Value.ErrorCode);
+
+        client.Close();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(2));
     }
 }

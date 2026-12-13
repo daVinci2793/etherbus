@@ -8,6 +8,7 @@ public interface IVirtualGamepadBackend : IAsyncDisposable
 {
     string BackendName { get; }
     bool SupportsRumble => false;
+    bool SupportsRumbleForProfile(VirtualGamepadProfile profile) => SupportsRumble;
     Result<string> ProbeAvailability();
     Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, CancellationToken ct);
     Task<Result<bool>> UnmountSlotAsync(int slotIndex, CancellationToken ct);

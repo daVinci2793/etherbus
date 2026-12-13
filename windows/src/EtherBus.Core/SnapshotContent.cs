@@ -12,6 +12,7 @@ public static class SnapshotContent
         left.ServiceAccount == right.ServiceAccount &&
         left.IsStreamActive == right.IsStreamActive &&
         left.IsPowerSuspended == right.IsPowerSuspended &&
+        string.Equals(left.PortEnumerationError, right.PortEnumerationError, StringComparison.Ordinal) &&
         SettingsEqual(left.Config, right.Config) &&
         left.Favorites.SequenceEqual(right.Favorites) &&
         left.AttachedDevices.Select(d => d with { AttachedAtUtc = default })

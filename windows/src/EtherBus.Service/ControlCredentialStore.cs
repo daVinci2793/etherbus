@@ -41,14 +41,25 @@ public sealed class ControlCredentialStore(ServiceStateStore stateStore)
         }
     }
 
+    internal Result<PairedHost?> FindByHost(string host)
+    {
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess) return Result<PairedHost?>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            var match = loaded.Value!.FirstOrDefault(c => c.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase));
+            return Result<PairedHost?>.Ok(match?.Public);
+        }
+    }
+
     internal Result<PairedHost> Save(ControlCredential credential, string host)
     {
         lock (_gate)
         {
             var loaded = Load();
             if (!loaded.IsSuccess) return Result<PairedHost>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
-            var existing = loaded.Value!.FirstOrDefault(c => c.Fingerprint == credential.Fingerprint);
-            var next = loaded.Value!.Where(c => c.Fingerprint != credential.Fingerprint)
+            var existing = loaded.Value!.FirstOrDefault(c => string.Equals(c.Fingerprint, credential.Fingerprint, StringComparison.OrdinalIgnoreCase));
+            var next = loaded.Value!.Where(c => !string.Equals(c.Fingerprint, credential.Fingerprint, StringComparison.OrdinalIgnoreCase))
                 .Select(c => c with { Hosts = c.Hosts.Where(h => !string.Equals(h, host, StringComparison.OrdinalIgnoreCase)).ToArray() })
                 .Where(c => c.Hosts.Length > 0)
                 .ToList();
@@ -57,6 +68,50 @@ public sealed class ControlCredentialStore(ServiceStateStore stateStore)
             next.Add(credential);
             var saved = Write(next);
             return saved.IsSuccess ? Result<PairedHost>.Ok(credential.Public) : Result<PairedHost>.Fail(saved.ErrorCode, saved.ErrorMessage);
+        }
+    }
+
+    internal Result<PairedHost?> TryAddHostAlias(string fingerprint, string expectedToken, string host)
+    {
+        var validatedHost = DeviceLifecycleEngine.ValidateHostAddress(host);
+        if (!validatedHost.IsSuccess)
+            return Result<PairedHost?>.Fail(validatedHost.ErrorCode, validatedHost.ErrorMessage);
+        var normalizedHost = validatedHost.Value!;
+
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess)
+                return Result<PairedHost?>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+
+            var list = loaded.Value!;
+            var index = list.FindIndex(c => string.Equals(c.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+                return Result<PairedHost?>.Ok(null);
+
+            var existing = list[index];
+            if (!string.Equals(existing.Token, expectedToken, StringComparison.Ordinal))
+                return Result<PairedHost?>.Ok(null);
+
+            if (existing.Hosts.Contains(normalizedHost, StringComparer.OrdinalIgnoreCase))
+                return Result<PairedHost?>.Ok(existing.Public);
+
+            if (list.Any(c =>
+                !string.Equals(c.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase) &&
+                c.Hosts.Contains(normalizedHost, StringComparer.OrdinalIgnoreCase)))
+            {
+                return Result<PairedHost?>.Ok(null);
+            }
+
+            var updated = existing with
+            {
+                Hosts = existing.Hosts.Append(normalizedHost).Distinct(StringComparer.OrdinalIgnoreCase).TakeLast(16).ToArray()
+            };
+            list[index] = updated;
+            var saved = Write(list);
+            return saved.IsSuccess
+                ? Result<PairedHost?>.Ok(updated.Public)
+                : Result<PairedHost?>.Fail(saved.ErrorCode, saved.ErrorMessage);
         }
     }
 

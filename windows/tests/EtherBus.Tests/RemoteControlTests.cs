@@ -143,6 +143,76 @@ public sealed class RemoteControlTests
         Assert.Equal("AUTH_FAILED", worker.DecodeAuthenticatedFrame(other).ErrorCode);
     }
 
+    [Fact]
+    public async Task TryAddHostAlias_DoesNotResurrectForgottenCredential_OrOverwriteRotatedToken()
+    {
+        await using var host = new TlsHost();
+        var originalToken = new string('a', 32);
+        var rotatedToken = new string('b', 32);
+        var clientId = Guid.NewGuid().ToString();
+
+        // Save initial credential, then forget it; late alias write must no-op without resurrection.
+        Assert.True(host.Store.Save(new(host.Fingerprint, clientId, originalToken, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
+        Assert.True(host.Store.Forget("127.0.0.1").IsSuccess);
+        var afterForget = host.Store.TryAddHostAlias(host.Fingerprint, originalToken, "localhost");
+        Assert.True(afterForget.IsSuccess);
+        Assert.Null(afterForget.Value);
+        Assert.Empty(host.Store.List().Value!);
+
+        // Save initial credential, rotate token via Save, then run late alias write with old token.
+        Assert.True(host.Store.Save(new(host.Fingerprint, clientId, originalToken, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
+        Assert.True(host.Store.Save(new(host.Fingerprint, clientId, rotatedToken, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
+        var staleAlias = host.Store.TryAddHostAlias(host.Fingerprint, originalToken, "localhost");
+        Assert.True(staleAlias.IsSuccess);
+        Assert.Null(staleAlias.Value);
+
+        var current = host.Store.Find("127.0.0.1", host.Fingerprint);
+        Assert.True(current.IsSuccess);
+        Assert.Equal(rotatedToken, current.Value!.Token);
+        Assert.Equal(["127.0.0.1"], current.Value.Hosts);
+
+        // Matching current token appends alias atomically.
+        var freshAlias = host.Store.TryAddHostAlias(host.Fingerprint, rotatedToken, "localhost");
+        Assert.True(freshAlias.IsSuccess);
+        Assert.NotNull(freshAlias.Value);
+        Assert.Equal(2, freshAlias.Value!.Hosts.Count);
+        Assert.Equal(rotatedToken, host.Store.Find("localhost", host.Fingerprint).Value!.Token);
+    }
+
+    [Fact]
+    public async Task HostAliasesSharingPairedFingerprint_ProduceOneCombinedLeaseAndRuntimeKey()
+    {
+        await using var host = new TlsHost();
+        Assert.True((await host.Pair()).IsSuccess);
+        Assert.True((await host.Client.SendAsync("localhost", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).IsSuccess);
+        Assert.Equal(2, host.Store.List().Value!.Single().Hosts.Count);
+
+        await using var backend = new NullVirtualGamepadBackend();
+        using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client);
+
+        var configured = await worker.ConfigureSlotsAsync([
+            new GamepadSlotConfig(1, "Player 1", BoundHostIp: "127.0.0.1", BoundHardwareId: "045e:028e"),
+            new GamepadSlotConfig(2, "Player 2", BoundHostIp: "localhost", BoundHardwareId: "2dc8:310b")
+        ], CancellationToken.None);
+
+        Assert.True(configured.IsSuccess);
+        Assert.Single(host.ProvisionedKeys);
+        Assert.Single(host.ProvisionedBindings);
+        Assert.Equal([1, 2], host.ProvisionedBindings.Single());
+
+        var sharedKey = host.ProvisionedKeys.Single();
+        var frame1 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 11, 1, GamepadInputState.Neutral), sharedKey).Value!;
+        var frame2 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 2, 12, 1, GamepadInputState.Neutral), sharedKey).Value!;
+        Assert.True(worker.DecodeAuthenticatedFrame(frame1).IsSuccess);
+        Assert.True(worker.DecodeAuthenticatedFrame(frame2).IsSuccess);
+
+        // Removing all slots sends exactly one empty clearing lease for the paired identity.
+        var cleared = await worker.ConfigureSlotsAsync([], CancellationToken.None);
+        Assert.True(cleared.IsSuccess);
+        Assert.Equal(2, host.ProvisionedBindings.Count);
+        Assert.Empty(host.ProvisionedBindings.Last());
+    }
+
     private sealed class ManualClock : TimeProvider
     {
         internal long Timestamp;
@@ -166,6 +236,7 @@ public sealed class RemoteControlTests
         internal ControlCredentialStore Store { get; }
         internal RemoteControlClient Client { get; }
         internal ConcurrentQueue<byte[]> ProvisionedKeys { get; } = new();
+        internal ConcurrentQueue<int[]> ProvisionedBindings { get; } = new();
         internal int RequestCount => Volatile.Read(ref _requests);
         internal volatile bool Revoked;
         internal string? HandshakeFailure;
@@ -219,6 +290,11 @@ public sealed class RemoteControlTests
                             {
                                 using var json = JsonDocument.Parse(command["SET_GAMEPAD_SLOTS ".Length..]);
                                 ProvisionedKeys.Enqueue(Convert.FromBase64String(json.RootElement.GetProperty("keyBase64").GetString()!));
+                                var slotIndices = json.RootElement.GetProperty("bindings")
+                                    .EnumerateArray()
+                                    .Select(b => b.GetProperty("slotIndex").GetInt32())
+                                    .ToArray();
+                                ProvisionedBindings.Enqueue(slotIndices);
                             }
                             response = "{\"status\":\"OK\"}";
                         }

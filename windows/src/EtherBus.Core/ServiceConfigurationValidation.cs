@@ -18,6 +18,13 @@ public static class ServiceConfigurationValidation
             if (!host.IsSuccess) return Result<bool>.Fail(host.ErrorCode, host.ErrorMessage);
             var bus = DeviceLifecycleEngine.ValidateBusId(favorite.BusId);
             if (!bus.IsSuccess) return Result<bool>.Fail(bus.ErrorCode, bus.ErrorMessage);
+            if (favorite.HardwareId is null)
+                return Result<bool>.Fail("INVALID_HARDWARE_ID", "Hardware ID must not be null.");
+            if (favorite.HardwareId.Length > 0)
+            {
+                var hardwareId = DeviceLifecycleEngine.ValidateHardwareId(favorite.HardwareId);
+                if (!hardwareId.IsSuccess) return Result<bool>.Fail(hardwareId.ErrorCode, hardwareId.ErrorMessage);
+            }
         }
         if (state.Config is null) return Result<bool>.Ok(true);
         if (!string.IsNullOrWhiteSpace(state.Config.DefaultHostIp))

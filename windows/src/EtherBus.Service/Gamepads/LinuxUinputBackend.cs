@@ -67,6 +67,8 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     private long? _lastSubmitWarning;
 
     public string BackendName => "Linux uinput (/dev/uinput)";
+    public bool SupportsRumble => false;
+    public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) => false;
     public event Action<GamepadRumbleState>? RumbleReceived;
 
     public LinuxUinputBackend(ILogger<LinuxUinputBackend> logger) : this(logger, Emit)

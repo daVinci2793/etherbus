@@ -63,12 +63,21 @@ public sealed class GamepadSlotRouter
         return Result<IReadOnlyList<GamepadSlotConfig>>.Ok(normalized.OrderBy(s => s.SlotIndex).ToList());
     }
 
-    public void RegisterMountedSlot(GamepadSlotConfig config, int? observedOsSlotIndex, string? conflictReason = null)
+    public void RegisterMountedSlot(
+        GamepadSlotConfig config,
+        int? observedOsSlotIndex,
+        string? conflictReason = null,
+        bool supportsRumble = false)
     {
         lock (_gate)
         {
             var state = string.IsNullOrWhiteSpace(conflictReason) ? GamepadSlotState.Idle : GamepadSlotState.Conflict;
-            _slots[config.SlotIndex] = new GamepadSlotStatus(config, state, observedOsSlotIndex, conflictReason);
+            _slots[config.SlotIndex] = new GamepadSlotStatus(
+                config,
+                state,
+                observedOsSlotIndex,
+                conflictReason,
+                SupportsRumble: supportsRumble);
         }
     }
 

@@ -24,6 +24,9 @@ public static partial class DeviceLifecycleEngine
     [GeneratedRegex(@"\(([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\)", RegexOptions.Compiled)]
     private static partial Regex HardwareIdParenRegex();
 
+    [GeneratedRegex(@"^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$", RegexOptions.Compiled)]
+    private static partial Regex HardwareIdRegex();
+
     /// <summary>
     /// Pure parser for `usbip port` stdout on both Windows (usbip-win2) and Linux (vhci_hcd).
     /// </summary>
@@ -101,6 +104,14 @@ public static partial class DeviceLifecycleEngine
         return Result<string>.Fail("INVALID_HOST", $"Host '{rawHost}' contains invalid characters.");
     }
 
+    public static Result<string> ValidateHardwareId(string? rawHardwareId)
+    {
+        var trimmed = rawHardwareId?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed) || !HardwareIdRegex().IsMatch(trimmed))
+            return Result<string>.Fail("INVALID_HARDWARE_ID", $"HardwareId '{rawHardwareId}' must be formatted as vid:pid.");
+        return Result<string>.Ok(trimmed.ToLowerInvariant());
+    }
+
     /// <summary>
     /// Resolves a saved favorite against currently exported devices on its host.
     /// Survives Android BusId increments (e.g. 1-47 -> 1-64) by matching HardwareId,
@@ -113,7 +124,7 @@ public static partial class DeviceLifecycleEngine
         if (discoveredOnHost.Count == 0)
             return Result<RemoteUsbDevice>.Fail("HOST_EMPTY", $"No exported devices found on {favorite.ServerIp}.");
 
-        var expectedHwId = favorite.HardwareId.Trim().ToLowerInvariant();
+        var expectedHwId = (favorite.HardwareId ?? string.Empty).Trim().ToLowerInvariant();
         var byBusId = discoveredOnHost.FirstOrDefault(d =>
             string.Equals(d.BusId, favorite.BusId, StringComparison.OrdinalIgnoreCase));
 

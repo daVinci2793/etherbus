@@ -15,6 +15,8 @@ namespace EtherBus.Service.Gamepads;
 public sealed class HidMaestroBackend : IVirtualGamepadBackend
 {
     public bool SupportsRumble => true;
+    public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) =>
+        profile == VirtualGamepadProfile.Xbox360;
     private Result<string>? _availability;
     private long _availabilityCheckedAt;
     private readonly ILogger<HidMaestroBackend> _logger;
@@ -59,10 +61,12 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
 
     private const byte HidOutputSource = 0;
     private const byte XInputOutputSource = 2;
+    private const byte XusbVibrationFlag = 0x02;
 
     /// <summary>
-    /// Decodes rumble from a HIDMaestro output packet. XInputSetState arrives as the 5-byte XUSB
-    /// vibration packet ([command, size, low-frequency, high-frequency, reserved]); HID output uses the
+    /// Decodes rumble from a HIDMaestro output packet. Windows IOCTL_XUSB_SET_STATE arrives as the
+    /// 5-byte XUSB_SET_STATE packet ([userIndex, led, leftMotor, rightMotor, flags]) where bit 0x02
+    /// in flags indicates vibration (0x01 is LED-only and is ignored). HID output uses the
     /// 8-byte Xbox 360 USB report ([0x00, 0x08, 0x00, large, small, ...]).
     /// </summary>
     public static bool TryParseRumble(byte source, ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor)
@@ -70,7 +74,7 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         (largeMotor, smallMotor) = (0, 0);
         switch (source)
         {
-            case XInputOutputSource when data.Length >= 4:
+            case XInputOutputSource when data.Length >= 5 && (data[4] & XusbVibrationFlag) != 0:
                 (largeMotor, smallMotor) = (data[2], data[3]);
                 return true;
             case HidOutputSource when data.Length >= 5 && data[0] == 0x00 && data[1] == 0x08:
@@ -218,7 +222,8 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
                 _assembly.GetType("HIDMaestro.HMButton", throwOnError: true)!,
                 _assembly.GetType("HIDMaestro.HMHat", throwOnError: true)!);
             submit(GamepadInputState.Neutral);
-            AttachRumbleCallback(controller, slot.SlotIndex);
+            if (SupportsRumbleForProfile(slot.Profile))
+                AttachRumbleCallback(controller, slot.SlotIndex);
             RegisterMountedController(slot.SlotIndex, controller, submit);
             createdController = null;
 

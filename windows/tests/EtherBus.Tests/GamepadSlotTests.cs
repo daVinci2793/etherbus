@@ -320,6 +320,25 @@ public class GamepadSlotTests
         Assert.Equal((byte)0xC8, large);
         Assert.Equal((byte)0x40, small);
 
+        // Combined LED + vibration flags (0x01 | 0x02) must still decode vibration.
+        byte[] xinputCombined = [0x00, 0x0D, 0x90, 0x30, 0x03];
+        Assert.True(HidMaestroBackend.TryParseRumble(2, xinputCombined, out large, out small));
+        Assert.Equal((byte)0x90, large);
+        Assert.Equal((byte)0x30, small);
+
+        // Explicit zero rumble stop with vibration flag (0x02) must decode as (0, 0).
+        byte[] xinputStop = [0x00, 0x00, 0x00, 0x00, 0x02];
+        Assert.True(HidMaestroBackend.TryParseRumble(2, xinputStop, out large, out small));
+        Assert.Equal((byte)0, large);
+        Assert.Equal((byte)0, small);
+
+        // WGI LED-only XUSB_SET_STATE probe (flags = 0x01) must NOT be treated as a rumble stop.
+        byte[] xinputLedOnly = [0x00, 0x0D, 0x00, 0x00, 0x01];
+        Assert.False(HidMaestroBackend.TryParseRumble(2, xinputLedOnly, out _, out _));
+
+        // 4-byte XInput packet missing flags byte must be rejected.
+        Assert.False(HidMaestroBackend.TryParseRumble(2, [0x00, 0x08, 0xC8, 0x40], out _, out _));
+
         byte[] hidOutput = [0x00, 0x08, 0x00, 0xC8, 0x40, 0x00, 0x00, 0x00];
         Assert.True(HidMaestroBackend.TryParseRumble(0, hidOutput, out large, out small));
         Assert.Equal((byte)0xC8, large);
@@ -328,6 +347,22 @@ public class GamepadSlotTests
         Assert.False(HidMaestroBackend.TryParseRumble(2, [0x00, 0x08, 0xC8], out _, out _));
         Assert.False(HidMaestroBackend.TryParseRumble(0, [0x01, 0x02, 0x03, 0x04, 0x05], out _, out _));
         Assert.False(HidMaestroBackend.TryParseRumble(1, hidOutput, out _, out _));
+    }
+
+    [Fact]
+    public async Task Backends_ReportProfileAwareRumbleSupportAccurately()
+    {
+        await using var hidMaestro = new HidMaestroBackend(NullLogger<HidMaestroBackend>.Instance);
+        Assert.True(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.Xbox360));
+        Assert.False(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.XboxOne));
+        Assert.False(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.DualSense));
+        Assert.False(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.SwitchPro));
+
+        await using var linux = new LinuxUinputBackend(NullLogger<LinuxUinputBackend>.Instance);
+        Assert.False(linux.SupportsRumble);
+        Assert.False(linux.SupportsRumbleForProfile(VirtualGamepadProfile.Xbox360));
+        Assert.False(linux.SupportsRumbleForProfile(VirtualGamepadProfile.DualSense));
+        Assert.False(linux.SupportsRumbleForProfile(VirtualGamepadProfile.SwitchPro));
     }
 
     [Fact]
@@ -464,5 +499,209 @@ public class GamepadSlotTests
         Assert.True(discDecision.ZeroRumble);
         await backend.PushStateAsync(1, discDecision.StateToEmit!, CancellationToken.None);
         Assert.Equal(GamepadInputState.Neutral, backend.LastStates[1]);
+    }
+
+    [Fact]
+    public async Task RumbleDispatcher_DelayedFlushDeliversAfterManyEarlyWakeups()
+    {
+        var clock = new SteppingTimerClock(maxStepMs: 5);
+        var sent = new List<(int Slot, byte Large, byte Small)>();
+        var flushed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using var dispatcher = new RumbleDispatcher(
+            clock,
+            clock.GetTimestamp(),
+            (slot, large, small) =>
+            {
+                lock (sent)
+                {
+                    sent.Add((slot, large, small));
+                    if (sent.Count == 2)
+                        flushed.TrySetResult(true);
+                }
+            },
+            maxHz: 30);
+
+        dispatcher.Submit(1, 100, 50);
+        clock.AdvanceMs(2);
+        dispatcher.Submit(1, 200, 100);
+        dispatcher.Submit(1, 250, 200);
+
+        await flushed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(clock.WakeupCount > 4, $"Expected more than 4 early wakeups, observed {clock.WakeupCount}.");
+        lock (sent)
+        {
+            Assert.Equal(
+                [(1, (byte)100, (byte)50), (1, (byte)250, (byte)200)],
+                sent);
+        }
+    }
+
+    [Fact]
+    public async Task RumbleDispatcher_ZeroStopCannotBeOvertakenByPendingNonzeroFlush()
+    {
+        var clock = new ManualTimerClock();
+        var sent = new List<(int Slot, byte Large, byte Small)>();
+        using var dispatcher = new RumbleDispatcher(
+            clock,
+            clock.GetTimestamp(),
+            (slot, large, small) =>
+            {
+                lock (sent) sent.Add((slot, large, small));
+            },
+            maxHz: 30);
+
+        // Initial nonzero rumble sends immediately.
+        dispatcher.Submit(1, 100, 100);
+        // Second nonzero rumble inside interval is coalesced and schedules a timer.
+        clock.AdvanceMs(5);
+        dispatcher.Submit(1, 220, 180);
+
+        // Advance past due time, then race a (0, 0) stop before the timer fires.
+        clock.AdvanceMs(40);
+        dispatcher.Submit(1, 0, 0);
+        clock.FireAllPendingTimers();
+        await Task.Delay(25);
+
+        lock (sent)
+        {
+            Assert.Equal([(1, (byte)100, (byte)100), (1, (byte)0, (byte)0)], sent);
+        }
+
+        // Also verify StopAndRunLocked serializes against concurrent in-flight Submit calls.
+        using var inSend = new ManualResetEventSlim();
+        using var releaseSend = new ManualResetEventSlim();
+        var ordered = new List<(byte Large, byte Small)>();
+        using var blockingDispatcher = new RumbleDispatcher(
+            TimeProvider.System,
+            TimeProvider.System.GetTimestamp(),
+            (_, large, small) =>
+            {
+                if (large == 180)
+                {
+                    inSend.Set();
+                    releaseSend.Wait(TimeSpan.FromSeconds(5));
+                }
+                lock (ordered) ordered.Add((large, small));
+            },
+            maxHz: 30);
+
+        var submitTask = Task.Run(() => blockingDispatcher.Submit(1, 180, 90));
+        Assert.True(inSend.Wait(TimeSpan.FromSeconds(2)));
+        var stopTask = Task.Run(() => blockingDispatcher.StopAndRunLocked(1));
+        await Task.Delay(25);
+        releaseSend.Set();
+        await Task.WhenAll(submitTask, stopTask);
+
+        lock (ordered)
+        {
+            Assert.Equal([((byte)180, (byte)90), ((byte)0, (byte)0)], ordered);
+        }
+    }
+
+    private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider
+    {
+        private long _timestampMs;
+        private int _wakeups;
+
+        public int WakeupCount => Volatile.Read(ref _wakeups);
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Volatile.Read(ref _timestampMs);
+        public void AdvanceMs(long ms) => Interlocked.Add(ref _timestampMs, ms);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new SteppingTimer(this, callback, state);
+            if (dueTime != Timeout.InfiniteTimeSpan)
+                timer.Schedule(dueTime);
+            return timer;
+        }
+
+        private sealed class SteppingTimer(SteppingTimerClock owner, TimerCallback callback, object? state) : ITimer
+        {
+            private int _disposed;
+
+            public void Schedule(TimeSpan dueTime)
+            {
+                var requestedMs = Math.Max(1L, (long)Math.Ceiling(dueTime.TotalMilliseconds));
+                var step = Math.Min(requestedMs, owner._maxStepMs);
+                _ = Task.Run(() =>
+                {
+                    if (Volatile.Read(ref _disposed) != 0) return;
+                    owner.AdvanceMs(step);
+                    Interlocked.Increment(ref owner._wakeups);
+                    if (Volatile.Read(ref _disposed) == 0)
+                        callback(state);
+                });
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                if (Volatile.Read(ref _disposed) != 0) return false;
+                if (dueTime != Timeout.InfiniteTimeSpan)
+                    Schedule(dueTime);
+                return true;
+            }
+
+            public void Dispose() => Interlocked.Exchange(ref _disposed, 1);
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        private readonly long _maxStepMs = maxStepMs;
+    }
+
+    private sealed class ManualTimerClock : TimeProvider
+    {
+        private readonly Lock _gate = new();
+        private readonly List<(TimerCallback Callback, object? State, ManualTimer Timer)> _pending = [];
+        private long _timestampMs;
+
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Volatile.Read(ref _timestampMs);
+        public void AdvanceMs(long ms) => Interlocked.Add(ref _timestampMs, ms);
+
+        public void FireAllPendingTimers()
+        {
+            List<(TimerCallback Callback, object? State, ManualTimer Timer)> snapshot;
+            lock (_gate)
+            {
+                snapshot = [.. _pending];
+                _pending.Clear();
+            }
+            foreach (var item in snapshot)
+            {
+                if (!item.Timer.IsDisposed)
+                    item.Callback(item.State);
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer();
+            if (dueTime != Timeout.InfiniteTimeSpan)
+            {
+                lock (_gate)
+                    _pending.Add((callback, state, timer));
+            }
+            return timer;
+        }
+
+        private sealed class ManualTimer : ITimer
+        {
+            private int _disposed;
+            public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+            public bool Change(TimeSpan dueTime, TimeSpan period) => !IsDisposed;
+            public void Dispose() => Interlocked.Exchange(ref _disposed, 1);
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 }

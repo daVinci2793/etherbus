@@ -64,7 +64,8 @@ public sealed record ServiceSnapshot(
     IReadOnlyList<SavedFavorite> Favorites,
     DateTimeOffset CapturedAtUtc,
     ServiceConfig? Config = null,
-    IReadOnlyList<GamepadSlotStatus>? GamepadSlotStatuses = null);
+    IReadOnlyList<GamepadSlotStatus>? GamepadSlotStatuses = null,
+    string? PortEnumerationError = null);
 
 public sealed record DriverStatus(
     bool IsReady,
