@@ -38,7 +38,7 @@ sudo apt update && sudo apt install ./etherbus-service_1.2.2-1_amd64.deb usbip
 ```
 
 - **Linux prerequisites and upgrades**: Follow the distribution-specific runtime feed and state migration guidance in [Linux operation](docs/LINUX.md).
-- **Windows servicing**: MSI owns installation, repair and removal. See [Packaging](docs/PACKAGING.md) for portable-script wrappers, routed-peer firewall scope and legacy migration.
+- **Windows prerequisites and servicing**: Requires Microsoft Visual C++ 2015-2022 Redistributable (x64) (`winget install Microsoft.VCRedist.2015+.x64`) for `usbip-win2`. MSI owns installation, repair and removal. See [Packaging](docs/PACKAGING.md) for portable-script wrappers, routed-peer firewall scope and legacy migration.
 - **NVIDIA Shield / Android TV**: Download the release APK (`com.etherbus.android`) from GitHub Releases or track releases in Obtainium.
 
 ## Architecture
