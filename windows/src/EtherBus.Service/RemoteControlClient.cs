@@ -14,8 +14,9 @@ public sealed class RemoteControlClient(ControlCredentialStore credentials)
 {
     public const int TlsPort = 3246;
     internal int Port { get; init; } = TlsPort;
+    internal TimeSpan RequestTimeout { get; init; } = Timeout;
     internal ControlCredentialStore Credentials => credentials;
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
     internal static bool IsFingerprint(string? value) =>
         value is not null && Regex.IsMatch(value, "^[0-9a-fA-F]{64}$");
@@ -125,7 +126,7 @@ public sealed class RemoteControlClient(ControlCredentialStore credentials)
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            deadline.CancelAfter(Timeout);
+            deadline.CancelAfter(RequestTimeout);
             using var tcp = new TcpClient();
             await tcp.ConnectAsync(host, Port, deadline.Token).ConfigureAwait(false);
             await using var tls = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);

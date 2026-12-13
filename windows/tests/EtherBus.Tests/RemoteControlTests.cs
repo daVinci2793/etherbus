@@ -183,8 +183,10 @@ public sealed class RemoteControlTests
     public async Task HostAliasesSharingPairedFingerprint_ProduceOneCombinedLeaseAndRuntimeKey()
     {
         await using var host = new TlsHost();
-        Assert.True((await host.Pair()).IsSuccess);
-        Assert.True((await host.Client.SendAsync("localhost", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).IsSuccess);
+        var paired = await host.Pair();
+        Assert.True(paired.IsSuccess, $"{paired.ErrorCode}: {paired.ErrorMessage}; TLS={host.HandshakeFailure}");
+        var aliased = await host.Client.SendAsync("localhost", _ => "SET_POLICY 1234:abcd always", CancellationToken.None);
+        Assert.True(aliased.IsSuccess, $"{aliased.ErrorCode}: {aliased.ErrorMessage}; TLS={host.HandshakeFailure}");
         Assert.Equal(2, host.Store.List().Value!.Single().Hosts.Count);
 
         await using var backend = new NullVirtualGamepadBackend();
@@ -301,7 +303,7 @@ public sealed class RemoteControlTests
                     // IPv6 loopback unavailable or port already bound on IPv6.
                 }
             }
-            Client = new(Store) { Port = boundPort };
+            Client = new(Store) { Port = boundPort, RequestTimeout = TimeSpan.FromSeconds(15) };
             _serving = _ipv6Listener is null
                 ? ServeAsync(_listener)
                 : Task.WhenAll(ServeAsync(_listener), ServeAsync(_ipv6Listener));
