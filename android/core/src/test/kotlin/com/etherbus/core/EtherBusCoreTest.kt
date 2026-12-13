@@ -45,6 +45,105 @@ class EtherBusCoreTest {
     }
 
     @Test
+    fun storageSelection_reEvaluatesRememberedAutoShareWhenSerialBecomesKnownUnlessExplicitlyToggled() {
+        // Pre-permission: serial unreadable so conflicting model history returns null -> default
+        // shared=true
+        val prePermission =
+            UsbStoragePolicy.resolveSelection(
+                identity = "usb-pad-1",
+                isStorage = false,
+                previous = null,
+                rememberedShared = null,
+                serialKnown = false,
+            )
+        assertTrue(prePermission.shared)
+        assertEquals(false, prePermission.serialKnown)
+        assertEquals(false, prePermission.explicitOverride)
+
+        // Post-permission: exact serial resolves rememberedAutoShare=false -> must flip to unshared
+        val postPermission =
+            UsbStoragePolicy.resolveSelection(
+                identity = "usb-pad-1",
+                isStorage = false,
+                previous = prePermission,
+                rememberedShared = false,
+                serialKnown = true,
+            )
+        assertEquals(false, postPermission.shared)
+        assertTrue(postPermission.serialKnown)
+
+        // Explicit local opt-in before permission grant must survive serial resolution even if
+        // history says false
+        val explicitOptIn =
+            UsbStoragePolicy.changeSelection(
+                current = prePermission,
+                isStorage = false,
+                shared = true,
+                locallyRequested = true,
+            )!!
+        val afterGrantOptIn =
+            UsbStoragePolicy.resolveSelection(
+                identity = "usb-pad-1",
+                isStorage = false,
+                previous = explicitOptIn,
+                rememberedShared = false,
+                serialKnown = true,
+            )
+        assertTrue(afterGrantOptIn.shared)
+        assertTrue(afterGrantOptIn.serialKnown)
+        assertTrue(afterGrantOptIn.explicitOverride)
+
+        // Explicit local opt-out before permission grant must survive serial resolution even if
+        // history says true
+        val explicitOptOut =
+            UsbStoragePolicy.changeSelection(
+                current = prePermission,
+                isStorage = false,
+                shared = false,
+                locallyRequested = true,
+            )!!
+        val afterGrantOptOut =
+            UsbStoragePolicy.resolveSelection(
+                identity = "usb-pad-1",
+                isStorage = false,
+                previous = explicitOptOut,
+                rememberedShared = true,
+                serialKnown = true,
+            )
+        assertEquals(false, afterGrantOptOut.shared)
+        assertTrue(afterGrantOptOut.serialKnown)
+
+        // Storage local opt-in before permission grant must survive permission grant
+        val preStorage =
+            UsbStoragePolicy.resolveSelection(
+                identity = "usb-ssd-1",
+                isStorage = true,
+                previous = null,
+                rememberedShared = null,
+                serialKnown = false,
+            )
+        assertEquals(false, preStorage.shared)
+        val storageOptIn =
+            UsbStoragePolicy.changeSelection(
+                current = preStorage,
+                isStorage = true,
+                shared = true,
+                locallyRequested = true,
+            )!!
+        val afterGrantStorage =
+            UsbStoragePolicy.resolveSelection(
+                identity = "usb-ssd-1",
+                isStorage = true,
+                previous = storageOptIn,
+                rememberedShared = false,
+                serialKnown = true,
+            )
+        assertTrue(afterGrantStorage.shared)
+        assertTrue(afterGrantStorage.localStorageOptIn)
+        assertTrue(afterGrantStorage.serialKnown)
+    }
+
+    @Test
     fun udpCodec_encodesAndValidates56ByteInputAnd36ByteRumble() {
         val key = ByteArray(32) { (it + 7).toByte() }
         val frame =

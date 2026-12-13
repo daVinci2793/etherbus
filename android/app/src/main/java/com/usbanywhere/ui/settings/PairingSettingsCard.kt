@@ -45,6 +45,7 @@ fun PairingSettingsCard() {
     var revoking by remember { mutableStateOf<PairedController?>(null) }
     val controllers = authorization?.controllers?.collectAsStateWithLifecycle()?.value.orEmpty()
     val rejected = authorization?.rejection?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val serverStats by UsbIpServerService.serverStats.collectAsStateWithLifecycle()
     var previousIds by remember { mutableStateOf(emptySet<String>()) }
 
     LaunchedEffect(Unit) {
@@ -83,6 +84,9 @@ fun PairingSettingsCard() {
             Text("Paired PCs", style = MaterialTheme.typography.titleMedium)
             Text("Pair to manage gamepad slots and device policies over encrypted control.")
             if (rejected.isNotEmpty()) Text(rejected)
+            if (serverStats.controlTlsError != null) {
+                Text("Encrypted control listener failed: ${serverStats.controlTlsError}")
+            }
             if (message.isNotEmpty()) Text(message)
             Button(
                 enabled = authorization != null && !busy,

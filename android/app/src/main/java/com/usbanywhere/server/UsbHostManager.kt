@@ -22,6 +22,7 @@ import com.usbanywhere.data.SharedDeviceHistory
 import com.usbanywhere.data.UsbExportedDevice
 import com.usbanywhere.data.UsbInterfaceInfo
 import com.usbanywhere.protocol.UsbIpConstants
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -136,13 +137,7 @@ class UsbHostManager private constructor(private val context: Context) {
     private val _connectedDevices = MutableStateFlow<List<UsbExportedDevice>>(emptyList())
     val connectedDevices: StateFlow<List<UsbExportedDevice>> = _connectedDevices.asStateFlow()
 
-    private data class DeviceOwner(
-        val connection: UsbDeviceConnection,
-        val identity: String,
-        val requestClose: () -> Unit,
-    )
-
-    private val activeConnections = ConcurrentHashMap<String, DeviceOwner>()
+    private val ownershipCoordinator = DeviceOwnershipCoordinator<UsbDeviceConnection>()
     private val claimedInterfaces = ConcurrentHashMap<String, MutableList<UsbInterface>>()
     private val sharedStates = ConcurrentHashMap<String, UsbShareSelection>()
     private val descriptorCache = ConcurrentHashMap<String, DescriptorInfo>()
@@ -151,6 +146,37 @@ class UsbHostManager private constructor(private val context: Context) {
     private val currentAlt = ConcurrentHashMap<String, ConcurrentHashMap<Int, Int>>()
 
     fun getDeviceHistory(): SharedDeviceHistory = deviceHistory
+
+    private fun hardwareIdFor(vendorId: Int, productId: Int): String =
+        String.format(Locale.US, "%04x:%04x", vendorId and 0xFFFF, productId and 0xFFFF)
+
+    fun updateGamepadClaimedHardwareIds(
+        hardwareIds: Set<String>,
+        generation: Long? = null,
+    ): List<String> = ownershipCoordinator.updateGamepadClaimedHardwareIds(hardwareIds, generation)
+
+    fun preemptRawOwner(busId: String): Boolean = ownershipCoordinator.preemptRawOwner(busId)
+
+    fun isClaimedByGamepad(hardwareId: String): Boolean =
+        ownershipCoordinator.isClaimedByGamepad(hardwareId)
+
+    fun isClaimedByGamepad(vidHex: String, pidHex: String): Boolean =
+        ownershipCoordinator.isClaimedByGamepad("${vidHex.trim()}:${pidHex.trim()}")
+
+    fun awaitDeviceRelease(busId: String, timeoutMs: Long = 1_500L): Boolean =
+        ownershipCoordinator.awaitRelease(busId, timeoutMs)
+
+    fun addDeviceReleaseListener(
+        listener: (busId: String, hardwareId: String, ownerKind: ExclusiveOwnerKind) -> Unit,
+    ) {
+        ownershipCoordinator.addReleaseListener(listener)
+    }
+
+    fun removeDeviceReleaseListener(
+        listener: (busId: String, hardwareId: String, ownerKind: ExclusiveOwnerKind) -> Unit,
+    ) {
+        ownershipCoordinator.removeReleaseListener(listener)
+    }
 
     private fun isHub(device: UsbDevice): Boolean {
         val ifaces = (0 until device.interfaceCount).map { device.getInterface(it).interfaceClass }
@@ -203,16 +229,20 @@ class UsbHostManager private constructor(private val context: Context) {
 
     private fun selectionFor(device: UsbDevice): UsbShareSelection {
         val busId = busIdFor(device.deviceName, device.deviceId)
+        val serial = safeSerial(device)
+        val serialKnown = usbManager.hasPermission(device) || serial.isNotEmpty()
         return sharedStates.compute(busId) { _, previous ->
             UsbStoragePolicy.resolveSelection(
-                identity(device),
-                isProtectedStorage(device),
-                previous,
-                deviceHistory.lookupAutoShare(
-                    device.vendorId,
-                    device.productId,
-                    safeSerial(device),
-                ),
+                identity = identity(device),
+                isStorage = isProtectedStorage(device),
+                previous = previous,
+                rememberedShared =
+                    deviceHistory.lookupAutoShare(
+                        device.vendorId,
+                        device.productId,
+                        serial,
+                    ),
+                serialKnown = serialKnown,
             )
         }!!
     }
@@ -280,14 +310,27 @@ class UsbHostManager private constructor(private val context: Context) {
                             "USB Permission result for ${device?.deviceName}: granted=$granted",
                         )
                         if (granted && device != null && !isExcludedFromAutoShare(device)) {
-                            val busId = busIdFor(device.deviceName, device.deviceId)
-                            if (isExportAllowed(busId)) {
+                            val selection =
+                                synchronized(this@UsbHostManager) { selectionFor(device) }
+                            val serial = safeSerial(device)
+                            if (
+                                selection.shared &&
+                                    (!isProtectedStorage(device) || selection.localStorageOptIn)
+                            ) {
                                 deviceHistory.remember(
                                     device.vendorId,
                                     device.productId,
-                                    safeSerial(device),
+                                    serial,
                                     safeDisplayName(device),
                                     autoShare = true,
+                                )
+                            } else if (selection.explicitOverride && !selection.shared) {
+                                deviceHistory.remember(
+                                    device.vendorId,
+                                    device.productId,
+                                    serial,
+                                    safeDisplayName(device),
+                                    autoShare = false,
                                 )
                             }
                         }
@@ -364,7 +407,7 @@ class UsbHostManager private constructor(private val context: Context) {
                                 synchronized(this@UsbHostManager) {
                                     sharedStates.remove(busId)
                                     descriptorCache.remove(busId)
-                                    activeConnections[busId]
+                                    ownershipCoordinator.ownerFor(busId)
                                 }
                             owner?.requestClose?.invoke()
                         }
@@ -471,17 +514,14 @@ class UsbHostManager private constructor(private val context: Context) {
                             manufacturerName = mfgName,
                             isShared = selection.shared,
                             hasPermission = usbManager.hasPermission(usbDev),
-                            isAttached = activeConnections.containsKey(busId),
+                            isAttached = ownershipCoordinator.isAttached(busId),
                         ),
                     )
                 }
                 descriptorCache.keys.retainAll(present)
                 sharedStates.keys.retainAll(present)
                 _connectedDevices.value = exportedList
-                activeConnections
-                    .filter { (busId, owner) -> identities[busId] != owner.identity }
-                    .values
-                    .toList()
+                ownershipCoordinator.ownersMismatchedIdentity(identities)
             }
         revoked.forEach { it.requestClose() }
     }
@@ -612,7 +652,7 @@ class UsbHostManager private constructor(private val context: Context) {
                     safeDisplayName(dev),
                     autoShare = shared,
                 )
-                if (shared) null else activeConnections[busId]
+                if (shared) null else ownershipCoordinator.ownerFor(busId)
             }
         owner?.requestClose?.invoke()
         refreshDevices()
@@ -625,39 +665,76 @@ class UsbHostManager private constructor(private val context: Context) {
         }
 
     /**
-     * Atomically acquires exclusive ownership of a USB device for a single USB/IP worker. Returns
-     * null if another worker already holds an active connection for this busId.
+     * Atomically acquires exclusive ownership of a USB device for either a raw USB/IP worker or a
+     * persistent gamepad slot stream. Raw USB/IP acquisition is rejected atomically if the device
+     * hardware ID is claimed by an active gamepad lease; gamepad acquisition preempts an active raw
+     * USB/IP owner and waits (bounded) for it to release its handle.
      */
-    @Synchronized
     fun tryAcquireExclusiveDevice(
         expected: UsbExportedDevice,
         requestClose: () -> Unit,
         claimAllInterfaces: Boolean = true,
+        ownerKind: ExclusiveOwnerKind = ExclusiveOwnerKind.RAW_USBIP,
+        preemptTimeoutMs: Long = 1_500L,
     ): UsbDeviceConnection? {
         val busId = expected.busId
         val current = findNativeDevice(busId) ?: return null
-        if (current.vendorId != expected.vendorId || current.productId != expected.productId)
-            return null
-        if (activeConnections.containsKey(busId)) {
-            Log.w(TAG, "Refusing duplicate attach on $busId: already exclusively owned")
+        if (current.vendorId != expected.vendorId || current.productId != expected.productId) {
             return null
         }
-        return openDevice(busId, requestClose, claimAllInterfaces)
+        val hwId = hardwareIdFor(current.vendorId, current.productId)
+        val devIdentity = identity(current)
+        var pendingClaimed: MutableList<UsbInterface>? = null
+
+        val conn =
+            ownershipCoordinator.tryAcquire(
+                busId = busId,
+                identity = devIdentity,
+                hardwareId = hwId,
+                ownerKind = ownerKind,
+                requestClose = requestClose,
+                preemptTimeoutMs = preemptTimeoutMs,
+                openConnection = {
+                    val opened = openDeviceHandle(busId, claimAllInterfaces)
+                    if (opened != null) {
+                        pendingClaimed = opened.second
+                        claimedInterfaces[busId] = opened.second
+                        currentAlt[busId] = opened.third
+                    }
+                    opened?.first
+                },
+                onRollback = { rolledBack ->
+                    val claimed = claimedInterfaces.remove(busId) ?: pendingClaimed.orEmpty()
+                    currentAlt.remove(busId)
+                    releaseConnectionResources(rolledBack, claimed)
+                },
+                commitPublish = { publish ->
+                    synchronized(this) {
+                        if (!isExportAllowed(busId)) {
+                            false
+                        } else {
+                            publish()
+                        }
+                    }
+                },
+            )
+        if (conn == null) {
+            Log.w(
+                TAG,
+                "Refusing exclusive attach on $busId (ownerKind=$ownerKind, hwId=$hwId)",
+            )
+        }
+        return conn
     }
 
     /** Opens USB connection and claims all interfaces (detaching Android's own drivers). */
-    @Synchronized
-    private fun openDevice(
+    private fun openDeviceHandle(
         busId: String,
-        requestClose: () -> Unit,
         claimAllInterfaces: Boolean,
-    ): UsbDeviceConnection? {
+    ): Triple<UsbDeviceConnection, MutableList<UsbInterface>, ConcurrentHashMap<Int, Int>>? {
         if (!isExportAllowed(busId)) {
             Log.w(TAG, "Refusing to open device $busId: not shared")
             return null
-        }
-        activeConnections[busId]?.let {
-            return it.connection
         }
 
         val rawDev = findNativeDevice(busId) ?: return null
@@ -687,10 +764,21 @@ class UsbHostManager private constructor(private val context: Context) {
             }
         }
 
-        activeConnections[busId] = DeviceOwner(conn, identity(rawDev), requestClose)
-        claimedInterfaces[busId] = claimed
-        currentAlt[busId] = alts
-        return conn
+        return Triple(conn, claimed, alts)
+    }
+
+    private fun releaseConnectionResources(
+        conn: UsbDeviceConnection,
+        claimed: List<UsbInterface>,
+    ) {
+        for (iface in claimed) {
+            try {
+                conn.releaseInterface(iface)
+            } catch (_: Exception) {}
+        }
+        try {
+            conn.close()
+        } catch (_: Exception) {}
     }
 
     /** Handles SET_INTERFACE through the Android API (the kernel must know about it). */
@@ -721,34 +809,26 @@ class UsbHostManager private constructor(private val context: Context) {
         currentAlt[busId]?.replaceAll { _, _ -> 0 }
     }
 
-    fun isDeviceAttached(busId: String): Boolean = activeConnections.containsKey(busId)
+    fun isDeviceAttached(busId: String): Boolean = ownershipCoordinator.isAttached(busId)
 
-    @Synchronized
     fun closeDevice(busId: String, expectedConnection: UsbDeviceConnection? = null) {
-        if (
-            expectedConnection != null &&
-                activeConnections[busId]?.connection !== expectedConnection
-        ) {
+        val removed =
+            ownershipCoordinator.release(
+                busId = busId,
+                expectedConnection = expectedConnection,
+                closeResources = { conn ->
+                    val claimed = claimedInterfaces.remove(busId)
+                    currentAlt.remove(busId)
+                    releaseConnectionResources(conn, claimed.orEmpty())
+                },
+            )
+        if (removed == null && expectedConnection != null) {
             Log.d(TAG, "Ignoring stale closeDevice($busId): handle already owned by a newer worker")
-            return
-        }
-        val conn = activeConnections.remove(busId)?.connection
-        val claimed = claimedInterfaces.remove(busId)
-        currentAlt.remove(busId)
-        if (conn != null) {
-            for (iface in claimed.orEmpty()) {
-                try {
-                    conn.releaseInterface(iface)
-                } catch (_: Exception) {}
-            }
-            try {
-                conn.close()
-            } catch (_: Exception) {}
         }
     }
 
     fun closeAll() {
-        val owners = synchronized(this) { activeConnections.values.toList() }
+        val owners = ownershipCoordinator.allOwners()
         owners.forEach { it.requestClose() }
     }
 

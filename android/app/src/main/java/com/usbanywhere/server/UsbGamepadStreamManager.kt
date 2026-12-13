@@ -48,7 +48,10 @@ data class DecodedXInputReport(
  * streams HMAC-SHA256 authenticated frames to UDP 3245, and delivers verified reverse rumble back
  * to the USB interrupt OUT endpoint (FR-009).
  */
-class UsbGamepadStreamManager(private val context: Context) {
+class UsbGamepadStreamManager(
+    private val context: Context,
+    private val hostManager: UsbHostManager = UsbHostManager.get(context),
+) {
 
     companion object {
         private const val TAG = "UsbGamepadStream"
@@ -91,22 +94,41 @@ class UsbGamepadStreamManager(private val context: Context) {
     }
 
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val hostManager = UsbHostManager.get(context)
-    private val activeStreams = ConcurrentHashMap<String, Job>()
     private val slotBindings = ConcurrentHashMap<Int, BoundGamepadSlotSpec>()
     private var leaseWatchdogJob: Job? = null
+    private var releaseListenerRegistered = false
+
+    private val orchestrator =
+        GamepadStreamOrchestrator(
+            scopeProvider = { scope },
+            onReconcile = { orch -> reconcileDevicesNow(orch) },
+        )
+
+    private val deviceReleaseListener: (String, String, ExclusiveOwnerKind) -> Unit =
+        { _, hardwareId, _ ->
+            if (slotBindings.values.any { it.hardwareId.equals(hardwareId, ignoreCase = true) }) {
+                orchestrator.requestReconcile()
+            }
+        }
 
     @Volatile private var targetHost: InetAddress? = null
     @Volatile private var targetPort: Int = GamepadUdpBridge.DEFAULT_UDP_PORT
     @Volatile private var sharedKey: ByteArray? = null
     private var leaseOwnerId: String? = null
+    private var leaseGeneration: Long = 0L
+
+    private fun ensureReleaseListenerRegistered() {
+        if (!releaseListenerRegistered) {
+            hostManager.addDeviceReleaseListener(deviceReleaseListener)
+            releaseListenerRegistered = true
+        }
+    }
 
     fun isHardwareIdBound(vidHex: String, pidHex: String): Boolean {
         val key = "${vidHex.lowercase(Locale.US)}:${pidHex.lowercase(Locale.US)}"
         return slotBindings.values.any { it.hardwareId.equals(key, ignoreCase = true) }
     }
 
-    @Synchronized
     fun applySlotBindings(
         ownerId: String,
         targetIp: String,
@@ -116,84 +138,107 @@ class UsbGamepadStreamManager(private val context: Context) {
         leaseTtlMs: Long,
         bindings: List<BoundGamepadSlotSpec>,
     ) {
-        require(leaseOwnerId == null || leaseOwnerId == ownerId || slotBindings.isEmpty()) {
-            "Another paired PC owns the active lease"
-        }
-        if (!scope.isActive) scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val nowMs = SystemClock.elapsedRealtime()
-        val effectiveBindings = if (key.size == 32) bindings else emptyList()
-        val decision =
-            GamepadLeaseReducer.applyLease(
-                current = _leaseState.value,
-                targetIp = targetIp,
-                udpPort = udpPort,
-                configHash = configHash,
-                leaseTtlMs = leaseTtlMs,
-                bindings = effectiveBindings,
-                nowMs = nowMs,
-            )
-        _leaseState.value = decision.nextSnapshot
-        leaseOwnerId = if (effectiveBindings.isEmpty()) null else ownerId
-
-        when (decision.action) {
-            LeaseApplyAction.NOOP_RENEW -> {
-                if (slotBindings.isNotEmpty() && targetHost != null && sharedKey != null) {
-                    // Zero-stutter idempotent lease renewal: keep active USB streams untouched
-                    reconcileDevices()
-                    return
-                }
-                // Fresh manager instance after Android service restart: fall through and
-                // reconfigure
-                stopAllStreams()
-                slotBindings.clear()
-                targetHost = InetAddress.getByName(targetIp.trim())
-                targetPort = udpPort
-                sharedKey = key.copyOf()
-                for (slot in decision.nextSnapshot.slots) {
-                    slotBindings[slot.spec.slotIndex] = slot.spec
-                }
-                ensureLeaseWatchdogRunning()
-                reconcileDevices()
-                return
+        val claimedHardwareIds: Set<String>
+        val shouldReconcile: Boolean
+        val claimGen: Long
+        synchronized(this) {
+            require(leaseOwnerId == null || leaseOwnerId == ownerId || slotBindings.isEmpty()) {
+                "Another paired PC owns the active lease"
             }
-            LeaseApplyAction.CLEAR -> {
-                stopAllStreams()
+            if (!scope.isActive) scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            ensureReleaseListenerRegistered()
+            leaseGeneration += 1L
+            claimGen = leaseGeneration
+
+            val nowMs = SystemClock.elapsedRealtime()
+            val effectiveBindings = if (key.size == 32) bindings else emptyList()
+            val decision =
+                GamepadLeaseReducer.applyLease(
+                    current = _leaseState.value,
+                    targetIp = targetIp,
+                    udpPort = udpPort,
+                    configHash = configHash,
+                    leaseTtlMs = leaseTtlMs,
+                    bindings = effectiveBindings,
+                    nowMs = nowMs,
+                )
+            _leaseState.value = decision.nextSnapshot
+            leaseOwnerId = if (effectiveBindings.isEmpty()) null else ownerId
+
+            when (decision.action) {
+                LeaseApplyAction.NOOP_RENEW -> {
+                    if (slotBindings.isNotEmpty() && targetHost != null && sharedKey != null) {
+                        // Zero-stutter idempotent lease renewal: keep active USB streams untouched
+                        claimedHardwareIds = slotBindings.values.map { it.hardwareId }.toSet()
+                        shouldReconcile = true
+                    } else {
+                        // Fresh manager instance after Android service restart: reconfigure
+                        orchestrator.stopAllStreams()
+                        slotBindings.clear()
+                        targetHost = InetAddress.getByName(targetIp.trim())
+                        targetPort = udpPort
+                        sharedKey = key.copyOf()
+                        for (slot in decision.nextSnapshot.slots) {
+                            slotBindings[slot.spec.slotIndex] = slot.spec
+                        }
+                        ensureLeaseWatchdogRunning()
+                        claimedHardwareIds = slotBindings.values.map { it.hardwareId }.toSet()
+                        shouldReconcile = true
+                    }
+                }
+                LeaseApplyAction.CLEAR -> {
+                    orchestrator.stopAllStreams()
+                    slotBindings.clear()
+                    targetHost = null
+                    sharedKey = null
+                    leaseOwnerId = null
+                    claimedHardwareIds = emptySet()
+                    shouldReconcile = false
+                    Log.i(TAG, "Cleared all persistent gamepad slot bindings.")
+                }
+                LeaseApplyAction.RECONFIGURE -> {
+                    orchestrator.stopAllStreams()
+                    slotBindings.clear()
+                    targetHost = InetAddress.getByName(targetIp.trim())
+                    targetPort = udpPort
+                    sharedKey = key.copyOf()
+                    leaseOwnerId = ownerId
+                    for (slot in decision.nextSnapshot.slots) {
+                        slotBindings[slot.spec.slotIndex] = slot.spec
+                    }
+                    ensureLeaseWatchdogRunning()
+                    claimedHardwareIds = slotBindings.values.map { it.hardwareId }.toSet()
+                    shouldReconcile = true
+                    Log.i(
+                        TAG,
+                        "Applied ${slotBindings.size} persistent gamepad slot binding(s) -> $targetIp:$udpPort (ttl=${leaseTtlMs}ms)",
+                    )
+                }
+            }
+        }
+
+        // Update atomic gamepad hardware claims and preempt any conflicting raw USB/IP owners
+        // outside this manager's lock before scheduling stream reconciliation.
+        hostManager.updateGamepadClaimedHardwareIds(claimedHardwareIds, claimGen)
+        if (shouldReconcile) {
+            orchestrator.requestReconcile()
+        }
+    }
+
+    fun releaseController(ownerId: String) {
+        val claimGen =
+            synchronized(this) {
+                if (leaseOwnerId != ownerId) return
+                orchestrator.stopAllStreams()
                 slotBindings.clear()
                 targetHost = null
                 sharedKey = null
                 leaseOwnerId = null
-                Log.i(TAG, "Cleared all persistent gamepad slot bindings.")
-                return
+                _leaseState.value = GamepadLeaseSnapshot()
+                leaseGeneration += 1L
+                leaseGeneration
             }
-            LeaseApplyAction.RECONFIGURE -> {
-                stopAllStreams()
-                slotBindings.clear()
-                targetHost = InetAddress.getByName(targetIp.trim())
-                targetPort = udpPort
-                sharedKey = key.copyOf()
-                leaseOwnerId = ownerId
-                for (slot in decision.nextSnapshot.slots) {
-                    slotBindings[slot.spec.slotIndex] = slot.spec
-                }
-                ensureLeaseWatchdogRunning()
-                Log.i(
-                    TAG,
-                    "Applied ${slotBindings.size} persistent gamepad slot binding(s) -> $targetIp:$udpPort (ttl=${leaseTtlMs}ms)",
-                )
-                reconcileDevices()
-            }
-        }
-    }
-
-    @Synchronized
-    fun releaseController(ownerId: String) {
-        if (leaseOwnerId != ownerId) return
-        stopAllStreams()
-        slotBindings.clear()
-        targetHost = null
-        sharedKey = null
-        leaseOwnerId = null
-        _leaseState.value = GamepadLeaseSnapshot()
+        hostManager.updateGamepadClaimedHardwareIds(emptySet(), claimGen)
     }
 
     private fun ensureLeaseWatchdogRunning() {
@@ -201,24 +246,32 @@ class UsbGamepadStreamManager(private val context: Context) {
         leaseWatchdogJob = scope.launch {
             while (isActive) {
                 delay(2000L)
-                synchronized(this@UsbGamepadStreamManager) {
-                    val res =
-                        GamepadLeaseReducer.tickExpiry(
-                            _leaseState.value,
-                            SystemClock.elapsedRealtime(),
-                        )
-                    if (res.expired) {
-                        Log.w(
-                            TAG,
-                            "Authoritative PC lease expired; releasing claimed USB gamepads.",
-                        )
-                        stopAllStreams()
-                        slotBindings.clear()
-                        targetHost = null
-                        sharedKey = null
-                        leaseOwnerId = null
-                        _leaseState.value = res.nextSnapshot
+                val expiredGen: Long? =
+                    synchronized(this@UsbGamepadStreamManager) {
+                        val res =
+                            GamepadLeaseReducer.tickExpiry(
+                                _leaseState.value,
+                                SystemClock.elapsedRealtime(),
+                            )
+                        if (res.expired) {
+                            Log.w(
+                                TAG,
+                                "Authoritative PC lease expired; releasing claimed USB gamepads.",
+                            )
+                            orchestrator.stopAllStreams()
+                            slotBindings.clear()
+                            targetHost = null
+                            sharedKey = null
+                            leaseOwnerId = null
+                            _leaseState.value = res.nextSnapshot
+                            leaseGeneration += 1L
+                            leaseGeneration
+                        } else {
+                            null
+                        }
                     }
+                if (expiredGen != null) {
+                    hostManager.updateGamepadClaimedHardwareIds(emptySet(), expiredGen)
                 }
             }
         }
@@ -236,8 +289,12 @@ class UsbGamepadStreamManager(private val context: Context) {
         }
     }
 
-    @Synchronized
     fun reconcileDevices() {
+        orchestrator.requestReconcile()
+    }
+
+    @Synchronized
+    private fun reconcileDevicesNow(orch: GamepadStreamOrchestrator) {
         val host = targetHost ?: return
         val key = sharedKey ?: return
         if (slotBindings.isEmpty()) return
@@ -267,16 +324,15 @@ class UsbGamepadStreamManager(private val context: Context) {
         }
 
         // Stop streams for detached, unbound, or ambiguous devices
-        for ((devKey, job) in activeStreams.entries.toList()) {
+        for (devKey in orch.activeStreamKeys()) {
             if (!matchRes.matchedByDeviceKey.containsKey(devKey)) {
-                job.cancel()
-                activeStreams.remove(devKey)
+                orch.cancelStream(devKey)
             }
         }
 
         // Start streams for newly matched bound devices
         for ((devKey, spec) in matchRes.matchedByDeviceKey) {
-            if (activeStreams.containsKey(devKey)) continue
+            if (orch.hasActiveStream(devKey)) continue
             val dev = devicesByKey[devKey] ?: continue
             val friendlyName =
                 try {
@@ -311,7 +367,7 @@ class UsbGamepadStreamManager(private val context: Context) {
                         key,
                     )
                 }
-            activeStreams[devKey] = job
+            orch.registerStream(devKey, job)
             job.start()
         }
     }
@@ -362,6 +418,7 @@ class UsbGamepadStreamManager(private val context: Context) {
         var epOutRef: UsbEndpoint? = null
         var bridge: GamepadUdpBridge? = null
         var rumbleJob: Job? = null
+        var streamStarted = false
 
         try {
             val found = findGamepadEndpoints(device)
@@ -379,14 +436,16 @@ class UsbGamepadStreamManager(private val context: Context) {
                 } ?: return
             conn =
                 hostManager.tryAcquireExclusiveDevice(
-                    expected,
+                    expected = expected,
                     requestClose = { myJob?.cancel() },
                     claimAllInterfaces = false,
+                    ownerKind = ExclusiveOwnerKind.GAMEPAD_SLOT,
                 ) ?: return
             if (!conn.claimInterface(iface, true)) {
                 return
             }
             claimedIface = iface
+            streamStarted = true
 
             val sessionEpoch = SecureRandom().nextLong()
             val udpBridge = GamepadUdpBridge(host, port, key, sessionEpoch)
@@ -601,11 +660,6 @@ class UsbGamepadStreamManager(private val context: Context) {
                 } catch (_: Exception) {}
             }
             if (conn != null) hostManager.closeDevice(busId, expectedConnection = conn)
-            if (myJob != null) {
-                activeStreams.remove(hwId, myJob)
-            } else {
-                activeStreams.remove(hwId)
-            }
             updateSlotTelemetry(slotIndex) {
                 it.copy(
                     status = SlotStreamStatus.WAITING_FOR_CONTROLLER,
@@ -621,26 +675,39 @@ class UsbGamepadStreamManager(private val context: Context) {
                     rumbleSmall = 0,
                 )
             }
+            orchestrator.onStreamFinished(
+                deviceKey = hwId,
+                job = myJob,
+                triggerReconcile = streamStarted && slotBindings.isNotEmpty() && scope.isActive,
+            )
             Log.i(TAG, "Stopped UDP gamepad stream for $hwId (slot $slotIndex).")
         }
     }
 
     @Synchronized
     fun stopAllStreams() {
-        for (job in activeStreams.values) job.cancel()
-        activeStreams.clear()
+        orchestrator.stopAllStreams()
     }
 
-    @Synchronized
     fun shutdown() {
-        leaseWatchdogJob?.cancel()
-        leaseWatchdogJob = null
-        stopAllStreams()
-        slotBindings.clear()
-        targetHost = null
-        sharedKey = null
-        leaseOwnerId = null
-        _leaseState.value = GamepadLeaseSnapshot()
-        scope.cancel()
+        val claimGen =
+            synchronized(this) {
+                leaseWatchdogJob?.cancel()
+                leaseWatchdogJob = null
+                orchestrator.reset()
+                slotBindings.clear()
+                targetHost = null
+                sharedKey = null
+                leaseOwnerId = null
+                _leaseState.value = GamepadLeaseSnapshot()
+                if (releaseListenerRegistered) {
+                    hostManager.removeDeviceReleaseListener(deviceReleaseListener)
+                    releaseListenerRegistered = false
+                }
+                scope.cancel()
+                leaseGeneration += 1L
+                leaseGeneration
+            }
+        hostManager.updateGamepadClaimedHardwareIds(emptySet(), claimGen)
     }
 }

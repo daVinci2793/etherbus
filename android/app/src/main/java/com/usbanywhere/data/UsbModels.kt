@@ -88,4 +88,6 @@ data class ServerRuntimeStats(
     val totalBytesReceived: Long = 0,
     val currentPollingRateHz: Double = 0.0,
     val lastError: String? = null,
+    val controlTlsReady: Boolean = false,
+    val controlTlsError: String? = null,
 )

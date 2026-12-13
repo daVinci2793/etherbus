@@ -115,6 +115,54 @@ class UsbIpServerLogicTest {
     }
 
     @Test
+    fun cancelAndRemovePurges32QueuedControlTasksSo33rdSucceeds() {
+        val executor = boundedControlExecutor("test-control-purge", capacity = 32)
+        val task0Started = CountDownLatch(1)
+        val releaseTask0 = CountDownLatch(1)
+        val task33Ran = CountDownLatch(1)
+        try {
+            executor.submit {
+                task0Started.countDown()
+                releaseTask0.await()
+            }
+            assertTrue(task0Started.await(2, TimeUnit.SECONDS))
+
+            val queuedFutures = (1..32).map { executor.submit {} }
+            queuedFutures.forEach { executor.cancelAndRemove(it) }
+            assertEquals(0, executor.queue.size)
+
+            // 33rd task must be accepted without RejectedExecutionException while task 0 is still
+            // running.
+            val future33 = executor.submit { task33Ran.countDown() }
+            assertEquals(1, executor.queue.size)
+            releaseTask0.countDown()
+            assertTrue(task33Ran.await(2, TimeUnit.SECONDS))
+            future33.get(2, TimeUnit.SECONDS)
+        } finally {
+            releaseTask0.countDown()
+            executor.shutdownNow()
+            assertTrue(executor.awaitTermination(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun openBoundServerSocketFailsClosedOnExplicitBindFailure() {
+        val loopback = InetAddress.getLoopbackAddress()
+        ServerSocket().use { occupied ->
+            occupied.reuseAddress = false
+            occupied.bind(java.net.InetSocketAddress(loopback, 0))
+            // Binding another socket to a non-local explicit address must fail closed rather than
+            // falling back to wildcard 0.0.0.0.
+            val nonLocal = InetAddress.getByName("203.0.113.1")
+            assertThrows(IOException::class.java) { openBoundServerSocket(0, nonLocal) }
+        }
+        assertEquals(null, resolveBindInetAddress(""))
+        assertEquals(null, resolveBindInetAddress("0.0.0.0"))
+        assertEquals(null, resolveBindInetAddress("::"))
+        assertThrows(IOException::class.java) { resolveBindInetAddress("not-an-ip") }
+    }
+
+    @Test
     fun completedSubmitIsWrittenBeforeUnlinkReportsAlreadyCompleted() {
         val responses = PendingResponses<String>(DataOutputStream(ByteArrayOutputStream()))
         assertEquals(null, responses.putIfAbsent(42, "pending"))

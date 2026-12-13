@@ -36,6 +36,25 @@ class AppPreferencesTest {
     }
 
     @Test
+    fun testServerPortValidationRejectsReservedControlPorts() {
+        assertFalse(AppPreferences.isValidServerPort(3241))
+        assertFalse(AppPreferences.isValidServerPort(3246))
+        assertFalse(AppPreferences.isValidServerPort(0))
+        assertFalse(AppPreferences.isValidServerPort(1023))
+        assertFalse(AppPreferences.isValidServerPort(65536))
+
+        assertTrue(AppPreferences.isValidServerPort(3240))
+        assertTrue(AppPreferences.isValidServerPort(3242))
+        assertTrue(AppPreferences.isValidServerPort(3247))
+        assertTrue(AppPreferences.isValidServerPort(65535))
+
+        assertEquals(3240, AppPreferences.sanitizeServerPort(3241))
+        assertEquals(3240, AppPreferences.sanitizeServerPort(3246))
+        assertEquals(3240, AppPreferences.sanitizeServerPort(80))
+        assertEquals(3242, AppPreferences.sanitizeServerPort(3242))
+    }
+
+    @Test
     fun testBindAddressValidation() {
         assertTrue(AppPreferences.isValidBindAddress(""))
         assertTrue(AppPreferences.isValidBindAddress("0.0.0.0"))

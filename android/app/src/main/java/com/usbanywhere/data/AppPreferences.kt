@@ -32,6 +32,14 @@ object AppPreferences {
     const val DEFAULT_KEEP_AWAKE = true
     const val DEFAULT_OLED_DIM_MODE = false
     const val DEFAULT_SERVER_PORT = 3240
+    const val RESERVED_DISCOVERY_PORT = 3241
+    const val RESERVED_CONTROL_TLS_PORT = 3246
+    val RESERVED_PORTS: Set<Int> = setOf(RESERVED_DISCOVERY_PORT, RESERVED_CONTROL_TLS_PORT)
+
+    fun isValidServerPort(port: Int): Boolean = port in 1024..65535 && port !in RESERVED_PORTS
+
+    fun sanitizeServerPort(port: Int): Int =
+        if (isValidServerPort(port)) port else DEFAULT_SERVER_PORT
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -73,12 +81,13 @@ object AppPreferences {
 
     fun getServerPort(context: Context): Int {
         val port = getPrefs(context).getInt(KEY_SERVER_PORT, DEFAULT_SERVER_PORT)
-        return if (port in 1024..65535) port else DEFAULT_SERVER_PORT
+        return sanitizeServerPort(port)
     }
 
-    fun setServerPort(context: Context, port: Int) {
-        val validPort = if (port in 1024..65535) port else DEFAULT_SERVER_PORT
-        getPrefs(context).edit().putInt(KEY_SERVER_PORT, validPort).apply()
+    fun setServerPort(context: Context, port: Int): Boolean {
+        if (!isValidServerPort(port)) return false
+        getPrefs(context).edit().putInt(KEY_SERVER_PORT, port).apply()
+        return true
     }
 
     fun isValidBindAddress(ip: String?): Boolean {

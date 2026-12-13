@@ -378,6 +378,24 @@ fun ServerStatusHeroCard(
                     MetricColumn("PACKETS", "${stats.totalPacketsSent}")
                 }
             }
+
+            if (stats.lastError != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Server error: ${stats.lastError}",
+                    color = AccentError,
+                    fontSize = 12.sp,
+                )
+            }
+
+            if (stats.isRunning && stats.controlTlsError != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "TLS control (:3246) unavailable: ${stats.controlTlsError}",
+                    color = AccentWarning,
+                    fontSize = 12.sp,
+                )
+            }
         }
     }
 }

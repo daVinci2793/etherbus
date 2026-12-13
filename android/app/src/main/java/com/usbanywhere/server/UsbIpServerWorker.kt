@@ -66,10 +66,7 @@ class UsbIpServerWorker(
                             Log.i(TAG, "Client $clientIp requested device list")
                             val sharedDevs =
                                 hostManager.exportedDevices().filter {
-                                    UsbGamepadStreamManager.getBoundSlotForHardwareId(
-                                        it.vendorHex,
-                                        it.productHex,
-                                    ) == null
+                                    !hostManager.isClaimedByGamepad(it.vendorHex, it.productHex)
                                 }
                             UsbIpPackets.writeRepDevlist(output, sharedDevs)
                         }
@@ -82,20 +79,18 @@ class UsbIpServerWorker(
                             )
 
                             val dev = hostManager.exportedDevices().find { it.busId == busId }
-                            // Enforce export policy & prevent duplicate concurrent attach of the
-                            // same BusId
-                            val claimedBySlot =
-                                dev != null &&
-                                    UsbGamepadStreamManager.getBoundSlotForHardwareId(
-                                        dev.vendorHex,
-                                        dev.productHex,
-                                    ) != null
+                            // Enforce export policy, gamepad claim exclusion, and single-worker
+                            // exclusive ownership atomically inside UsbHostManager.
                             val conn =
                                 synchronized(this) {
-                                    if (!isRunning || dev == null || claimedBySlot) null
+                                    if (!isRunning || dev == null) null
                                     else
                                         hostManager
-                                            .tryAcquireExclusiveDevice(dev, ::requestClose)
+                                            .tryAcquireExclusiveDevice(
+                                                expected = dev,
+                                                requestClose = ::requestClose,
+                                                ownerKind = ExclusiveOwnerKind.RAW_USBIP,
+                                            )
                                             ?.also {
                                                 attachedBusId = busId
                                                 attachedConnection = it

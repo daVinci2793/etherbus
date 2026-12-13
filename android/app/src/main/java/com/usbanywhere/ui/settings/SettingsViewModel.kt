@@ -164,11 +164,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun setServerPort(port: Int) {
-        val validPort = if (port in 1024..65535) port else AppPreferences.DEFAULT_SERVER_PORT
-        _serverPort.value = validPort
-        AppPreferences.setServerPort(context, validPort)
-        addLog("USB/IP Server Port set to: $validPort (Requires server restart to rebind)")
+    fun setServerPort(port: Int): Boolean {
+        if (!AppPreferences.isValidServerPort(port)) {
+            addLog(
+                "Rejected USB/IP Server Port $port (must be 1024..65535 and cannot use reserved ports 3241 or 3246)",
+            )
+            return false
+        }
+        _serverPort.value = port
+        AppPreferences.setServerPort(context, port)
+        addLog("USB/IP Server Port set to: $port (Requires server restart to rebind)")
+        return true
     }
 
     fun setBindAddress(ip: String): Boolean {
