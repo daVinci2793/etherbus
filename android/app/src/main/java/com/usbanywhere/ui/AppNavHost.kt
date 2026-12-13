@@ -30,9 +30,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -78,11 +79,9 @@ fun AppNavHost(
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var focusedTab by remember { mutableIntStateOf(-1) }
+    var initialFocusRequested by remember(isTvMode) { mutableStateOf(false) }
     val tabFocusRequesters = remember { AppTab.entries.map { FocusRequester() } }
 
-    LaunchedEffect(isTvMode) {
-        if (isTvMode) tabFocusRequesters[selectedTab].requestFocus()
-    }
     BackHandler(enabled = isTvMode && focusedTab == -1) {
         tabFocusRequesters[selectedTab].requestFocus()
     }
@@ -200,6 +199,12 @@ fun AppNavHost(
                                     Modifier.padding(vertical = 4.dp)
                                         .testTag("tab-${tab.name}")
                                         .focusRequester(tabFocusRequesters[index])
+                                        .onGloballyPositioned {
+                                            if (isSelected && !initialFocusRequested) {
+                                                initialFocusRequested =
+                                                    tabFocusRequesters[index].requestFocus()
+                                            }
+                                        }
                                         .onFocusChanged {
                                             if (it.isFocused || it.hasFocus) focusedTab = index
                                             else if (focusedTab == index) focusedTab = -1
