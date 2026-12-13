@@ -13,7 +13,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val resolvedVersionName =
             (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() }
-                ?: "1.2.2" // x-release-please-version
+                ?: "2.0.0" // x-release-please-version
         val semverParts = resolvedVersionName.split(".").mapNotNull { it.toIntOrNull() }
         val derivedVersionCode =
             if (semverParts.size == 3) {
