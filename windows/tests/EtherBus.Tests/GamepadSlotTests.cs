@@ -313,15 +313,21 @@ public class GamepadSlotTests
     }
 
     [Fact]
-    public void HidMaestro_TryParseXInputRumbleReport_DecodesValidAndRejectsInvalid()
+    public void HidMaestro_TryParseRumble_DecodesEachSourceLayoutAndRejectsInvalid()
     {
-        byte[] valid = [0x00, 0x08, 0x00, 0xC8, 0x40, 0x00, 0x00, 0x00];
-        Assert.True(HidMaestroBackend.TryParseXInputRumbleReport(valid, out var large, out var small));
+        byte[] xinput = [0x00, 0x08, 0xC8, 0x40, 0x02];
+        Assert.True(HidMaestroBackend.TryParseRumble(2, xinput, out var large, out var small));
         Assert.Equal((byte)0xC8, large);
         Assert.Equal((byte)0x40, small);
 
-        byte[] invalid = [0x01, 0x02, 0x03];
-        Assert.False(HidMaestroBackend.TryParseXInputRumbleReport(invalid, out _, out _));
+        byte[] hidOutput = [0x00, 0x08, 0x00, 0xC8, 0x40, 0x00, 0x00, 0x00];
+        Assert.True(HidMaestroBackend.TryParseRumble(0, hidOutput, out large, out small));
+        Assert.Equal((byte)0xC8, large);
+        Assert.Equal((byte)0x40, small);
+
+        Assert.False(HidMaestroBackend.TryParseRumble(2, [0x00, 0x08, 0xC8], out _, out _));
+        Assert.False(HidMaestroBackend.TryParseRumble(0, [0x01, 0x02, 0x03, 0x04, 0x05], out _, out _));
+        Assert.False(HidMaestroBackend.TryParseRumble(1, hidOutput, out _, out _));
     }
 
     [Fact]
@@ -359,16 +365,42 @@ public class GamepadSlotTests
     }
 
     [Fact]
-    public void RumbleRateLimiter_CapsHighFrequencyUpdates_AndAlwaysAllowsZeroStop()
+    public void RumbleRateLimiter_CoalescesHighFrequencyUpdates_AndAlwaysAllowsZeroStop()
     {
         var limiter = new EtherBus.Service.Gamepads.RumbleRateLimiter(maxHz: 30);
-        Assert.True(limiter.ShouldSend(1, 200, 100, TimeSpan.Zero));
-        // 10 ms later (< 33.3 ms) -> throttled
-        Assert.False(limiter.ShouldSend(1, 220, 110, TimeSpan.FromMilliseconds(10)));
-        // Zero-motor shutoff MUST bypass throttle immediately
-        Assert.True(limiter.ShouldSend(1, 0, 0, TimeSpan.FromMilliseconds(12)));
-        // After 35 ms -> allowed again
-        Assert.True(limiter.ShouldSend(1, 150, 50, TimeSpan.FromMilliseconds(50)));
+        Assert.True(limiter.Submit(1, 200, 100, TimeSpan.Zero).SendNow);
+        // 10 ms later (< 33.3 ms) -> deferred, and the caller schedules one flush
+        var deferred = limiter.Submit(1, 220, 110, TimeSpan.FromMilliseconds(10));
+        Assert.False(deferred.SendNow);
+        Assert.NotNull(deferred.FlushAfter);
+        // A newer level replaces the pending one without scheduling another flush
+        Assert.Null(limiter.Submit(1, 230, 120, TimeSpan.FromMilliseconds(20)).FlushAfter);
+        Assert.Equal(new(true, false, default), limiter.TakeDue(1, TimeSpan.FromMilliseconds(30)));
+        Assert.Equal(new(true, true, ((byte)230, (byte)120)), limiter.TakeDue(1, TimeSpan.FromMilliseconds(40)));
+        // Zero-motor shutoff MUST bypass throttle immediately and discard any pending level
+        Assert.False(limiter.Submit(1, 50, 50, TimeSpan.FromMilliseconds(45)).SendNow);
+        Assert.True(limiter.Submit(1, 0, 0, TimeSpan.FromMilliseconds(46)).SendNow);
+        Assert.False(limiter.TakeDue(1, TimeSpan.FromMilliseconds(200)).Pending);
+    }
+
+    [Fact]
+    public void RumbleRateLimiter_DeliversStartThatImmediatelyFollowsStop()
+    {
+        var limiter = new EtherBus.Service.Gamepads.RumbleRateLimiter(maxHz: 30);
+        Assert.True(limiter.Submit(1, 0, 0, TimeSpan.Zero).SendNow);
+        var start = limiter.Submit(1, 255, 255, TimeSpan.FromMilliseconds(1));
+        Assert.False(start.SendNow);
+        Assert.Equal(new(true, true, ((byte)255, (byte)255)), limiter.TakeDue(1, TimeSpan.Zero + start.FlushAfter!.Value + TimeSpan.FromMilliseconds(1)));
+    }
+
+    [Fact]
+    public void RumbleRateLimiter_CancelDiscardsPendingLevel()
+    {
+        var limiter = new EtherBus.Service.Gamepads.RumbleRateLimiter(maxHz: 30);
+        Assert.True(limiter.Submit(2, 100, 100, TimeSpan.Zero).SendNow);
+        Assert.False(limiter.Submit(2, 120, 120, TimeSpan.FromMilliseconds(5)).SendNow);
+        limiter.Cancel(2);
+        Assert.False(limiter.TakeDue(2, TimeSpan.FromSeconds(1)).Pending);
     }
 
     [Fact]
@@ -376,12 +408,15 @@ public class GamepadSlotTests
     {
         var limiter = new EtherBus.Service.Gamepads.RumbleRateLimiter();
         var accepted = 0;
+        var flushes = 0;
         Parallel.For(0, 1000, _ =>
         {
-            if (limiter.ShouldSend(1, 128, 128, TimeSpan.Zero))
-                Interlocked.Increment(ref accepted);
+            var submission = limiter.Submit(1, 128, 128, TimeSpan.Zero);
+            if (submission.SendNow) Interlocked.Increment(ref accepted);
+            if (submission.FlushAfter is not null) Interlocked.Increment(ref flushes);
         });
         Assert.Equal(1, accepted);
+        Assert.Equal(1, flushes);
     }
 
     [Fact]

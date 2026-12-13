@@ -9,12 +9,14 @@ using Microsoft.Extensions.Logging;
 namespace EtherBus.Service.Gamepads;
 
 /// <summary>
-/// Thread-safe 30 Hz rumble rate-limiter that always permits immediate motor-stop packets.
+/// Thread-safe 30 Hz rumble rate-limiter. Motor stops are sent immediately; non-zero updates
+/// inside the interval are coalesced so the latest requested level is sent when it elapses.
 /// </summary>
 public sealed class RumbleRateLimiter
 {
     private readonly TimeSpan _minInterval;
     private readonly Dictionary<int, TimeSpan> _lastSent = new();
+    private readonly Dictionary<int, (byte Large, byte Small)> _pending = new();
     private readonly Lock _gate = new();
 
     public RumbleRateLimiter(int maxHz = 30)
@@ -22,19 +24,52 @@ public sealed class RumbleRateLimiter
         _minInterval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(maxHz, 1, 120));
     }
 
-    public bool ShouldSend(int slotIndex, byte largeMotor, byte smallMotor, TimeSpan elapsed)
+    /// <summary>
+    /// Returns <see cref="RumbleSubmission.SendNow"/> when the update may be sent immediately.
+    /// Otherwise the update becomes the slot's pending level; <see cref="RumbleSubmission.FlushAfter"/>
+    /// is set only when the caller must schedule a flush for a newly pending slot.
+    /// </summary>
+    public RumbleSubmission Submit(int slotIndex, byte largeMotor, byte smallMotor, TimeSpan elapsed)
     {
         lock (_gate)
         {
             if ((largeMotor != 0 || smallMotor != 0) &&
-                _lastSent.TryGetValue(slotIndex, out var prev) && (elapsed - prev) < _minInterval)
-                return false;
+                _lastSent.TryGetValue(slotIndex, out var prev) && elapsed - prev < _minInterval)
+            {
+                var flushNeeded = !_pending.ContainsKey(slotIndex);
+                _pending[slotIndex] = (largeMotor, smallMotor);
+                return new(false, flushNeeded ? _minInterval - (elapsed - prev) : null);
+            }
 
+            _pending.Remove(slotIndex);
             _lastSent[slotIndex] = elapsed;
-            return true;
+            return new(true, null);
         }
     }
+
+    /// <summary>Takes the slot's pending level once its interval has elapsed.</summary>
+    public RumbleFlush TakeDue(int slotIndex, TimeSpan elapsed)
+    {
+        lock (_gate)
+        {
+            if (!_pending.TryGetValue(slotIndex, out var pending)) return new(false, false, default);
+            if (_lastSent.TryGetValue(slotIndex, out var prev) && elapsed - prev < _minInterval) return new(true, false, default);
+            _pending.Remove(slotIndex);
+            _lastSent[slotIndex] = elapsed;
+            return new(true, true, pending);
+        }
+    }
+
+    public void Cancel(int slotIndex)
+    {
+        lock (_gate)
+            _pending.Remove(slotIndex);
+    }
 }
+
+public readonly record struct RumbleSubmission(bool SendNow, TimeSpan? FlushAfter);
+
+public readonly record struct RumbleFlush(bool Pending, bool Due, (byte Large, byte Small) Level);
 
 /// <summary>
 /// Hosted daemon worker managing persistent virtual gamepad slots, authenticated UDP port 3245
@@ -431,10 +466,35 @@ public sealed class GamepadSlotWorker : BackgroundService
 
     private void OnBackendRumbleReceived(GamepadRumbleState rumble)
     {
-        if (!_rumbleLimiter.ShouldSend(rumble.SlotIndex, rumble.LargeMotor, rumble.SmallMotor, _clock.GetElapsedTime(_startedAt)))
-            return;
+        var submission = _rumbleLimiter.Submit(rumble.SlotIndex, rumble.LargeMotor, rumble.SmallMotor, _clock.GetElapsedTime(_startedAt));
+        if (submission.SendNow)
+            SendRumblePacket(rumble.SlotIndex, rumble.LargeMotor, rumble.SmallMotor);
+        else if (submission.FlushAfter is { } delay)
+            _ = FlushPendingRumbleAsync(rumble.SlotIndex, delay);
+    }
 
-        SendRumblePacket(rumble.SlotIndex, rumble.LargeMotor, rumble.SmallMotor);
+    private async Task FlushPendingRumbleAsync(int slotIndex, TimeSpan delay)
+    {
+        try
+        {
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                await Task.Delay(delay, _clock).ConfigureAwait(false);
+                switch (_rumbleLimiter.TakeDue(slotIndex, _clock.GetElapsedTime(_startedAt)))
+                {
+                    case { Due: true, Level: var level }:
+                        SendRumblePacket(slotIndex, level.Large, level.Small);
+                        return;
+                    case { Pending: false }:
+                        return;
+                }
+                delay = TimeSpan.FromMilliseconds(2);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Failed flushing coalesced rumble for slot {Slot}", slotIndex);
+        }
     }
 
     private void SendRumblePacket(int slotIndex, byte largeMotor, byte smallMotor)
@@ -445,6 +505,7 @@ public sealed class GamepadSlotWorker : BackgroundService
 
     private void StopRumbleAndForgetOwner(int slotIndex)
     {
+        _rumbleLimiter.Cancel(slotIndex);
         lock (_rumbleSendGate)
         {
             SendRumblePacketLocked(slotIndex, 0, 0);

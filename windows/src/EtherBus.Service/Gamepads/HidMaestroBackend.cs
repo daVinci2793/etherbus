@@ -57,21 +57,28 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         _logger = logger;
     }
 
+    private const byte HidOutputSource = 0;
+    private const byte XInputOutputSource = 2;
+
     /// <summary>
-    /// Parses a standard 8-byte XInput rumble output report ([0x00, 0x08, 0x00, large, small, ...]).
+    /// Decodes rumble from a HIDMaestro output packet. XInputSetState arrives as the 5-byte XUSB
+    /// vibration packet ([command, size, low-frequency, high-frequency, reserved]); HID output uses the
+    /// 8-byte Xbox 360 USB report ([0x00, 0x08, 0x00, large, small, ...]).
     /// </summary>
-    public static bool TryParseXInputRumbleReport(ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor)
+    public static bool TryParseRumble(byte source, ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor)
     {
-        largeMotor = 0;
-        smallMotor = 0;
-        if (data.Length < 5) return false;
-        if (data[0] == 0x00 && data[1] == 0x08)
+        (largeMotor, smallMotor) = (0, 0);
+        switch (source)
         {
-            largeMotor = data[3];
-            smallMotor = data[4];
-            return true;
+            case XInputOutputSource when data.Length >= 4:
+                (largeMotor, smallMotor) = (data[2], data[3]);
+                return true;
+            case HidOutputSource when data.Length >= 5 && data[0] == 0x00 && data[1] == 0x08:
+                (largeMotor, smallMotor) = (data[3], data[4]);
+                return true;
+            default:
+                return false;
         }
-        return false;
     }
 
     /// <summary>
@@ -323,13 +330,18 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
     private Action<TCtrl, TPkt> CreateTypedOutputHandler<TCtrl, TPkt>(int slotIndex)
     {
         var dataField = typeof(TPkt).GetField("Data");
+        var sourceField = typeof(TPkt).GetField("Source");
+        var reportedUnknown = 0;
         return (_, packet) =>
         {
-            if (dataField?.GetValue(packet) is ReadOnlyMemory<byte> mem &&
-                TryParseXInputRumbleReport(mem.Span, out var large, out var small))
-            {
+            if (dataField?.GetValue(packet) is not ReadOnlyMemory<byte> mem || sourceField?.GetValue(packet) is not { } sourceValue)
+                return;
+            var source = Convert.ToByte(sourceValue);
+            if (TryParseRumble(source, mem.Span, out var large, out var small))
                 RaiseRumble(new GamepadRumbleState(slotIndex, large, small, DateTimeOffset.UtcNow));
-            }
+            else if (Interlocked.Exchange(ref reportedUnknown, 1) == 0)
+                _logger.LogInformation("Ignoring unrecognized HIDMaestro output for slot {Slot}: source {Source}, {Length} bytes.",
+                    slotIndex, source, mem.Length);
         };
     }
 
