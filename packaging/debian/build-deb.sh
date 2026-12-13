@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a Debian Policy v4.7 & FHS 3.0 compliant .deb package for EtherBus.Service
+# Builds the EtherBus.Service Debian package.
 # Usage: ./packaging/debian/build-deb.sh <version> <amd64|arm64> <publish-dir> <output-dir>
 set -euo pipefail
 
@@ -7,6 +7,8 @@ VERSION="${1:?Version required (e.g. 1.1.1)}"
 DEB_ARCH="${2:?Debian arch required (amd64 or arm64)}"
 PUBLISH_DIR="${3:?Published EtherBus.Service directory required}"
 OUT_DIR="${4:?Output directory required}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version" >&2; exit 1; }
+case "$DEB_ARCH" in amd64|arm64) ;; *) echo "Unsupported architecture" >&2; exit 1 ;; esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_NAME="etherbus-service"
@@ -16,16 +18,26 @@ trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p \
   "$STAGE/DEBIAN" \
+  "$STAGE/usr/bin" \
   "$STAGE/usr/lib/etherbus" \
   "$STAGE/usr/lib/systemd/system" \
+  "$STAGE/usr/lib/tmpfiles.d" \
+  "$STAGE/usr/lib/modules-load.d" \
   "$STAGE/usr/share/doc/$PKG_NAME" \
   "$OUT_DIR"
 
-# 1. Install FHS binaries (strip debug PDBs) & merged-/usr systemd unit
+# 1. Install FHS binaries (strip debug PDBs), CLI wrapper & merged-/usr systemd unit
 cp -a "$PUBLISH_DIR"/. "$STAGE/usr/lib/etherbus/"
 rm -f "$STAGE/usr/lib/etherbus/"*.pdb
 chmod 0755 "$STAGE/usr/lib/etherbus/EtherBus.Service"
+cat <<'EOF' > "$STAGE/usr/bin/etherbus-service"
+#!/bin/sh
+exec /usr/lib/etherbus/EtherBus.Service "$@"
+EOF
+chmod 0755 "$STAGE/usr/bin/etherbus-service"
 install -m 0644 "$SCRIPT_DIR/etherbus.service" "$STAGE/usr/lib/systemd/system/etherbus.service"
+install -m 0644 "$SCRIPT_DIR/etherbus.tmpfiles" "$STAGE/usr/lib/tmpfiles.d/etherbus.conf"
+install -m 0644 "$SCRIPT_DIR/etherbus.modules" "$STAGE/usr/lib/modules-load.d/etherbus.conf"
 
 # 2. DEP-5 copyright + compressed Debian changelog
 install -m 0644 "$SCRIPT_DIR/copyright" "$STAGE/usr/share/doc/$PKG_NAME/copyright"
@@ -52,7 +64,7 @@ Architecture: $DEB_ARCH
 Installed-Size: $INSTALLED_SIZE
 Maintainer: EtherBus Contributors <etherbus@users.noreply.github.com>
 Homepage: https://github.com/daVinci2793/etherbus
-Depends: dotnet-runtime-10.0 | aspnetcore-runtime-10.0, libc6
+Depends: dotnet-runtime-10.0 | aspnetcore-runtime-10.0, libc6, adduser, init-system-helpers (>= 1.54)
 Recommends: usbip, kmod
 Description: Open-Source USB over IP and Persistent Virtual Gamepad daemon
  EtherBus provides least-privilege USB/IP client management and always-mounted
@@ -61,58 +73,10 @@ Description: Open-Source USB over IP and Persistent Virtual Gamepad daemon
 EOF
 chmod 0644 "$STAGE/DEBIAN/control"
 
-# 5. Maintainer scripts (Debian Policy Section 6 compliant: POSIX sh, set -e, respects admin enablement & policy-rc.d)
-cat <<'EOF' > "$STAGE/DEBIAN/postinst"
-#!/bin/sh
-set -e
-case "$1" in
-  configure)
-    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-      systemctl daemon-reload >/dev/null 2>&1 || true
-      # Enable only on fresh install ($2 empty) so administrator disablement is preserved across upgrades
-      if [ -z "$2" ]; then
-        systemctl enable etherbus.service >/dev/null 2>&1 || true
-      fi
-      if [ ! -x /usr/sbin/policy-rc.d ] || /usr/sbin/policy-rc.d etherbus start >/dev/null 2>&1; then
-        if systemctl is-enabled --quiet etherbus.service 2>/dev/null; then
-          systemctl restart etherbus.service >/dev/null 2>&1 || true
-        fi
-      fi
-    fi
-    ;;
-esac
-exit 0
-EOF
-chmod 0755 "$STAGE/DEBIAN/postinst"
-
-cat <<'EOF' > "$STAGE/DEBIAN/prerm"
-#!/bin/sh
-set -e
-case "$1" in
-  remove|upgrade|deconfigure)
-    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-      systemctl stop etherbus.service >/dev/null 2>&1 || true
-    fi
-    ;;
-esac
-exit 0
-EOF
-chmod 0755 "$STAGE/DEBIAN/prerm"
-
-cat <<'EOF' > "$STAGE/DEBIAN/postrm"
-#!/bin/sh
-set -e
-case "$1" in
-  purge)
-    rm -rf /var/lib/etherbus /etc/etherbus /run/etherbus
-    ;;
-esac
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-  systemctl daemon-reload >/dev/null 2>&1 || true
-fi
-exit 0
-EOF
-chmod 0755 "$STAGE/DEBIAN/postrm"
+# 5. Checked POSIX maintainer scripts.
+for script in postinst prerm postrm; do
+  install -m 0755 "$SCRIPT_DIR/$script" "$STAGE/DEBIAN/$script"
+done
 
 # 6. Build deterministic root-owned .deb
 DEB_FILE="$OUT_DIR/${PKG_NAME}_${VERSION}-1_${DEB_ARCH}.deb"

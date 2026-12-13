@@ -3,15 +3,15 @@ package com.usbanywhere.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.util.Log
 import com.usbanywhere.data.AppPreferences
-import com.usbanywhere.server.UsbIpServerService
 
 /**
- * Handles USB device attachment events.
- * Strictly non-intrusive: Disabled by default in the manifest and checks [AppPreferences]
- * before starting the background service.
+ * Handles USB device attachment events. Strictly non-intrusive: Disabled by default in the manifest
+ * and checks [AppPreferences] before starting the background service.
  */
 class UsbAttachedReceiver : BroadcastReceiver() {
 
@@ -25,13 +25,22 @@ class UsbAttachedReceiver : BroadcastReceiver() {
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             val isEnabled = AppPreferences.isAutostartOnUsb(context)
             if (!isEnabled) {
-                Log.d(TAG, "USB attached but auto-start is disabled by user. Ignoring event (Zero-Intrusion).")
+                Log.d(
+                    TAG,
+                    "USB attached but auto-start is disabled by user. Ignoring event (Zero-Intrusion).",
+                )
                 return
             }
 
-            Log.i(TAG, "USB attached & user opted in. Starting UsbIpServerService in background.")
             try {
-                UsbIpServerService.startService(context)
+                val device =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                    }
+                device?.let { com.usbanywhere.server.UsbStartRequest.handle(context, it) }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start USB/IP server on USB attach", e)
             }

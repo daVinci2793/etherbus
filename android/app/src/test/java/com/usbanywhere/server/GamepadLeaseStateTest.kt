@@ -12,37 +12,43 @@ class GamepadLeaseStateTest {
 
     @Test
     fun applyLease_identicalHash_returnsNoopRenewWithoutTearingDownTelemetry() {
-        val initial = GamepadLeaseReducer.applyLease(
-            current = GamepadLeaseSnapshot(),
-            targetIp = "10.10.10.50",
-            udpPort = 3245,
-            configHash = "abc123",
-            leaseTtlMs = 35_000L,
-            bindings = listOf(slot2, slot1),
-            nowMs = 1_000L
-        )
+        val initial =
+            GamepadLeaseReducer.applyLease(
+                current = GamepadLeaseSnapshot(),
+                targetIp = "10.10.10.50",
+                udpPort = 3245,
+                configHash = "abc123",
+                leaseTtlMs = 35_000L,
+                bindings = listOf(slot2, slot1),
+                nowMs = 1_000L,
+            )
         assertEquals(LeaseApplyAction.RECONFIGURE, initial.action)
         assertEquals(GamepadLeaseStatus.SYNCED, initial.nextSnapshot.status)
         assertEquals(listOf(1, 2), initial.nextSnapshot.slots.map { it.spec.slotIndex })
         assertEquals(36_000L, initial.nextSnapshot.leaseExpiresAtMs)
 
         // Simulate live streaming telemetry on slot 1
-        val streamingSnapshot = initial.nextSnapshot.copy(
-            slots = initial.nextSnapshot.slots.map {
-                if (it.spec.slotIndex == 1) it.copy(status = SlotStreamStatus.STREAMING, packetsPerSecond = 250) else it
-            }
-        )
+        val streamingSnapshot =
+            initial.nextSnapshot.copy(
+                slots =
+                    initial.nextSnapshot.slots.map {
+                        if (it.spec.slotIndex == 1)
+                            it.copy(status = SlotStreamStatus.STREAMING, packetsPerSecond = 250)
+                        else it
+                    },
+            )
 
         // Periodic 10s renewal with identical hash MUST be NOOP_RENEW and preserve live telemetry
-        val renewed = GamepadLeaseReducer.applyLease(
-            current = streamingSnapshot,
-            targetIp = "10.10.10.50",
-            udpPort = 3245,
-            configHash = "abc123",
-            leaseTtlMs = 35_000L,
-            bindings = listOf(slot1, slot2),
-            nowMs = 11_000L
-        )
+        val renewed =
+            GamepadLeaseReducer.applyLease(
+                current = streamingSnapshot,
+                targetIp = "10.10.10.50",
+                udpPort = 3245,
+                configHash = "abc123",
+                leaseTtlMs = 35_000L,
+                bindings = listOf(slot1, slot2),
+                nowMs = 11_000L,
+            )
         assertEquals(LeaseApplyAction.NOOP_RENEW, renewed.action)
         assertEquals(46_000L, renewed.nextSnapshot.leaseExpiresAtMs)
         assertEquals(SlotStreamStatus.STREAMING, renewed.nextSnapshot.slots.first().status)
@@ -51,37 +57,41 @@ class GamepadLeaseStateTest {
 
     @Test
     fun applyLease_changedHashOrEmptyBindings_reconfiguresOrClears() {
-        val synced = GamepadLeaseReducer.applyLease(
-            current = GamepadLeaseSnapshot(),
-            targetIp = "10.10.10.50",
-            udpPort = 3245,
-            configHash = "hash-v1",
-            leaseTtlMs = 35_000L,
-            bindings = listOf(slot1, slot2),
-            nowMs = 1_000L
-        ).nextSnapshot
+        val synced =
+            GamepadLeaseReducer.applyLease(
+                    current = GamepadLeaseSnapshot(),
+                    targetIp = "10.10.10.50",
+                    udpPort = 3245,
+                    configHash = "hash-v1",
+                    leaseTtlMs = 35_000L,
+                    bindings = listOf(slot1, slot2),
+                    nowMs = 1_000L,
+                )
+                .nextSnapshot
 
-        val shrunk = GamepadLeaseReducer.applyLease(
-            current = synced,
-            targetIp = "10.10.10.50",
-            udpPort = 3245,
-            configHash = "hash-v2",
-            leaseTtlMs = 35_000L,
-            bindings = listOf(slot1),
-            nowMs = 5_000L
-        )
+        val shrunk =
+            GamepadLeaseReducer.applyLease(
+                current = synced,
+                targetIp = "10.10.10.50",
+                udpPort = 3245,
+                configHash = "hash-v2",
+                leaseTtlMs = 35_000L,
+                bindings = listOf(slot1),
+                nowMs = 5_000L,
+            )
         assertEquals(LeaseApplyAction.RECONFIGURE, shrunk.action)
         assertEquals(1, shrunk.nextSnapshot.slots.size)
 
-        val cleared = GamepadLeaseReducer.applyLease(
-            current = shrunk.nextSnapshot,
-            targetIp = "10.10.10.50",
-            udpPort = 3245,
-            configHash = "hash-v3",
-            leaseTtlMs = 35_000L,
-            bindings = emptyList(),
-            nowMs = 8_000L
-        )
+        val cleared =
+            GamepadLeaseReducer.applyLease(
+                current = shrunk.nextSnapshot,
+                targetIp = "10.10.10.50",
+                udpPort = 3245,
+                configHash = "hash-v3",
+                leaseTtlMs = 35_000L,
+                bindings = emptyList(),
+                nowMs = 8_000L,
+            )
         assertEquals(LeaseApplyAction.CLEAR, cleared.action)
         assertEquals(GamepadLeaseStatus.IDLE, cleared.nextSnapshot.status)
         assertTrue(cleared.nextSnapshot.slots.isEmpty())
@@ -89,15 +99,17 @@ class GamepadLeaseStateTest {
 
     @Test
     fun tickExpiry_expiresLeaseAtTtlAndPreservesLastHostIpForUi() {
-        val synced = GamepadLeaseReducer.applyLease(
-            current = GamepadLeaseSnapshot(),
-            targetIp = "10.10.10.50",
-            udpPort = 3245,
-            configHash = "hash-v1",
-            leaseTtlMs = 35_000L,
-            bindings = listOf(slot1),
-            nowMs = 10_000L
-        ).nextSnapshot
+        val synced =
+            GamepadLeaseReducer.applyLease(
+                    current = GamepadLeaseSnapshot(),
+                    targetIp = "10.10.10.50",
+                    udpPort = 3245,
+                    configHash = "hash-v1",
+                    leaseTtlMs = 35_000L,
+                    bindings = listOf(slot1),
+                    nowMs = 10_000L,
+                )
+                .nextSnapshot
 
         val before = GamepadLeaseReducer.tickExpiry(synced, nowMs = 44_999L)
         assertFalse(before.expired)
@@ -116,21 +128,26 @@ class GamepadLeaseStateTest {
         val devB = AttachedUsbIdentity("/dev/bus/usb/001/011", "2dc8:310b", "SER-BBB")
 
         // Without serials, two identical VID:PID controllers MUST be flagged ambiguous (FR-010)
-        val amb = GamepadLeaseReducer.matchBoundDevices(
-            bindings = listOf(BoundGamepadSlotSpec(1, "2dc8:310b", "P1", "Xbox360", serial = null)),
-            attached = listOf(devA, devB)
-        )
+        val amb =
+            GamepadLeaseReducer.matchBoundDevices(
+                bindings =
+                    listOf(BoundGamepadSlotSpec(1, "2dc8:310b", "P1", "Xbox360", serial = null)),
+                attached = listOf(devA, devB),
+            )
         assertTrue(amb.matchedByDeviceKey.isEmpty())
         assertTrue("2dc8:310b" in amb.ambiguousHardwareIds)
 
-        // With explicit serials, both identical controllers map deterministically to their exact slots
-        val exact = GamepadLeaseReducer.matchBoundDevices(
-            bindings = listOf(
-                BoundGamepadSlotSpec(1, "2dc8:310b", "P1", "Xbox360", serial = "SER-BBB"),
-                BoundGamepadSlotSpec(2, "2dc8:310b", "P2", "Xbox360", serial = "SER-AAA")
-            ),
-            attached = listOf(devA, devB)
-        )
+        // With explicit serials, both identical controllers map deterministically to their exact
+        // slots
+        val exact =
+            GamepadLeaseReducer.matchBoundDevices(
+                bindings =
+                    listOf(
+                        BoundGamepadSlotSpec(1, "2dc8:310b", "P1", "Xbox360", serial = "SER-BBB"),
+                        BoundGamepadSlotSpec(2, "2dc8:310b", "P2", "Xbox360", serial = "SER-AAA"),
+                    ),
+                attached = listOf(devA, devB),
+            )
         assertTrue(exact.ambiguousHardwareIds.isEmpty())
         assertEquals(1, exact.matchedByDeviceKey[devB.deviceKey]?.slotIndex)
         assertEquals(2, exact.matchedByDeviceKey[devA.deviceKey]?.slotIndex)

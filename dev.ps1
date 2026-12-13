@@ -5,9 +5,9 @@ Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "android-test", "android-build", "android-publish", "test-all", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
+    [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "android-test", "android-build", "android-publish", "test-all", "style-check", "style-fix", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
     [string]$Task = "test-all",
-    [string]$ShieldIp = "10.10.30.175"
+    [string]$ShieldIp = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,6 +41,29 @@ function Invoke-WinBuild {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
+function Invoke-Style {
+    param([switch]$Fix)
+
+    $formatArgs = @("--no-restore", "--verbosity", "minimal")
+    if (-not $Fix) { $formatArgs += "--verify-no-changes" }
+    foreach ($project in @($WinSlnx, (Join-Path $Root "packaging\windows\CustomActions\EtherBus.CustomActions.csproj"))) {
+        dotnet format $project @formatArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    $folderArgs = $formatArgs | Where-Object { $_ -ne "--no-restore" }
+    dotnet format whitespace --folder (Join-Path $Root "windows\scripts") --include Monitor-Gamepads.cs @folderArgs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Set-AndroidEnv
+    Push-Location $AndroidDir
+    try {
+        $gradleTasks = if ($Fix) { @("spotlessApply") } else { @("spotlessCheck", ":app:lintDebug") }
+        & .\gradlew.bat @gradleTasks --no-daemon --console=plain
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        Pop-Location
+    }
+}
+
 function Invoke-WinPublish {
     $distDir = Join-Path $Root "dist\EtherBus-win-x64"
     $zipPath = Join-Path $Root "dist\EtherBus-win-x64-portable.zip"
@@ -50,7 +73,7 @@ function Invoke-WinPublish {
     Write-Host "=== [Windows] Publishing optimized ReadyToRun EtherBus.Service (no PDBs) ===" -ForegroundColor Cyan
     dotnet publish (Join-Path $Root "windows\src\EtherBus.Service\EtherBus.Service.csproj") `
         -c Release -r win-x64 --self-contained true `
-        -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false `
+        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false `
         -o $distDir --nologo --verbosity minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -156,6 +179,7 @@ function Invoke-AndroidPublish {
 }
 
 function Invoke-AdbDeploy {
+    if ([string]::IsNullOrWhiteSpace($ShieldIp)) { throw "Specify -ShieldIp with the address of the device you want to deploy to." }
     $prevPath = $env:PATH
     Set-AndroidEnv
     try {
@@ -170,6 +194,7 @@ function Invoke-AdbDeploy {
 }
 
 function Invoke-ShieldMirror {
+    if ([string]::IsNullOrWhiteSpace($ShieldIp)) { throw "Specify -ShieldIp with the address of the device you want to mirror." }
     Set-AndroidEnv
     $scrcpyExe = (Get-ChildItem (Join-Path $Tools "scrcpy") -Recurse -Filter "scrcpy.exe" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
     if (-not $scrcpyExe) { throw "scrcpy.exe missing under $Tools\scrcpy" }
@@ -181,20 +206,15 @@ function Invoke-ShieldMirror {
 
 function Invoke-LinuxDockerTest {
     Write-Host "=== [Docker] Building Linux EtherBus.Service image (.NET 10 LTS) ===" -ForegroundColor Cyan
+    docker build -f (Join-Path $Root "docker\Dockerfile.service") --target tests $Root
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    docker build -f (Join-Path $Root "docker\Dockerfile.service") --target package-checks $Root
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     docker build -f (Join-Path $Root "docker\Dockerfile.service") -t etherbus-service:dev $Root
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "=== [Docker] Running live Linux Unix Domain Socket IPC smoke test ===" -ForegroundColor Cyan
-    $cid = (docker run -d --rm --name etherbus-linux-smoke etherbus-service:dev).Trim()
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    try {
-        Start-Sleep -Seconds 2
-        docker exec $cid /app/EtherBus.Service --health-check
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        docker exec $cid ls -la /run/etherbus/control.sock
-    } finally {
-        docker stop $cid | Out-Null
-    }
+    & (Join-Path $Root "docker\smoke-test.ps1") -Image etherbus-service:dev
 }
 
 function Invoke-Doctor {
@@ -209,7 +229,7 @@ function Invoke-Doctor {
 function Invoke-WinMsi {
     $propsXml = [xml](Get-Content (Join-Path $Root "windows\Directory.Build.props"))
     $ver = ($propsXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
-    if (-not $ver) { $ver = "1.1.1" }
+    if (-not $ver) { throw "Missing release version in windows\Directory.Build.props" }
     $pubDir = Join-Path $Root "dist\EtherBus-win-x64"
     if (-not (Test-Path (Join-Path $pubDir "EtherBus.Service.exe"))) { Invoke-WinPublish }
 
@@ -225,6 +245,12 @@ function Invoke-WinMsi {
     Write-Host "Published WiX v5 MSI : $msiDst ($sizeMb MB)" -ForegroundColor Green
 }
 
+$previousEnvironment = @{}
+foreach ($name in @("PATH", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ADB")) {
+    $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+}
+Push-Location $Root
+try {
 switch ($Task) {
     "win-test"          { Invoke-WinTest }
     "win-build"         { Invoke-WinBuild }
@@ -234,8 +260,16 @@ switch ($Task) {
     "android-build"     { Invoke-AndroidBuild }
     "android-publish"   { Invoke-AndroidPublish }
     "test-all"      { Invoke-WinTest; Invoke-AndroidTest }
+    "style-check"      { Invoke-Style }
+    "style-fix"        { Invoke-Style -Fix }
     "adb-deploy"        { Invoke-AdbDeploy }
     "shield-mirror"     { Invoke-ShieldMirror }
     "linux-docker-test" { Invoke-LinuxDockerTest }
     "doctor"            { Invoke-Doctor }
+}
+} finally {
+    Pop-Location
+    foreach ($name in $previousEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], "Process")
+    }
 }

@@ -8,12 +8,12 @@ data class RememberedUsbDevice(
     val productId: Int,
     val serial: String,
     val displayName: String,
-    val autoShare: Boolean
+    val autoShare: Boolean,
 )
 
 /**
- * Persistent preference store for remembered USB devices keyed by VID:PID:serial.
- * Restores share state across reconnects and reboots without storing PII.
+ * Persistent preference store for remembered USB devices keyed by VID:PID:serial. Restores share
+ * state across reconnects and reboots without storing PII.
  */
 class SharedDeviceHistory(context: Context) {
 
@@ -41,18 +41,19 @@ class SharedDeviceHistory(context: Context) {
             val serial = if (parts.size == 3) parts[2] else ""
             val sep = rawValue.indexOf('|')
             if (sep <= 0) return null
-            val autoShare = when (rawValue.substring(0, sep)) {
-                "1" -> true
-                "0" -> false
-                else -> return null
-            }
+            val autoShare =
+                when (rawValue.substring(0, sep)) {
+                    "1" -> true
+                    "0" -> false
+                    else -> return null
+                }
             val displayName = rawValue.substring(sep + 1).ifBlank { "%04x:%04x".format(vid, pid) }
             return RememberedUsbDevice(
                 vendorId = vid,
                 productId = pid,
                 serial = serial,
                 displayName = displayName,
-                autoShare = autoShare
+                autoShare = autoShare,
             )
         }
 
@@ -60,13 +61,14 @@ class SharedDeviceHistory(context: Context) {
             entries: Map<String, String>,
             vendorId: Int,
             productId: Int,
-            serial: String?
+            serial: String?,
         ): Boolean? {
             val cleanSerial = serial?.trim().orEmpty()
             if (cleanSerial.isNotEmpty()) {
                 val exactRaw = entries[buildKey(vendorId, productId, cleanSerial)]
                 if (exactRaw != null) {
-                    return parseEntry(buildKey(vendorId, productId, cleanSerial), exactRaw)?.autoShare
+                    return parseEntry(buildKey(vendorId, productId, cleanSerial), exactRaw)
+                        ?.autoShare
                 }
             }
             val blankKey = buildKey(vendorId, productId, "")
@@ -74,10 +76,11 @@ class SharedDeviceHistory(context: Context) {
                 return parseEntry(blankKey, raw)?.autoShare
             }
             val prefix = modelPrefix(vendorId, productId)
-            val matching = entries.entries
-                .filter { it.key.startsWith(prefix) }
-                .mapNotNull { parseEntry(it.key, it.value)?.autoShare }
-                .distinct()
+            val matching =
+                entries.entries
+                    .filter { it.key.startsWith(prefix) }
+                    .mapNotNull { parseEntry(it.key, it.value)?.autoShare }
+                    .distinct()
             return if (matching.size == 1) matching[0] else null
         }
     }
@@ -91,7 +94,7 @@ class SharedDeviceHistory(context: Context) {
         productId: Int,
         serial: String?,
         displayName: String,
-        autoShare: Boolean
+        autoShare: Boolean,
     ) {
         val cleanSerial = serial?.trim().orEmpty()
         val key = buildKey(vendorId, productId, cleanSerial)
@@ -108,9 +111,12 @@ class SharedDeviceHistory(context: Context) {
 
     @Synchronized
     fun lookupAutoShare(vendorId: Int, productId: Int, serial: String?): Boolean? {
-        val snapshot = prefs.all.mapNotNull { (k, v) ->
-            (v as? String)?.let { k to it }
-        }.toMap()
+        val snapshot =
+            prefs.all
+                .mapNotNull { (k, v) ->
+                    (v as? String)?.let { k to it }
+                }
+                .toMap()
         return resolveAutoShare(snapshot, vendorId, productId, serial)
     }
 

@@ -9,9 +9,9 @@ import android.util.Log
 /**
  * Centralized persistent preferences manager with strict Non-Intrusive design.
  *
- * All auto-start and background hooks (Boot completed, USB plug-in, Kiosk mode)
- * are DISABLED BY DEFAULT (opt-in only). USBAnywhere never runs in the background
- * or triggers Android system prompts without explicit user consent.
+ * All auto-start and background hooks (Boot completed, USB plug-in) are DISABLED BY DEFAULT (opt-in
+ * only). USBAnywhere never runs in the background or triggers Android system prompts without
+ * explicit user consent.
  */
 object AppPreferences {
 
@@ -21,28 +21,25 @@ object AppPreferences {
     // Preference keys
     const val KEY_AUTOSTART_ON_BOOT = "pref_autostart_on_boot"
     const val KEY_AUTOSTART_ON_USB = "pref_autostart_on_usb"
-    const val KEY_ESPORTS_8000HZ = "pref_esports_8000hz"
     const val KEY_KEEP_AWAKE = "pref_keep_awake"
-    const val KEY_KIOSK_MODE = "pref_kiosk_mode"
     const val KEY_SERVER_PORT = "pref_server_port"
-    const val KEY_SUNSHINE_PORT = "pref_sunshine_port"
-    const val KEY_SUNSHINE_TOKEN = "pref_sunshine_token"
-    const val KEY_NOTIFICATIONS_ENABLED = "pref_notifications_enabled"
-    const val KEY_HAPTIC_FEEDBACK_ENABLED = "pref_haptic_feedback_enabled"
     const val KEY_BIND_ADDRESS = "pref_bind_address"
     const val KEY_OLED_DIM_MODE = "pref_oled_dim_mode"
 
     // Default values: Strictly Non-Intrusive & Opt-in
     const val DEFAULT_AUTOSTART_ON_BOOT = false
     const val DEFAULT_AUTOSTART_ON_USB = false
-    const val DEFAULT_ESPORTS_8000HZ = true
     const val DEFAULT_KEEP_AWAKE = true
     const val DEFAULT_OLED_DIM_MODE = false
-    const val DEFAULT_KIOSK_MODE = false
     const val DEFAULT_SERVER_PORT = 3240
-    const val DEFAULT_SUNSHINE_PORT = 3242
-    const val DEFAULT_NOTIFICATIONS_ENABLED = true
-    const val DEFAULT_HAPTIC_FEEDBACK_ENABLED = true
+    const val RESERVED_DISCOVERY_PORT = 3241
+    const val RESERVED_CONTROL_TLS_PORT = 3246
+    val RESERVED_PORTS: Set<Int> = setOf(RESERVED_DISCOVERY_PORT, RESERVED_CONTROL_TLS_PORT)
+
+    fun isValidServerPort(port: Int): Boolean = port in 1024..65535 && port !in RESERVED_PORTS
+
+    fun sanitizeServerPort(port: Int): Int =
+        if (isValidServerPort(port)) port else DEFAULT_SERVER_PORT
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -66,14 +63,6 @@ object AppPreferences {
         syncComponentState(context)
     }
 
-    fun isEsports8000Hz(context: Context): Boolean {
-        return getPrefs(context).getBoolean(KEY_ESPORTS_8000HZ, DEFAULT_ESPORTS_8000HZ)
-    }
-
-    fun setEsports8000Hz(context: Context, enabled: Boolean) {
-        getPrefs(context).edit().putBoolean(KEY_ESPORTS_8000HZ, enabled).apply()
-    }
-
     fun isKeepAwake(context: Context): Boolean {
         return getPrefs(context).getBoolean(KEY_KEEP_AWAKE, DEFAULT_KEEP_AWAKE)
     }
@@ -90,64 +79,25 @@ object AppPreferences {
         getPrefs(context).edit().putBoolean(KEY_OLED_DIM_MODE, enabled).apply()
     }
 
-    fun isKioskMode(context: Context): Boolean {
-        return getPrefs(context).getBoolean(KEY_KIOSK_MODE, DEFAULT_KIOSK_MODE)
-    }
-
-    fun setKioskMode(context: Context, enabled: Boolean) {
-        getPrefs(context).edit().putBoolean(KEY_KIOSK_MODE, enabled).apply()
-    }
-
     fun getServerPort(context: Context): Int {
         val port = getPrefs(context).getInt(KEY_SERVER_PORT, DEFAULT_SERVER_PORT)
-        return if (port in 1024..65535) port else DEFAULT_SERVER_PORT
+        return sanitizeServerPort(port)
     }
 
-    fun setServerPort(context: Context, port: Int) {
-        val validPort = if (port in 1024..65535) port else DEFAULT_SERVER_PORT
-        getPrefs(context).edit().putInt(KEY_SERVER_PORT, validPort).apply()
-    }
-
-    fun getSunshinePort(context: Context): Int {
-        val port = getPrefs(context).getInt(KEY_SUNSHINE_PORT, DEFAULT_SUNSHINE_PORT)
-        return if (port in 1024..65535) port else DEFAULT_SUNSHINE_PORT
-    }
-
-    fun setSunshinePort(context: Context, port: Int) {
-        val validPort = if (port in 1024..65535) port else DEFAULT_SUNSHINE_PORT
-        getPrefs(context).edit().putInt(KEY_SUNSHINE_PORT, validPort).apply()
-    }
-
-    fun getSunshineToken(context: Context): String {
-        return getPrefs(context).getString(KEY_SUNSHINE_TOKEN, "")?.trim().orEmpty()
-    }
-
-    fun setSunshineToken(context: Context, token: String) {
-        getPrefs(context).edit().putString(KEY_SUNSHINE_TOKEN, token.trim()).apply()
-    }
-
-    fun isNotificationsEnabled(context: Context): Boolean {
-        return getPrefs(context).getBoolean(KEY_NOTIFICATIONS_ENABLED, DEFAULT_NOTIFICATIONS_ENABLED)
-    }
-
-    fun setNotificationsEnabled(context: Context, enabled: Boolean) {
-        getPrefs(context).edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled).apply()
-    }
-
-    fun isHapticFeedbackEnabled(context: Context): Boolean {
-        return getPrefs(context).getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, DEFAULT_HAPTIC_FEEDBACK_ENABLED)
-    }
-
-    fun setHapticFeedbackEnabled(context: Context, enabled: Boolean) {
-        getPrefs(context).edit().putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, enabled).apply()
+    fun setServerPort(context: Context, port: Int): Boolean {
+        if (!isValidServerPort(port)) return false
+        getPrefs(context).edit().putInt(KEY_SERVER_PORT, port).apply()
+        return true
     }
 
     fun isValidBindAddress(ip: String?): Boolean {
         val s = ip?.trim().orEmpty()
-        if (s.isEmpty() || s == "0.0.0.0" || s == "::" || s.equals("any", ignoreCase = true)) return true
+        if (s.isEmpty() || s == "0.0.0.0" || s == "::" || s.equals("any", ignoreCase = true))
+            return true
         val ipv4 = Regex("""^((25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(25[0-5]|2[0-4]\d|[01]?\d\d?)$""")
         if (ipv4.matches(s)) return true
-        return s.contains(':') && s.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
+        return s.contains(':') &&
+            s.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }
     }
 
     fun getBindAddress(context: Context): String {
@@ -157,11 +107,16 @@ object AppPreferences {
 
     fun setBindAddress(context: Context, ip: String) {
         val s = ip.trim()
-        val normalized = if (s == "0.0.0.0" || s.equals("any", ignoreCase = true) || !isValidBindAddress(s)) "" else s
+        val normalized =
+            if (s == "0.0.0.0" || s.equals("any", ignoreCase = true) || !isValidBindAddress(s)) ""
+            else s
         getPrefs(context).edit().putString(KEY_BIND_ADDRESS, normalized).apply()
     }
 
-    fun getDeviceHandoffPolicy(context: Context, busId: String): com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy {
+    fun getDeviceHandoffPolicy(
+        context: Context,
+        busId: String,
+    ): com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy {
         val raw = getPrefs(context).getString("pref_handoff_policy_$busId", null)
         return try {
             if (raw != null) com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy.valueOf(raw)
@@ -171,47 +126,66 @@ object AppPreferences {
         }
     }
 
-    fun setDeviceHandoffPolicy(context: Context, busId: String, policy: com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy) {
+    fun setDeviceHandoffPolicy(
+        context: Context,
+        busId: String,
+        policy: com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy,
+    ) {
         getPrefs(context).edit().putString("pref_handoff_policy_$busId", policy.name).apply()
     }
 
     private val syncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     /**
-     * Synchronizes Android OS Component visibility with user preferences off the main thread.
-     * Only calls PackageManager.setComponentEnabledSetting when state actually differs.
+     * Synchronizes Android OS Component visibility with user preferences off the main thread. Only
+     * calls PackageManager.setComponentEnabledSetting when state actually differs.
      */
     fun syncComponentState(context: Context) {
         val appCtx = context.applicationContext ?: context
         syncExecutor.execute {
             try {
                 val pm = appCtx.packageManager ?: return@execute
-                val bootComponent = ComponentName(appCtx, "com.usbanywhere.receiver.BootCompletedReceiver")
-                val usbComponent = ComponentName(appCtx, "com.usbanywhere.receiver.UsbAttachedReceiver")
+                val bootComponent =
+                    ComponentName(appCtx, "com.usbanywhere.receiver.BootCompletedReceiver")
+                val usbComponent =
+                    ComponentName(appCtx, "com.usbanywhere.receiver.UsbAttachedReceiver")
 
                 val bootWanted = isAutostartOnBoot(appCtx)
                 val usbWanted = isAutostartOnUsb(appCtx)
 
-                val bootState = if (bootWanted) {
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                }
+                val bootState =
+                    if (bootWanted) {
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    } else {
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    }
 
-                val usbState = if (usbWanted) {
-                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                } else {
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                }
+                val usbState =
+                    if (usbWanted) {
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    } else {
+                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                    }
 
                 if (pm.getComponentEnabledSetting(bootComponent) != bootState) {
-                    pm.setComponentEnabledSetting(bootComponent, bootState, PackageManager.DONT_KILL_APP)
+                    pm.setComponentEnabledSetting(
+                        bootComponent,
+                        bootState,
+                        PackageManager.DONT_KILL_APP,
+                    )
                 }
                 if (pm.getComponentEnabledSetting(usbComponent) != usbState) {
-                    pm.setComponentEnabledSetting(usbComponent, usbState, PackageManager.DONT_KILL_APP)
+                    pm.setComponentEnabledSetting(
+                        usbComponent,
+                        usbState,
+                        PackageManager.DONT_KILL_APP,
+                    )
                 }
 
-                Log.d(TAG, "Component state synchronized: BootReceiver=$bootWanted, UsbReceiver=$usbWanted")
+                Log.d(
+                    TAG,
+                    "Component state synchronized: BootReceiver=$bootWanted, UsbReceiver=$usbWanted",
+                )
             } catch (e: Throwable) {
                 // Defensive wrapper for mock test environments or restricted devices
                 Log.w(TAG, "Could not sync component enabled settings: ${e.message}")

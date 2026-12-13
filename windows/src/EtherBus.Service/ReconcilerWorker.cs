@@ -70,9 +70,15 @@ public sealed class ReconcilerWorker : BackgroundService
             return;
 
         var livePorts = await _backend.ListAttachedPortsAsync(ct).ConfigureAwait(false);
+        if (!livePorts.IsSuccess)
+        {
+            _logger.LogWarning("Skipping reconciliation because the port snapshot is unknown: {Code}: {Message}",
+                livePorts.ErrorCode, livePorts.ErrorMessage);
+            return;
+        }
         var updatedSnap = _ipcServer.BuildSnapshot();
         var plan = DeviceLifecycleEngine.Reconcile(
-            livePorts,
+            livePorts.Value!,
             updatedSnap.Favorites,
             isStreamActive: updatedSnap.IsStreamActive,
             isPowerSuspended: updatedSnap.IsPowerSuspended && cfg.AutoDetachOnSleep,
@@ -81,24 +87,41 @@ public sealed class ReconcilerWorker : BackgroundService
         foreach (var port in plan.PortsToDetach)
         {
             _logger.LogInformation("Reconciler detaching port {Port}.", port);
-            await _backend.DetachPortAsync(port, ct).ConfigureAwait(false);
+            var detached = await _backend.DetachPortAsync(port, ct).ConfigureAwait(false);
+            if (!detached.IsSuccess)
+                _logger.LogWarning("Detach of port {Port} failed: {Message}", port, detached.ErrorMessage);
         }
 
         foreach (var fav in plan.FavoritesToAttach)
         {
-            var hostRes = await _backend.QueryHostAsync(fav.ServerIp, ct).ConfigureAwait(false);
-            if (!hostRes.IsSuccess) continue;
-
-            var target = DeviceLifecycleEngine.ResolveFavoriteTarget(fav, hostRes.Value!.Devices);
-            if (!target.IsSuccess)
+            try
             {
-                _logger.LogDebug("Favorite '{Desc}' not attached: {Reason}", fav.Description, target.ErrorMessage);
-                continue;
-            }
+                var hostRes = await _backend.QueryHostAsync(fav.ServerIp, ct).ConfigureAwait(false);
+                if (!hostRes.IsSuccess) continue;
 
-            _logger.LogInformation("Reconciler attaching favorite '{Desc}' on {Ip} bus {BusId}.",
-                fav.Description, fav.ServerIp, target.Value!.BusId);
-            await _backend.AttachDeviceAsync(fav.ServerIp, target.Value!.BusId, ct).ConfigureAwait(false);
+                var target = DeviceLifecycleEngine.ResolveFavoriteTarget(fav, hostRes.Value!.Devices);
+                if (!target.IsSuccess)
+                {
+                    _logger.LogDebug("Favorite '{Desc}' not attached: {Reason}", fav.Description, target.ErrorMessage);
+                    continue;
+                }
+
+                _logger.LogInformation("Reconciler attaching favorite '{Desc}' on {Ip} bus {BusId}.",
+                    fav.Description, fav.ServerIp, target.Value!.BusId);
+                var attached = await _backend.AttachDeviceAsync(fav.ServerIp, target.Value!.BusId, ct).ConfigureAwait(false);
+                if (!attached.IsSuccess)
+                    _logger.LogWarning("Attach of {Host}/{BusId} failed: {Message}",
+                        fav.ServerIp, target.Value!.BusId, attached.ErrorMessage);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Reconciliation of favorite {Host}/{BusId} failed; continuing with other favorites.",
+                    fav.ServerIp, fav.BusId);
+            }
         }
     }
 

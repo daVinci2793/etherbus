@@ -2,6 +2,7 @@ package com.usbanywhere.update
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
@@ -17,11 +18,20 @@ data class UpdateCheckResult(
     val apkName: String? = null,
     val checksumUrl: String? = null,
     val releaseNotes: String = "",
-    val error: String? = null
+    val error: String? = null,
 )
 
+sealed interface ApkInstallResult {
+    data object Launched : ApkInstallResult
+
+    data object PermissionRequired : ApkInstallResult
+
+    data class Failed(val message: String) : ApkInstallResult
+}
+
 object AndroidUpdateChecker {
-    private const val LATEST_RELEASE_API = "https://api.github.com/repos/daVinci2793/etherbus/releases/latest"
+    private const val LATEST_RELEASE_API =
+        "https://api.github.com/repos/daVinci2793/etherbus/releases/latest"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val USER_AGENT = "EtherBus-Android-Updater/1.1"
@@ -54,9 +64,20 @@ object AndroidUpdateChecker {
     }
 
     fun parseReleaseJson(jsonText: String, currentVersion: String): UpdateCheckResult {
-        val tagName = Regex(""""tag_name"\s*:\s*"([^"]+)"""").find(jsonText)?.groupValues?.get(1)?.trim().orEmpty()
-        val body = Regex(""""body"\s*:\s*"((?:\\.|[^"\\])*)"""").find(jsonText)?.groupValues?.get(1).orEmpty()
-            .replace("\\n", "\n")
+        val tagName =
+            Regex(""""tag_name"\s*:\s*"([^"]+)"""")
+                .find(jsonText)
+                ?.groupValues
+                ?.get(1)
+                ?.trim()
+                .orEmpty()
+        val body =
+            Regex(""""body"\s*:\s*"((?:\\.|[^"\\])*)"""")
+                .find(jsonText)
+                ?.groupValues
+                ?.get(1)
+                .orEmpty()
+                .replace("\\n", "\n")
 
         var apkUrl: String? = null
         var apkName: String? = null
@@ -71,19 +92,27 @@ object AndroidUpdateChecker {
             val url = urlMatch.groupValues[1]
             if (!isAllowedDownloadUrl(url)) continue
             val fallbackName = url.substringAfterLast('/')
-            val nearbyName = names.lastOrNull { it.range.first < urlMatch.range.first && (urlMatch.range.first - it.range.first) < 800 }
-                ?.groupValues?.get(1) ?: fallbackName
+            val nearbyName =
+                names
+                    .lastOrNull {
+                        it.range.first < urlMatch.range.first &&
+                            (urlMatch.range.first - it.range.first) < 800
+                    }
+                    ?.groupValues
+                    ?.get(1) ?: fallbackName
 
             if (nearbyName.endsWith(".apk", ignoreCase = true)) {
-                val isPreferred = nearbyName.contains("universal", ignoreCase = true) ||
-                    nearbyName.contains("release", ignoreCase = true) ||
-                    apkUrl == null
+                val isPreferred =
+                    nearbyName.contains("universal", ignoreCase = true) ||
+                        nearbyName.contains("release", ignoreCase = true) ||
+                        apkUrl == null
                 if (isPreferred) {
                     apkUrl = url
                     apkName = nearbyName
                 }
-            } else if (nearbyName.equals("SHA256SUMS.txt", ignoreCase = true) ||
-                nearbyName.endsWith(".sha256", ignoreCase = true)
+            } else if (
+                nearbyName.equals("SHA256SUMS.txt", ignoreCase = true) ||
+                    nearbyName.endsWith(".sha256", ignoreCase = true)
             ) {
                 if (checksumUrl == null || nearbyName.equals("SHA256SUMS.txt", ignoreCase = true)) {
                     checksumUrl = url
@@ -99,7 +128,7 @@ object AndroidUpdateChecker {
             apkUrl = apkUrl,
             apkName = apkName,
             checksumUrl = checksumUrl,
-            releaseNotes = body
+            releaseNotes = body,
         )
     }
 
@@ -137,65 +166,86 @@ object AndroidUpdateChecker {
     fun verifyDownloadedApk(apkFile: File, expectedHash: String): Boolean {
         if (!apkFile.exists()) return false
         val actual = computeSha256Hex(apkFile)
-        val ok = MessageDigest.isEqual(
-            actual.lowercase().toByteArray(Charsets.US_ASCII),
-            expectedHash.trim().lowercase().toByteArray(Charsets.US_ASCII)
-        )
+        val ok =
+            MessageDigest.isEqual(
+                actual.lowercase().toByteArray(Charsets.US_ASCII),
+                expectedHash.trim().lowercase().toByteArray(Charsets.US_ASCII),
+            )
         if (!ok) {
-            try { apkFile.delete() } catch (_: Exception) {}
+            try {
+                apkFile.delete()
+            } catch (_: Exception) {}
         }
         return ok
     }
 
     fun checkForUpdate(currentVersion: String): UpdateCheckResult {
         return try {
-            val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
+            val conn =
+                (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
             val code = conn.responseCode
             if (code !in 200..299) {
-                return UpdateCheckResult(false, currentVersion, currentVersion, error = "HTTP $code")
+                return UpdateCheckResult(
+                    false,
+                    currentVersion,
+                    currentVersion,
+                    error = "HTTP $code",
+                )
             }
             val json = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             parseReleaseJson(json, currentVersion)
         } catch (e: Exception) {
-            UpdateCheckResult(false, currentVersion, currentVersion, error = e.message ?: "Update check failed")
+            UpdateCheckResult(
+                false,
+                currentVersion,
+                currentVersion,
+                error = e.message ?: "Update check failed",
+            )
         }
     }
 
     fun downloadAndVerifyApk(
         context: Context,
         info: UpdateCheckResult,
-        onProgress: (Int) -> Unit = {}
+        onProgress: (Int) -> Unit = {},
     ): Result<File> {
         val apkUrl = info.apkUrl
         val apkName = info.apkName ?: "usbanywhere-update.apk"
         val checksumUrl = info.checksumUrl
         if (!isAllowedDownloadUrl(apkUrl) || !isAllowedDownloadUrl(checksumUrl)) {
-            return Result.failure(SecurityException("Missing verified HTTPS release or checksum asset"))
+            return Result.failure(
+                SecurityException("Missing verified HTTPS release or checksum asset"),
+            )
         }
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val targetApk = File(updatesDir, apkName)
         return try {
-            val sumConn = (URL(checksumUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
+            val sumConn =
+                (URL(checksumUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
             val sumText = sumConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val expectedHash = extractExpectedSha256(sumText, apkName)
-                ?: return Result.failure(SecurityException("No matching SHA-256 entry for $apkName"))
+            val expectedHash =
+                extractExpectedSha256(sumText, apkName)
+                    ?: return Result.failure(
+                        SecurityException("No matching SHA-256 entry for $apkName"),
+                    )
 
-            val apkConn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
+            val apkConn =
+                (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    setRequestProperty("User-Agent", USER_AGENT)
+                }
             val total = apkConn.contentLengthLong.coerceAtLeast(1L)
             var downloaded = 0L
             apkConn.inputStream.use { input ->
@@ -216,22 +266,36 @@ object AndroidUpdateChecker {
             }
             Result.success(targetApk)
         } catch (e: Exception) {
-            try { targetApk.delete() } catch (_: Exception) {}
+            try {
+                targetApk.delete()
+            } catch (_: Exception) {}
             Result.failure(e)
         }
     }
 
-    fun launchApkInstaller(context: Context, verifiedApk: File): Boolean {
+    fun launchApkInstaller(context: Context, verifiedApk: File): ApkInstallResult {
         return try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", verifiedApk)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    !context.packageManager.canRequestPackageInstalls()
+            ) {
+                return ApkInstallResult.PermissionRequired
             }
+            val uri =
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    verifiedApk,
+                )
+            val intent =
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
+            ApkInstallResult.Launched
+        } catch (e: Exception) {
+            ApkInstallResult.Failed(e.message ?: "Android could not open the package installer.")
         }
     }
 }

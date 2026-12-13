@@ -17,44 +17,56 @@ jobs:
   windows-dotnet10:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '10.0.x'
       - name: Test EtherBus.slnx (.NET 10 LTS)
         run: dotnet test windows/EtherBus.slnx --configuration Release --nologo
       - name: Build EtherBus.slnx Release
         run: dotnet build windows/EtherBus.slnx --configuration Release --nologo
+      - name: Build MSI custom actions
+        run: dotnet build packaging/windows/CustomActions/EtherBus.CustomActions.csproj --configuration Release --nologo
+      - name: Check read-only gamepad monitor
+        run: dotnet run --file windows/scripts/Monitor-Gamepads.cs -- --help
+      - name: Check .NET formatting
+        shell: pwsh
+        run: |
+          dotnet format windows\EtherBus.slnx --verify-no-changes --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format packaging\windows\CustomActions\EtherBus.CustomActions.csproj --verify-no-changes --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format whitespace --folder windows\scripts --include Monitor-Gamepads.cs --verify-no-changes
 
   linux-systemd-daemon:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: '10.0.x'
-      - name: Publish EtherBus.Service (linux-x64 systemd)
-        run: dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj -c Release -r linux-x64 --self-contained false -o publish-amd64 --nologo
-      - name: Validate Debian package build (amd64)
+      - name: Run portable .NET tests on Linux
+        run: docker build --target tests -f docker/Dockerfile.service .
+      - name: Validate Debian package, shell scripts and systemd unit
+        run: docker build --target package-checks -f docker/Dockerfile.service .
+      - name: Exercise live Unix IPC authorization
+        shell: pwsh
         run: |
-          chmod +x packaging/debian/build-deb.sh
-          ./packaging/debian/build-deb.sh "0.0.0" "amd64" "publish-amd64" "dist-ci"
-          dpkg-deb --info dist-ci/*.deb
+          docker build -f docker/Dockerfile.service -t etherbus-service:ci .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./docker/smoke-test.ps1 -Image etherbus-service:ci
 
   android-tv:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: '21'
-      - name: Run Android pure core & app JVM unit tests and build Debug APK
+      - name: Check Kotlin style, run tests, build native Debug APK and check lint
         working-directory: android
-        run: chmod +x gradlew && ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --no-daemon --console=plain
+        run: chmod +x gradlew && ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon --console=plain

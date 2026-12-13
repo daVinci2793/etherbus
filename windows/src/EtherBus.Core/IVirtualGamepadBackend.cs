@@ -7,6 +7,8 @@ namespace EtherBus.Core;
 public interface IVirtualGamepadBackend : IAsyncDisposable
 {
     string BackendName { get; }
+    bool SupportsRumble => false;
+    bool SupportsRumbleForProfile(VirtualGamepadProfile profile) => SupportsRumble;
     Result<string> ProbeAvailability();
     Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, CancellationToken ct);
     Task<Result<bool>> UnmountSlotAsync(int slotIndex, CancellationToken ct);
@@ -22,6 +24,7 @@ public sealed class NullVirtualGamepadBackend : IVirtualGamepadBackend
     private readonly Dictionary<int, GamepadInputState> _lastStates = new();
 
     public string BackendName => "NullTestBackend";
+    public bool SupportsRumble => true;
     public event Action<GamepadRumbleState>? RumbleReceived;
 
     public IReadOnlyDictionary<int, GamepadInputState> LastStates => _lastStates;

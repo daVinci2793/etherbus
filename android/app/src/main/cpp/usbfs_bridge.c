@@ -19,6 +19,7 @@
 #define MAX_URB_BUFFER (1024 * 1024)
 #define MAX_ISO_PACKETS 1024
 #define MAX_INFLIGHT_URBS 256
+#define MAX_INFLIGHT_BYTES (8 * 1024 * 1024)
 
 #define RESULT_COMPLETED 1
 #define RESULT_TIMEOUT 0
@@ -39,11 +40,12 @@ typedef struct NativeUrbNode {
 } NativeUrbNode;
 
 typedef struct UsbfsSession {
-    int fd; /* Borrowed from UsbDeviceConnection; never closed here */
+    int fd; /* Owned duplicate of the UsbDeviceConnection descriptor */
     int wake_pipe[2];
     pthread_mutex_t lock;
     int closing;
     size_t inflight_count;
+    size_t inflight_bytes;
     NativeUrbNode *head;
 } UsbfsSession;
 
@@ -57,12 +59,14 @@ static int32_t canonical_neg_errno(int err) {
             return -2;
         case EIO:
             return -5;
+        case EACCES:
+            return -13;
+        case EPERM:
+            return -1;
         case EXDEV:
             return -18;
         case ENODEV:
         case EBADF:
-        case EACCES:
-        case EPERM:
             return -19;
         case EINVAL:
             return -22;
@@ -80,6 +84,8 @@ static int32_t canonical_neg_errno(int err) {
             return -108;
         case ETIMEDOUT:
             return -110;
+        case EREMOTEIO:
+            return -121;
         default:
             return -32; /* EPIPE fallback */
     }
@@ -120,7 +126,7 @@ static int has_seq_locked(const UsbfsSession *session, int32_t seq_num) {
     return 0;
 }
 
-static void unlink_node_locked(UsbfsSession *session, NativeUrbNode *target) {
+static int unlink_node_locked(UsbfsSession *session, NativeUrbNode *target) {
     NativeUrbNode **pp = &session->head;
     while (*pp) {
         if (*pp == target) {
@@ -129,10 +135,12 @@ static void unlink_node_locked(UsbfsSession *session, NativeUrbNode *target) {
             if (session->inflight_count > 0) {
                 session->inflight_count--;
             }
-            return;
+            session->inflight_bytes -= target->buf_len;
+            return 1;
         }
         pp = &((*pp)->next);
     }
+    return 0;
 }
 
 static jlong JNICALL nativeCreateSession(JNIEnv *env, jclass clazz, jint fd) {
@@ -146,11 +154,16 @@ static jlong JNICALL nativeCreateSession(JNIEnv *env, jclass clazz, jint fd) {
     if (!session) {
         return 0;
     }
-    session->fd = (int)fd;
+    session->fd = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
+    if (session->fd < 0) {
+        free(session);
+        return 0;
+    }
     session->wake_pipe[0] = -1;
     session->wake_pipe[1] = -1;
 
     if (pipe(session->wake_pipe) != 0) {
+        close(session->fd);
         free(session);
         return 0;
     }
@@ -165,6 +178,7 @@ static jlong JNICALL nativeCreateSession(JNIEnv *env, jclass clazz, jint fd) {
     if (pthread_mutex_init(&session->lock, NULL) != 0) {
         close(session->wake_pipe[0]);
         close(session->wake_pipe[1]);
+        close(session->fd);
         free(session);
         return 0;
     }
@@ -249,10 +263,14 @@ static jint JNICALL nativeSubmitBulkOrInt(
     urb->buffer = data_buf;
     urb->buffer_length = (int)bufferLength;
     urb->flags = (!isIn && ((uint32_t)wireFlags & 0x40U)) ? USBDEVFS_URB_ZERO_PACKET : 0U;
+    if (isIn && ((uint32_t)wireFlags & 0x01U)) {
+        urb->flags |= USBDEVFS_URB_SHORT_NOT_OK;
+    }
     urb->usercontext = node;
 
     pthread_mutex_lock(&session->lock);
-    if (session->closing || session->inflight_count >= MAX_INFLIGHT_URBS || has_seq_locked(session, node->seq_num)) {
+    if (session->closing || session->inflight_count >= MAX_INFLIGHT_URBS ||
+        session->inflight_bytes + node->buf_len > MAX_INFLIGHT_BYTES || has_seq_locked(session, node->seq_num)) {
         pthread_mutex_unlock(&session->lock);
         free_urb_node(node);
         return -22;
@@ -260,11 +278,12 @@ static jint JNICALL nativeSubmitBulkOrInt(
     node->next = session->head;
     session->head = node;
     session->inflight_count++;
+    session->inflight_bytes += node->buf_len;
 
     int rc = ioctl(session->fd, USBDEVFS_SUBMITURB, urb);
     int saved_errno = errno;
     if (rc < 0) {
-        unlink_node_locked(session, node);
+        (void)unlink_node_locked(session, node);
         pthread_mutex_unlock(&session->lock);
         free_urb_node(node);
         return canonical_neg_errno(saved_errno);
@@ -408,7 +427,8 @@ static jint JNICALL nativeSubmitIso(
     free(pkt_lengths);
 
     pthread_mutex_lock(&session->lock);
-    if (session->closing || session->inflight_count >= MAX_INFLIGHT_URBS || has_seq_locked(session, node->seq_num)) {
+    if (session->closing || session->inflight_count >= MAX_INFLIGHT_URBS ||
+        session->inflight_bytes + node->buf_len > MAX_INFLIGHT_BYTES || has_seq_locked(session, node->seq_num)) {
         pthread_mutex_unlock(&session->lock);
         free_urb_node(node);
         return -22;
@@ -416,11 +436,12 @@ static jint JNICALL nativeSubmitIso(
     node->next = session->head;
     session->head = node;
     session->inflight_count++;
+    session->inflight_bytes += node->buf_len;
 
     int rc = ioctl(session->fd, USBDEVFS_SUBMITURB, urb);
     int saved_errno = errno;
     if (rc < 0) {
-        unlink_node_locked(session, node);
+        (void)unlink_node_locked(session, node);
         pthread_mutex_unlock(&session->lock);
         free_urb_node(node);
         return canonical_neg_errno(saved_errno);
@@ -543,14 +564,16 @@ static jobjectArray JNICALL nativeReapUrb(
 
     NativeUrbNode *node = (NativeUrbNode *)reaped_urb->usercontext;
     pthread_mutex_lock(&session->lock);
-    if (node) {
-        unlink_node_locked(session, node);
-    }
-    int was_canceled = (!node || node->canceled);
+    int owned = node && unlink_node_locked(session, node);
+    int was_canceled = (!owned || node->canceled);
     pthread_mutex_unlock(&session->lock);
 
     if (was_canceled) {
-        free_urb_node(node);
+        if (owned) {
+            free_urb_node(node);
+        } else {
+            __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Reaped URB context does not belong to this session");
+        }
         meta[0] = RESULT_CANCELED;
         (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
         return NULL;
@@ -579,11 +602,11 @@ static jobjectArray JNICALL nativeReapUrb(
             st = 0;
         }
         int32_t act = 0;
-        if (st == 0 && reaped_urb->actual_length > 0 &&
+        if (reaped_urb->actual_length > 0 &&
             (uint32_t)reaped_urb->actual_length <= node->buf_len) {
             act = (int32_t)reaped_urb->actual_length;
         }
-        if (node->is_in && st == 0 && act > 0) {
+        if (node->is_in && act > 0) {
             jbyteArray in_arr = (*env)->NewByteArray(env, act);
             if (in_arr) {
                 (*env)->SetByteArrayRegion(env, in_arr, 0, act, (const jbyte *)node->data_buf);
@@ -699,11 +722,13 @@ static void JNICALL nativeDestroySession(JNIEnv *env, jclass clazz, jlong handle
         if (ioctl(session->fd, USBDEVFS_REAPURBNDELAY, &reaped_urb) == 0 && reaped_urb != NULL) {
             NativeUrbNode *node = (NativeUrbNode *)reaped_urb->usercontext;
             pthread_mutex_lock(&session->lock);
-            if (node) {
-                unlink_node_locked(session, node);
-            }
+            int owned = node && unlink_node_locked(session, node);
             pthread_mutex_unlock(&session->lock);
-            free_urb_node(node);
+            if (owned) {
+                free_urb_node(node);
+            } else {
+                __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, "Destroy received URB context outside this session");
+            }
             continue;
         }
         int err = errno;
@@ -712,6 +737,11 @@ static void JNICALL nativeDestroySession(JNIEnv *env, jclass clazz, jlong handle
         }
         struct pollfd pfd = { .fd = session->fd, .events = POLLOUT, .revents = 0 };
         (void)poll(&pfd, 1, 10);
+    }
+
+    if (session->fd >= 0) {
+        close(session->fd);
+        session->fd = -1;
     }
 
     pthread_mutex_lock(&session->lock);

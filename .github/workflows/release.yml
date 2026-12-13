@@ -13,14 +13,13 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref }}
-  cancel-in-progress: false
-
 jobs:
   release-please:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-please-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -29,7 +28,7 @@ jobs:
       tag_name: ${{ steps.rp.outputs.tag_name }}
       version: ${{ steps.rp.outputs.version }}
     steps:
-      - uses: googleapis/release-please-action@v5
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5
         id: rp
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -39,7 +38,7 @@ jobs:
   resolve-release:
     needs: [ release-please ]
     if: >-
-      always() &&
+      !cancelled() &&
       (
         (github.event_name == 'push' && needs.release-please.result == 'success' && needs.release-please.outputs.release_created == 'true') ||
         github.event_name == 'workflow_dispatch'
@@ -50,7 +49,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -67,7 +66,7 @@ jobs:
             TAG="$RP_TAG"
           fi
 
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! printf '%s' "$TAG" | grep -Eq '^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$'; then
             echo "ERROR: Invalid tag '$TAG' (expected vX.Y.Z)." >&2
             exit 1
           fi
@@ -79,10 +78,19 @@ jobs:
             exit 1
           fi
 
-          git fetch --tags --force
           SHA="$(git rev-parse "${TAG}^{commit}")"
           if [ -z "$SHA" ]; then
             echo "ERROR: Could not resolve commit SHA for tag '$TAG'." >&2
+            exit 1
+          fi
+          if [ "$SHA" != "$GITHUB_SHA" ]; then
+            if [ "$EVENT_NAME" = "push" ]; then
+              echo "ERROR: Tag '$TAG' points to commit '$SHA', which differs from workflow commit '$GITHUB_SHA' (another commit may have landed on main before release-please ran)." >&2
+            else
+              echo "ERROR: Tag '$TAG' points to commit '$SHA', which differs from workflow commit '$GITHUB_SHA'." >&2
+            fi
+            echo "Run this workflow on the exact tag ref so SLSA provenance identifies the built commit:" >&2
+            echo "  gh workflow run release.yml --ref $TAG -f tag=$TAG" >&2
             exit 1
           fi
 
@@ -95,18 +103,39 @@ jobs:
 
   build-windows:
     needs: [ resolve-release ]
+    if: ${{ !cancelled() && needs.resolve-release.result == 'success' }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '10.0.x'
 
       - name: Run Windows xUnit tests
-        run: dotnet test windows/tests/EtherBus.Tests/EtherBus.Tests.csproj -c Release --nologo
+        run: dotnet test windows/EtherBus.slnx -c Release --nologo
+
+      - name: Build Windows solution
+        run: dotnet build windows/EtherBus.slnx -c Release --nologo
+
+      - name: Build MSI custom actions
+        run: dotnet build packaging/windows/CustomActions/EtherBus.CustomActions.csproj -c Release --nologo
+
+      - name: Check read-only gamepad monitor
+        run: dotnet run --file windows/scripts/Monitor-Gamepads.cs -- --help
+
+      - name: Check .NET formatting
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet format windows\EtherBus.slnx --verify-no-changes --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format packaging\windows\CustomActions\EtherBus.CustomActions.csproj --verify-no-changes --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format whitespace --folder windows\scripts --include Monitor-Gamepads.cs --verify-no-changes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Fetch and verify HIDMaestro.Core.dll (v2.4.2)
         shell: pwsh
@@ -145,6 +174,7 @@ jobs:
           REL_VER: ${{ needs.resolve-release.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $ver = $env:REL_VER
           $out = "dist\EtherBus-win-x64"
           New-Item -ItemType Directory -Force -Path "$out\drivers" | Out-Null
@@ -173,7 +203,7 @@ jobs:
           if (-not (Test-Path $msiSrc)) { throw "Expected WiX v5 MSI at $msiSrc" }
           Copy-Item $msiSrc "dist\" -Force
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-artifacts
           path: |
@@ -181,8 +211,29 @@ jobs:
             dist/EtherBus-v*-win-x64.msi
           if-no-files-found: error
 
+  verify-linux:
+    needs: [ resolve-release ]
+    if: ${{ !cancelled() && needs.resolve-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.resolve-release.outputs.sha }}
+          persist-credentials: false
+      - name: Run portable .NET tests on Linux
+        run: docker build --target tests -f docker/Dockerfile.service .
+      - name: Validate Debian package, shell scripts and systemd unit
+        run: docker build --target package-checks -f docker/Dockerfile.service .
+      - name: Exercise live Unix IPC authorization
+        shell: pwsh
+        run: |
+          docker build -f docker/Dockerfile.service -t etherbus-service:release-check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./docker/smoke-test.ps1 -Image etherbus-service:release-check
+
   build-linux-deb:
     needs: [ resolve-release ]
+    if: ${{ !cancelled() && needs.resolve-release.result == 'success' }}
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -192,11 +243,11 @@ jobs:
           - rid: linux-arm64
             deb_arch: arm64
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '10.0.x'
 
@@ -219,7 +270,7 @@ jobs:
           dpkg-deb --info "$DEB"
           dpkg-deb --contents "$DEB"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-deb-${{ matrix.deb_arch }}
           path: dist/*.deb
@@ -227,20 +278,21 @@ jobs:
 
   build-android:
     needs: [ resolve-release ]
+    if: ${{ !cancelled() && needs.resolve-release.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Run Android core & app JVM unit tests
+      - name: Check Kotlin style, run Android unit tests and lint
         working-directory: android
-        run: chmod +x gradlew && ./gradlew :core:test :app:testDebugUnitTest --no-daemon --console=plain
+        run: chmod +x gradlew && ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:lintDebug --no-daemon --console=plain
 
       - name: Assemble and verify signed Android Release APK
         working-directory: android
@@ -275,19 +327,31 @@ jobs:
         if: always()
         run: rm -f android/app/release.keystore
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-artifacts
           path: dist/*.apk
           if-no-files-found: error
 
   publish-release:
-    needs: [ resolve-release, build-windows, build-linux-deb, build-android ]
+    needs: [ resolve-release, build-windows, verify-linux, build-linux-deb, build-android ]
+    if: >-
+      !cancelled() &&
+      needs.resolve-release.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      needs.verify-linux.result == 'success' &&
+      needs.build-linux-deb.result == 'success' &&
+      needs.build-android.result == 'success'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-${{ needs.resolve-release.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: release-assets
           merge-multiple: true
@@ -300,12 +364,30 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           ls -lh
 
+      - name: Attest release artifact provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: release-assets/SHA256SUMS.txt
+
       - name: Upload assets and publish Draft GitHub Release atomically
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           REL_TAG: ${{ needs.resolve-release.outputs.tag }}
+          REL_SHA: ${{ needs.resolve-release.outputs.sha }}
         run: |
+          TAG_OBJECT_TYPE="$(gh api "repos/${GH_REPO}/git/ref/tags/${REL_TAG}" --jq '.object.type')"
+          TAG_OBJECT_SHA="$(gh api "repos/${GH_REPO}/git/ref/tags/${REL_TAG}" --jq '.object.sha')"
+          if [ "$TAG_OBJECT_TYPE" = "tag" ]; then
+            LIVE_TAG_SHA="$(gh api "repos/${GH_REPO}/git/tags/${TAG_OBJECT_SHA}" --jq '.object.sha')"
+          else
+            LIVE_TAG_SHA="$TAG_OBJECT_SHA"
+          fi
+          if [ "$LIVE_TAG_SHA" != "$REL_SHA" ] || [ "$LIVE_TAG_SHA" != "$GITHUB_SHA" ]; then
+            echo "ERROR: Tag $REL_TAG points to '$LIVE_TAG_SHA', expected '$REL_SHA' (workflow '$GITHUB_SHA'); refusing to publish." >&2
+            exit 1
+          fi
+
           IS_DRAFT="$(gh release view "$REL_TAG" --json isDraft --jq '.isDraft' 2>/dev/null || echo 'missing')"
           if [ "$IS_DRAFT" = "false" ]; then
             echo "ERROR: Release $REL_TAG is already published; refusing to overwrite published assets." >&2

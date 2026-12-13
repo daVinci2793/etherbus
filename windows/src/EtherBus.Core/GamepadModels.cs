@@ -34,7 +34,8 @@ public sealed record GamepadSlotStatus(
     int? ObservedOsSlotIndex = null,
     string? ConflictReason = null,
     DateTimeOffset? LastPacketUtc = null,
-    double PacketsPerSecond = 0);
+    double PacketsPerSecond = 0,
+    bool SupportsRumble = false);
 
 public sealed record GamepadInputState(
     uint Buttons,
@@ -61,6 +62,8 @@ public static partial class GamepadValidation
 
     public static Result<GamepadSlotConfig> ValidateSlotConfig(GamepadSlotConfig slot)
     {
+        if (!Enum.IsDefined(slot.Profile))
+            return Result<GamepadSlotConfig>.Fail("INVALID_PROFILE", "Unknown virtual gamepad profile.");
         if (slot.SlotIndex is < 1 or > 4)
             return Result<GamepadSlotConfig>.Fail("INVALID_SLOT_INDEX", $"SlotIndex {slot.SlotIndex} must be between 1 and 4.");
 

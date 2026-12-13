@@ -1,8 +1,9 @@
 <Project Sdk="WixToolset.Sdk/5.0.2">
+  <Import Project="..\..\windows\Directory.Build.props" />
   <PropertyGroup>
     <OutputType>Package</OutputType>
     <InstallerPlatform>x64</InstallerPlatform>
-    <EtherBusVersion Condition="'$(EtherBusVersion)' == ''">1.1.1</EtherBusVersion>
+    <EtherBusVersion Condition="'$(EtherBusVersion)' == ''">$(Version)</EtherBusVersion>
     <PublishDir Condition="'$(PublishDir)' == ''">$(MSBuildThisFileDirectory)..\..\dist\EtherBus-win-x64</PublishDir>
     <OutputName>EtherBus-v$(EtherBusVersion)-win-x64</OutputName>
     <DefineConstants>PublishDir=$(PublishDir);ProductVersion=$(EtherBusVersion)</DefineConstants>
@@ -10,8 +11,29 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="CustomActions\EtherBus.CustomActions.csproj" />
     <PackageReference Include="WixToolset.Firewall.wixext" Version="5.0.2" />
     <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
     <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
   </ItemGroup>
+  <Target Name="HashMaintenancePayload" BeforeTargets="CoreCompile">
+    <GetFileHash Files="$(PublishDir)\EtherBus.Service.exe" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="ServiceHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(PublishDir)\devnode.exe" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="DevNodeHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(PublishDir)\drivers\usbip2_ude.inf" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="UdeInfHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(PublishDir)\drivers\usbip2_ude.sys" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="UdeSysHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(PublishDir)\drivers\usbip2_ude.cat" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="UdeCatHash" />
+    </GetFileHash>
+    <PropertyGroup>
+      <DefineConstants>$(DefineConstants);ServiceHash=$(ServiceHash);DevNodeHash=$(DevNodeHash);UdeInfHash=$(UdeInfHash);UdeSysHash=$(UdeSysHash);UdeCatHash=$(UdeCatHash)</DefineConstants>
+    </PropertyGroup>
+  </Target>
 </Project>

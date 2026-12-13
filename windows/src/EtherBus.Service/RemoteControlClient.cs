@@ -1,0 +1,203 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using EtherBus.Core;
+
+namespace EtherBus.Service;
+
+public sealed class RemoteControlClient(ControlCredentialStore credentials)
+{
+    public const int TlsPort = 3246;
+    internal int Port { get; init; } = TlsPort;
+    internal ControlCredentialStore Credentials => credentials;
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
+
+    internal static bool IsFingerprint(string? value) =>
+        value is not null && Regex.IsMatch(value, "^[0-9a-fA-F]{64}$");
+
+    public async Task<Result<ControlIdentity>> InspectAsync(string host, CancellationToken ct)
+    {
+        var result = await ExchangeAsync(host, null, null, null, ct).ConfigureAwait(false);
+        return result.IsSuccess
+            ? Result<ControlIdentity>.Ok(new(result.Value!.Fingerprint))
+            : Result<ControlIdentity>.Fail(result.ErrorCode, result.ErrorMessage);
+    }
+
+    public async Task<Result<PairedHost>> PairAsync(PairHostPayload payload, CancellationToken ct)
+    {
+        if (!IsFingerprint(payload.Fingerprint) || !Regex.IsMatch(payload.Code ?? "", "^[0-9]{6}$"))
+            return Result<PairedHost>.Fail("PAIRING_INPUT", "Confirm the displayed fingerprint and enter the six-digit Android code.");
+        var existing = credentials.Find(payload.Host.Trim(), payload.Fingerprint);
+        var prefix = existing.IsSuccess ? $"AUTH {existing.Value!.Token} " : "";
+        var result = await ExchangeAsync(payload.Host, payload.Fingerprint, _ =>
+            prefix + "PAIR " + JsonSerializer.Serialize(new { code = payload.Code, name = Environment.MachineName }),
+            null, ct).ConfigureAwait(false);
+        if (!result.IsSuccess) return Result<PairedHost>.Fail(result.ErrorCode, result.ErrorMessage);
+        try
+        {
+            var body = result.Value!.Body;
+            var token = body.GetProperty("token").GetString()!;
+            var clientId = body.GetProperty("clientId").GetString()!;
+            if (!Regex.IsMatch(token, "^[0-9a-f]{32}$") || !Guid.TryParse(clientId, out _) ||
+                !string.Equals(body.GetProperty("serverId").GetString(), result.Value.Fingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new JsonException();
+            var saved = credentials.Save(new(result.Value.Fingerprint, clientId, token, [], DateTimeOffset.UtcNow), payload.Host.Trim());
+            return saved.IsSuccess ? saved : Result<PairedHost>.Fail(saved.ErrorCode,
+                "Pairing succeeded on Android, but local saving failed. Revoke this PC on Android before retrying.");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
+        {
+            return Result<PairedHost>.Fail("CONTROL_PROTOCOL", "Host returned an invalid pairing response.");
+        }
+    }
+
+    public async Task<Result<JsonElement>> SendAsync(string host, Func<string, string> command, CancellationToken ct)
+    {
+        var result = await ExchangeAsync(host, null, command, credentials, ct).ConfigureAwait(false);
+        return result.IsSuccess ? Result<JsonElement>.Ok(result.Value!.Body) :
+            Result<JsonElement>.Fail(result.ErrorCode, result.ErrorMessage);
+    }
+
+    public async Task<Result<IReadOnlyList<PairedHost>>> VerifyPairedHostsAsync(CancellationToken ct)
+    {
+        var listed = credentials.List();
+        if (!listed.IsSuccess || listed.Value!.Count == 0)
+            return listed;
+
+        using var gate = new SemaphoreSlim(4, 4);
+        await Task.WhenAll(listed.Value.Select(async paired =>
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                foreach (var alias in paired.Hosts)
+                {
+                    using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    probeCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                    var probe = await SendAsync(alias, _ => "VERIFY", probeCts.Token).ConfigureAwait(false);
+                    if (probe.IsSuccess || probe.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE"))
+                        break;
+                }
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Offline or slow host retains its local pairing safely.
+            }
+            finally
+            {
+                gate.Release();
+            }
+        })).ConfigureAwait(false);
+
+        return credentials.List();
+    }
+
+    public async Task<Result<bool>> ForgetAsync(ForgetHostPayload payload, CancellationToken ct)
+    {
+        if (!payload.LocalOnly)
+        {
+            var revoked = await SendAsync(payload.Host, _ => "UNPAIR", ct).ConfigureAwait(false);
+            if (!revoked.IsSuccess && revoked.ErrorCode is not ("UNAUTHORIZED" or "NOT_PAIRED"))
+                return Result<bool>.Fail(revoked.ErrorCode, revoked.ErrorMessage);
+        }
+        return credentials.Forget(payload.Host.Trim());
+    }
+
+    private sealed record Exchange(string Fingerprint, JsonElement Body)
+    {
+        public override string ToString() => "Control exchange [private]";
+    }
+
+    private async Task<Result<Exchange>> ExchangeAsync(
+        string host, string? pin, Func<string, string>? command, ControlCredentialStore? store, CancellationToken ct)
+    {
+        var validated = DeviceLifecycleEngine.ValidateHostAddress(host);
+        if (!validated.IsSuccess) return Result<Exchange>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        host = validated.Value!;
+        string? fingerprint = null;
+        ControlCredential? credential = null;
+        Result<ControlCredential>? authorization = null;
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(Timeout);
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(host, Port, deadline.Token).ConfigureAwait(false);
+            await using var tls = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false);
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = host,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                AllowRenegotiation = false,
+                AllowTlsResume = false,
+                RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                {
+                    if (certificate is null) return false;
+                    fingerprint = Convert.ToHexStringLower(SHA256.HashData(certificate.GetRawCertData()));
+                    if (pin is not null) return string.Equals(pin, fingerprint, StringComparison.OrdinalIgnoreCase);
+                    if (store is null) return command is null; // Inspection sends no application data.
+                    var found = store.Find(host, fingerprint);
+                    authorization = found;
+                    credential = found.Value;
+                    return found.IsSuccess;
+                }
+            }, deadline.Token).ConfigureAwait(false);
+
+            if (command is null)
+                return Result<Exchange>.Ok(new(fingerprint!, default));
+            var localAddress = ((IPEndPoint)tcp.Client.LocalEndPoint!).Address.ToString();
+            var line = command(localAddress);
+            if (credential is not null) line = $"AUTH {credential.Token} {line}";
+            if (line.Contains('\n') || line.Contains('\r') || Encoding.UTF8.GetByteCount(line) > 8192)
+                return Result<Exchange>.Fail("CONTROL_BOUNDS", "Control request exceeds protocol limits.");
+            await tls.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"), deadline.Token).ConfigureAwait(false);
+            await tls.FlushAsync(deadline.Token).ConfigureAwait(false);
+            var bytes = new List<byte>();
+            var next = new byte[1];
+            while (await tls.ReadAsync(next, deadline.Token).ConfigureAwait(false) != 0 && next[0] != '\n')
+            {
+                if (bytes.Count == 8192)
+                    return Result<Exchange>.Fail("CONTROL_BOUNDS", "Control response exceeds protocol limits.");
+                bytes.Add(next[0]);
+            }
+            using var document = JsonDocument.Parse(bytes.ToArray());
+            var body = document.RootElement;
+            var status = body.GetProperty("status").GetString();
+            if (status != "OK")
+            {
+                if (status == "UNAUTHORIZED" && credential is not null)
+                    credentials.ForgetIfTokenMatches(credential.Fingerprint, credential.Token);
+                return Result<Exchange>.Fail(status == "UNAUTHORIZED" ? "UNAUTHORIZED" : "CONTROL_DENIED",
+                    status == "UNAUTHORIZED" ? "Pairing was revoked or is missing. Pair this PC again." :
+                    "Host rejected the request. Check pairing, export permissions and gamepad lease ownership on Android.");
+            }
+            if (credential is not null && !credential.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
+            {
+                var saved = credentials.TryAddHostAlias(credential.Fingerprint, credential.Token, host);
+                if (!saved.IsSuccess) return Result<Exchange>.Fail(saved.ErrorCode, saved.ErrorMessage);
+            }
+            return Result<Exchange>.Ok(new(fingerprint!, body.Clone()));
+        }
+        catch (AuthenticationException)
+        {
+            if (authorization is { IsSuccess: false } rejected)
+                return Result<Exchange>.Fail(rejected.ErrorCode, rejected.ErrorMessage);
+            return Result<Exchange>.Fail(pin is null ? "CONTROL_TLS" : "HOST_IDENTITY_CHANGED",
+                pin is null ? "TLS authentication failed." : "Host identity changed. Inspect and compare its fingerprint again.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result<Exchange>.Fail("CONTROL_TIMEOUT", "TLS control request timed out.");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is IOException or SocketException or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return Result<Exchange>.Fail("CONTROL_UNAVAILABLE", "TLS control is unavailable or returned an invalid response. Start or update EtherBus on Android.");
+        }
+    }
+}

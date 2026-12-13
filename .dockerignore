@@ -1,0 +1,8 @@
+.git
+.tools
+.playwright-mcp
+android
+dist
+**/bin
+**/obj
+**/TestResults

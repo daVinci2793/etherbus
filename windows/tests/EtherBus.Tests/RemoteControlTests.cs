@@ -1,0 +1,355 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using EtherBus.Core;
+using EtherBus.Service;
+using EtherBus.Service.Gamepads;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace EtherBus.Tests;
+
+public sealed class RemoteControlTests
+{
+    [Fact]
+    public async Task PairingRequiresConfirmedPin_ProtectsCredentials_AndReportsRevocation()
+    {
+        await using var host = new TlsHost();
+        var inspected = await host.Client.InspectAsync("127.0.0.1", CancellationToken.None);
+        Assert.True(inspected.IsSuccess, $"{inspected.ErrorCode}; TLS test handshake: {host.HandshakeFailure}");
+        Assert.Equal(host.Fingerprint, inspected.Value!.Fingerprint);
+        Assert.Equal(0, host.RequestCount);
+        var unpaired = await host.Client.SendAsync("127.0.0.1", _ => "SET_POLICY 1234:abcd always", CancellationToken.None);
+        Assert.Equal("NOT_PAIRED", unpaired.ErrorCode);
+        Assert.Equal(0, host.RequestCount);
+        var wrongPin = await host.Client.PairAsync(new("127.0.0.1", new string('0', 64), "123456"), CancellationToken.None);
+        Assert.Equal("HOST_IDENTITY_CHANGED", wrongPin.ErrorCode);
+        Assert.Equal(0, host.RequestCount);
+
+        Assert.True((await host.Pair()).IsSuccess);
+        var publicState = JsonSerializer.Serialize(host.Store.List().Value, IpcFraming.JsonOptions);
+        Assert.False(publicState.Contains(host.Token, StringComparison.Ordinal));
+        Assert.False(host.State.Load().Value!.ToString().Contains(host.Token, StringComparison.Ordinal));
+        Assert.True((await host.Client.SendAsync("127.0.0.1", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).IsSuccess);
+        host.Revoked = true;
+        Assert.Equal("UNAUTHORIZED", (await host.Client.SendAsync("127.0.0.1", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).ErrorCode);
+        Assert.True((await host.Client.ForgetAsync(new("127.0.0.1"), CancellationToken.None)).IsSuccess);
+        Assert.Empty(host.Store.List().Value!);
+    }
+
+    [Fact]
+    public async Task ChangedIdentityAndCorruptPrivateStateFailBeforeSendingCredentials()
+    {
+        await using var host = new TlsHost();
+        Assert.True(host.Store.Save(new(new string('a', 64), Guid.NewGuid().ToString(), host.Token, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
+        var changed = await host.Client.SendAsync("127.0.0.1", _ => "UNPAIR", CancellationToken.None);
+        Assert.Equal("HOST_IDENTITY_CHANGED", changed.ErrorCode);
+        Assert.Equal(0, host.RequestCount);
+        var path = Path.Combine(Path.GetDirectoryName(host.State.StatePath)!, "controllers.json");
+        await File.WriteAllTextAsync(path, "{");
+        var corrupt = await host.Client.SendAsync("127.0.0.1", _ => "UNPAIR", CancellationToken.None);
+        Assert.Equal("PAIRING_STORE_ERROR", corrupt.ErrorCode);
+        Assert.Equal(0, host.RequestCount);
+        Assert.False(host.Store.Forget("127.0.0.1").IsSuccess);
+        Assert.Equal("{", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task GamepadKeysAreProvisionedOverTls_AndRotateOnReconfigurationAndRestart()
+    {
+        await using var host = new TlsHost();
+        Assert.True((await host.Pair()).IsSuccess);
+        var slots = new[] { new GamepadSlotConfig(1, "Player 1", BoundHostIp: "127.0.0.1", BoundHardwareId: "045e:028e") };
+        var masterBefore = GamepadSlotWorker.LoadOrCreateSharedKey(host.State.StatePath);
+        await using (var backend = new NullVirtualGamepadBackend())
+        using (var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client))
+        {
+            Assert.True((await worker.ConfigureSlotsAsync(slots, CancellationToken.None)).IsSuccess);
+            var firstKey = host.ProvisionedKeys.Last();
+            var replay = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 7, 1, GamepadInputState.Neutral), firstKey);
+            Assert.True(worker.DecodeAuthenticatedFrame(replay.Value!).IsSuccess);
+            Assert.True((await worker.ConfigureSlotsAsync(slots, CancellationToken.None)).IsSuccess);
+            Assert.False(worker.DecodeAuthenticatedFrame(replay.Value!).IsSuccess);
+        }
+        await using (var backend = new NullVirtualGamepadBackend())
+        using (var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client))
+            Assert.True((await worker.ConfigureSlotsAsync(slots, CancellationToken.None)).IsSuccess);
+        var keys = host.ProvisionedKeys.ToArray();
+        Assert.Equal(3, keys.Length);
+        var frame = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 7, 1, GamepadInputState.Neutral), keys[0]);
+        Assert.True(GamepadUdpCodec.DecodeInputFrame(frame.Value!, keys[0]).IsSuccess);
+        Assert.False(GamepadUdpCodec.DecodeInputFrame(frame.Value!, keys[1]).IsSuccess);
+        Assert.False(GamepadUdpCodec.DecodeInputFrame(frame.Value!, keys[2]).IsSuccess);
+        Assert.True(masterBefore.SequenceEqual(GamepadSlotWorker.LoadOrCreateSharedKey(host.State.StatePath)));
+    }
+
+    [Fact]
+    public async Task GamepadLeaseExpiresMonotonically_AndRevocationDropsItsKey()
+    {
+        await using var host = new TlsHost();
+        Assert.True((await host.Pair()).IsSuccess);
+        var clock = new ManualClock();
+        await using var backend = new NullVirtualGamepadBackend();
+        using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client, clock);
+        Assert.True((await worker.ConfigureSlotsAsync(
+            [new(1, "Player", BoundHostIp: "127.0.0.1", BoundHardwareId: "045e:028e")], CancellationToken.None)).IsSuccess);
+        var key = host.ProvisionedKeys.Last();
+        var packet = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 9, 1, GamepadInputState.Neutral), key).Value!;
+        Assert.True(worker.DecodeAuthenticatedFrame(packet).IsSuccess);
+        clock.Timestamp = 35_001;
+        Assert.Equal("LEASE_REQUIRED", worker.DecodeAuthenticatedFrame(packet).ErrorCode);
+        host.Revoked = true;
+        await worker.RefreshControlAuthorizationAsync(CancellationToken.None);
+        Assert.Equal("UNAUTHORIZED", worker.GetSlotsResponse().Hosts!.Single().ErrorCode);
+        Assert.False(worker.DecodeAuthenticatedFrame(packet).IsSuccess);
+        Assert.Equal(GamepadInputState.Neutral, backend.LastStates[1]);
+    }
+
+    [Fact]
+    public async Task PairingRecognizesAliases_AndPreservesThemWhenRepaired()
+    {
+        await using var host = new TlsHost();
+        Assert.True((await host.Pair()).IsSuccess);
+        Assert.True((await host.Client.SendAsync("localhost", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).IsSuccess);
+        Assert.True((await host.Pair()).IsSuccess);
+        Assert.Equal(2, host.Store.List().Value!.Single().Hosts.Count);
+    }
+
+    [Fact]
+    public async Task OneHostsKeyCannotAuthenticateAnotherHostsSlot()
+    {
+        await using var first = new TlsHost();
+        await using var second = new TlsHost(IPAddress.Parse("127.0.0.2"), first.Client.Port, first.Store);
+        Assert.True((await first.Pair()).IsSuccess);
+        Assert.True((await second.Pair()).IsSuccess);
+        await using var backend = new NullVirtualGamepadBackend();
+        using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, first.State, backend, first.Client);
+        var configured = await worker.ConfigureSlotsAsync([
+            new(1, "First", BoundHostIp: "127.0.0.1", BoundHardwareId: "045e:028e"),
+            new(2, "Second", BoundHostIp: "127.0.0.2", BoundHardwareId: "045e:028e")
+        ], CancellationToken.None);
+        Assert.True(configured.IsSuccess);
+        Assert.All(configured.Value!.Hosts!, h => Assert.Null(h.ErrorCode));
+        var key = first.ProvisionedKeys.Last();
+        var own = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 4, 1, GamepadInputState.Neutral), key).Value!;
+        var other = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 2, 4, 1, GamepadInputState.Neutral), key).Value!;
+        Assert.True(worker.DecodeAuthenticatedFrame(own).IsSuccess);
+        Assert.Equal("AUTH_FAILED", worker.DecodeAuthenticatedFrame(other).ErrorCode);
+    }
+
+    [Fact]
+    public async Task TryAddHostAlias_DoesNotResurrectForgottenCredential_OrOverwriteRotatedToken()
+    {
+        await using var host = new TlsHost();
+        var originalToken = new string('a', 32);
+        var rotatedToken = new string('b', 32);
+        var clientId = Guid.NewGuid().ToString();
+
+        // Save initial credential, then forget it; late alias write must no-op without resurrection.
+        Assert.True(host.Store.Save(new(host.Fingerprint, clientId, originalToken, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
+        Assert.True(host.Store.Forget("127.0.0.1").IsSuccess);
+        var afterForget = host.Store.TryAddHostAlias(host.Fingerprint, originalToken, "localhost");
+        Assert.True(afterForget.IsSuccess);
+        Assert.Null(afterForget.Value);
+        Assert.Empty(host.Store.List().Value!);
+
+        // Save initial credential, rotate token via Save, then run late alias write with old token.
+        Assert.True(host.Store.Save(new(host.Fingerprint, clientId, originalToken, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
+        Assert.True(host.Store.Save(new(host.Fingerprint, clientId, rotatedToken, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
+        var staleAlias = host.Store.TryAddHostAlias(host.Fingerprint, originalToken, "localhost");
+        Assert.True(staleAlias.IsSuccess);
+        Assert.Null(staleAlias.Value);
+
+        var current = host.Store.Find("127.0.0.1", host.Fingerprint);
+        Assert.True(current.IsSuccess);
+        Assert.Equal(rotatedToken, current.Value!.Token);
+        Assert.Equal(["127.0.0.1"], current.Value.Hosts);
+
+        // Matching current token appends alias atomically.
+        var freshAlias = host.Store.TryAddHostAlias(host.Fingerprint, rotatedToken, "localhost");
+        Assert.True(freshAlias.IsSuccess);
+        Assert.NotNull(freshAlias.Value);
+        Assert.Equal(2, freshAlias.Value!.Hosts.Count);
+        Assert.Equal(rotatedToken, host.Store.Find("localhost", host.Fingerprint).Value!.Token);
+    }
+
+    [Fact]
+    public async Task HostAliasesSharingPairedFingerprint_ProduceOneCombinedLeaseAndRuntimeKey()
+    {
+        await using var host = new TlsHost();
+        Assert.True((await host.Pair()).IsSuccess);
+        Assert.True((await host.Client.SendAsync("localhost", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).IsSuccess);
+        Assert.Equal(2, host.Store.List().Value!.Single().Hosts.Count);
+
+        await using var backend = new NullVirtualGamepadBackend();
+        using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client);
+
+        var configured = await worker.ConfigureSlotsAsync([
+            new GamepadSlotConfig(1, "Player 1", BoundHostIp: "127.0.0.1", BoundHardwareId: "045e:028e"),
+            new GamepadSlotConfig(2, "Player 2", BoundHostIp: "localhost", BoundHardwareId: "2dc8:310b")
+        ], CancellationToken.None);
+
+        Assert.True(configured.IsSuccess);
+        Assert.Single(host.ProvisionedKeys);
+        Assert.Single(host.ProvisionedBindings);
+        Assert.Equal([1, 2], host.ProvisionedBindings.Single());
+
+        var sharedKey = host.ProvisionedKeys.Single();
+        var frame1 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 11, 1, GamepadInputState.Neutral), sharedKey).Value!;
+        var frame2 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 2, 12, 1, GamepadInputState.Neutral), sharedKey).Value!;
+        Assert.True(worker.DecodeAuthenticatedFrame(frame1).IsSuccess);
+        Assert.True(worker.DecodeAuthenticatedFrame(frame2).IsSuccess);
+
+        // Removing all slots sends exactly one empty clearing lease for the paired identity.
+        var cleared = await worker.ConfigureSlotsAsync([], CancellationToken.None);
+        Assert.True(cleared.IsSuccess);
+        Assert.Equal(2, host.ProvisionedBindings.Count);
+        Assert.Empty(host.ProvisionedBindings.Last());
+    }
+
+    [Fact]
+    public async Task UnauthorizedResponseOverPinnedTls_AutomaticallyForgetsMatchingCredentialAndPreservesRotatedToken()
+    {
+        await using var host = new TlsHost();
+        Assert.True((await host.Pair()).IsSuccess);
+        Assert.Single(host.Store.List().Value!);
+
+        host.Revoked = true;
+        var rejected = await host.Client.SendAsync("127.0.0.1", _ => "LIST", CancellationToken.None);
+        Assert.False(rejected.IsSuccess);
+        Assert.Equal("UNAUTHORIZED", rejected.ErrorCode);
+        Assert.Empty(host.Store.List().Value!);
+
+        // Re-pair with a fresh token and verify ForgetIfTokenMatches ignores a stale token.
+        host.Revoked = false;
+        Assert.True((await host.Pair()).IsSuccess);
+        var staleForget = host.Store.ForgetIfTokenMatches(host.Fingerprint, new string('0', 32));
+        Assert.True(staleForget.IsSuccess);
+        Assert.False(staleForget.Value);
+        Assert.Single(host.Store.List().Value!);
+
+        // VerifyPairedHostsAsync clears a host when the peer reports UNAUTHORIZED, even with 0 gamepad slots.
+        var stillValid = await host.Client.VerifyPairedHostsAsync(CancellationToken.None);
+        Assert.True(stillValid.IsSuccess);
+        Assert.Single(stillValid.Value!);
+
+        host.Revoked = true;
+        var afterRevoke = await host.Client.VerifyPairedHostsAsync(CancellationToken.None);
+        Assert.True(afterRevoke.IsSuccess);
+        Assert.Empty(afterRevoke.Value!);
+    }
+
+    private sealed class ManualClock : TimeProvider
+    {
+        internal long Timestamp;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Timestamp;
+    }
+
+    private sealed class TlsHost : IAsyncDisposable
+    {
+        private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("etherbus-control-");
+        private readonly TcpListener _listener;
+        private readonly string _address;
+        private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(30));
+        private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        private readonly X509Certificate2 _certificate;
+        private readonly Task _serving;
+        private int _requests;
+        internal string Token { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        internal string Fingerprint { get; }
+        internal ServiceStateStore State { get; }
+        internal ControlCredentialStore Store { get; }
+        internal RemoteControlClient Client { get; }
+        internal ConcurrentQueue<byte[]> ProvisionedKeys { get; } = new();
+        internal ConcurrentQueue<int[]> ProvisionedBindings { get; } = new();
+        internal int RequestCount => Volatile.Read(ref _requests);
+        internal volatile bool Revoked;
+        internal string? HandshakeFailure;
+
+        internal TlsHost(IPAddress? address = null, int port = 0, ControlCredentialStore? sharedStore = null)
+        {
+            _address = (address ?? IPAddress.Loopback).ToString();
+            _listener = new(address ?? IPAddress.Loopback, port);
+            using var generated = new CertificateRequest("CN=EtherBus test", _key, HashAlgorithmName.SHA256)
+                .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+            // Schannel needs a temporary key container for server credentials.
+            _certificate = X509CertificateLoader.LoadPkcs12(generated.Export(X509ContentType.Pkcs12), null);
+            Fingerprint = Convert.ToHexStringLower(SHA256.HashData(_certificate.RawData));
+            State = new(NullLogger<ServiceStateStore>.Instance, Path.Combine(_directory.FullName, "state.json"));
+            Store = sharedStore ?? new(State);
+            _listener.Start();
+            Client = new(Store) { Port = ((IPEndPoint)_listener.LocalEndpoint).Port };
+            _serving = ServeAsync();
+        }
+
+        internal Task<Result<PairedHost>> Pair() => Client.PairAsync(new(_address, Fingerprint, "123456"), _stop.Token);
+
+        private async Task ServeAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    using var connection = await _listener.AcceptTcpClientAsync(_stop.Token);
+                    await using var tls = new SslStream(connection.GetStream());
+                    try
+                    {
+                        await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                        {
+                            ServerCertificate = _certificate,
+                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                        }, _stop.Token);
+                        using var reader = new StreamReader(tls, leaveOpen: true);
+                        var line = await reader.ReadLineAsync(_stop.Token);
+                        if (line is null) continue;
+                        Interlocked.Increment(ref _requests);
+                        string response;
+                        var command = line.StartsWith("AUTH ", StringComparison.Ordinal) ? line.Split(' ', 3)[2] : line;
+                        if (command.StartsWith("PAIR ", StringComparison.Ordinal))
+                            response = JsonSerializer.Serialize(new { status = "OK", serverId = Fingerprint, clientId = Guid.NewGuid().ToString(), token = Token });
+                        else if (Revoked || !line.StartsWith($"AUTH {Token} ", StringComparison.Ordinal))
+                            response = "{\"status\":\"UNAUTHORIZED\"}";
+                        else
+                        {
+                            if (command.StartsWith("SET_GAMEPAD_SLOTS ", StringComparison.Ordinal))
+                            {
+                                using var json = JsonDocument.Parse(command["SET_GAMEPAD_SLOTS ".Length..]);
+                                ProvisionedKeys.Enqueue(Convert.FromBase64String(json.RootElement.GetProperty("keyBase64").GetString()!));
+                                var slotIndices = json.RootElement.GetProperty("bindings")
+                                    .EnumerateArray()
+                                    .Select(b => b.GetProperty("slotIndex").GetInt32())
+                                    .ToArray();
+                                ProvisionedBindings.Enqueue(slotIndices);
+                            }
+                            response = "{\"status\":\"OK\"}";
+                        }
+                        await tls.WriteAsync(Encoding.UTF8.GetBytes(response + "\n"), _stop.Token);
+                    }
+                    catch (Exception ex) when (ex is AuthenticationException or IOException)
+                    {
+                        HandshakeFailure = ex.Message + " " + ex.InnerException?.Message;
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            _listener.Stop();
+            await _serving;
+            _certificate.Dispose();
+            _key.Dispose();
+            _stop.Dispose();
+            _directory.Delete(recursive: true);
+        }
+    }
+}

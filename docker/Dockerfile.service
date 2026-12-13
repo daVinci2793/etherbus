@@ -1,15 +1,33 @@
 # Multi-stage Linux build for EtherBus.Service (.NET 10 LTS)
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:aff8e56307cc2389d1b07d60a2d9512402361d445be6e24630e1edf89ae50bcd AS build
 WORKDIR /src
 
-COPY windows/global.json windows/Directory.Build.props windows/Directory.Packages.props ./windows/
+COPY global.json ./
+COPY windows/Directory.Build.props windows/Directory.Packages.props ./windows/
 COPY windows/src/EtherBus.Core/ ./windows/src/EtherBus.Core/
 COPY windows/src/EtherBus.Service/ ./windows/src/EtherBus.Service/
 
 RUN dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj \
     -c Release -r linux-x64 --self-contained false -o /app/publish --nologo
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
+FROM build AS tests
+COPY windows/tests/EtherBus.Tests/ ./windows/tests/EtherBus.Tests/
+RUN dotnet test windows/tests/EtherBus.Tests/EtherBus.Tests.csproj \
+    -c Release --filter "Platform!=Windows" --nologo --verbosity minimal
+
+FROM build AS package-checks
+RUN apt-get update -qq && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        lintian shellcheck systemd > /tmp/etherbus-build-tools.log && apt-get clean
+COPY packaging/debian/ ./packaging/debian/
+RUN shellcheck packaging/debian/build-deb.sh packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm && \
+    bash packaging/debian/build-deb.sh 0.0.0 amd64 /app/publish /tmp/package && \
+    lintian --fail-on error /tmp/package/*.deb && \
+    dpkg-deb --extract /tmp/package/etherbus-service_0.0.0-1_amd64.deb / && \
+    systemd-analyze verify /usr/lib/systemd/system/etherbus.service
+
+FROM mcr.microsoft.com/dotnet/runtime:10.0@sha256:521b9fe16b7ddb58d74c6b8c2a9a5cce1c1b75cfa9a76a51086a88362a10f4d8 AS runtime
+RUN groupadd --system etherbus
 WORKDIR /app
 COPY --from=build /app/publish/ ./
 

@@ -1,0 +1,14 @@
+OpenSCManager
+OpenService
+CreateService
+ChangeServiceConfig
+ChangeServiceConfig2
+QueryServiceConfig
+DeleteService
+SetupDiGetClassDevs
+SetupDiEnumDeviceInfo
+SetupDiGetDeviceRegistryProperty
+CM_Get_DevNode_Status
+SERVICE_FAILURE_ACTIONSW
+SERVICE_DELAYED_AUTO_START_INFO
+SERVICE_DESCRIPTIONW

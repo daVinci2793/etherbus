@@ -49,7 +49,7 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 - [x] T010 [P] [US1] Implement `HidMaestroBackend` (Windows UMDF2 shared-memory adapter with startup availability probe and XInput slot verification) in `windows/src/EtherBus.Service/Gamepads/HidMaestroBackend.cs`
 - [x] T011 [P] [US1] Implement `LinuxUinputBackend` (pure C# `/dev/uinput` `BUS_USB` `045e:028e` virtual pad adapter with self-capture exclusion) in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`
-- [x] T012 [P] [US1] Implement optional detect-only `ViGEmCompatBackend` fallback in `windows/src/EtherBus.Service/Gamepads/ViGEmCompatBackend.cs`
+- [x] T012 [US1] Decide optional ViGEm support: retain HIDMaestro as the Windows backend; remove the unreferenced detect-only ViGEm stub because it provides no mounting fallback.
 - [x] T013 [US1] Implement `GamepadSlotWorker` hosted `BackgroundService` (mounts configured slots on startup, listens on authenticated UDP port `3245`, feeds decoded `GamepadInputState` to `IVirtualGamepadBackend`) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
 - [x] T014 [US1] Register OS-appropriate `IVirtualGamepadBackend` and `GamepadSlotWorker` in `windows/src/EtherBus.Service/Program.cs`
 - [x] T015 [US1] Implement Android `GamepadUdpBridge.kt` (raw USB XInput interrupt-IN reader inside `UsbIpServerService`, 100 ms idle full-state heartbeat, HMAC-SHA256 signing, and exclusion of slot-bound devices from `OP_REQ_DEVLIST`) in `android/app/src/main/java/com/usbanywhere/server/GamepadUdpBridge.kt`
@@ -85,11 +85,11 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 - [x] T020 [US3] Implement dead-man neutralizer ticker (configurable `GamepadSlotConfig.DeadManTimeoutMs` per `data-model.md`, default 500 ms, immediate neutralize on explicit `Disconnect` frame) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
 - [x] T021 [US3] Wire reverse authenticated 36-byte rumble forwarding (`IVirtualGamepadBackend.RumbleReceived` -> 30 Hz rate-limiter -> zero-motor shutoff on disconnect/timeout) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
-- [x] T022 [P] [US3] Implement Linux `EV_FF` effect upload/erase/playback handling in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`
+- [ ] T022 [P] [US3] **Deferred capability**: implement Linux `EV_FF` effect upload/erase/playback handling in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`. The current backend is input-only and reports rumble as unsupported.
 - [x] T023 [P] [US3] Receive authenticated rumble frames and write 8-byte XInput interrupt-OUT rumble packets (with automatic motor-zero expiry) in `android/app/src/main/java/com/usbanywhere/server/GamepadUdpBridge.kt`
 - [x] T024 [P] [US3] Add dead-man timeout neutralization and rumble rate-limit / disconnect shutoff unit tests in `windows/tests/EtherBus.Tests/GamepadSlotTests.cs`
 
-**Checkpoint**: All 3 user stories are independently functional and verified.
+**Checkpoint**: Source implementation and local regressions cover persistent slots and Windows rumble. Linux rumble remains deferred; physical acceptance is recorded separately.
 
 ---
 
@@ -97,8 +97,9 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 **Purpose**: Documentation, cross-platform Docker verification, and end-to-end validation
 
-- [x] T025 [P] Update `docs/ARCHITECTURE.md` and `docs/SECURITY.md` with Persistent Virtual Gamepad Slots, UDP port `3245` HMAC authentication, and Sunshine/Moonlight coexistence notes
-- [x] T026 Run full validation suite (`.\dev.ps1 test-all`, `.\dev.ps1 win-build`, `.\dev.ps1 linux-docker-test`, and `specs/001-persistent-gamepad-slots/quickstart.md` scenarios)
+- [x] T025 [P] Update `docs/ARCHITECTURE.md` and `docs/SECURITY-MODEL.md` with Persistent Virtual Gamepad Slots, UDP port `3245` HMAC authentication, and Sunshine/Moonlight coexistence notes
+- [x] T026 Run applicable local validation (`.\dev.ps1 test-all`, `.\dev.ps1 win-build`, `.\dev.ps1 linux-docker-test`).
+- [ ] T027 Run the current paired-control build through `quickstart.md` on authorized Windows/Linux/Android hardware, including sleep/wake and physical rumble acceptance.
 
 ---
 
@@ -113,7 +114,7 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 ### Parallel Opportunities
 
 - **Phase 2**: T003, T004, T005 can run in parallel.
-- **Phase 3 (US1)**: T010 (`HidMaestroBackend`), T011 (`LinuxUinputBackend`), T012 (`ViGEmCompatBackend`), and T015 (`GamepadUdpBridge.kt`) touch separate files and can run in parallel.
+- **Phase 3 (US1)**: T010 (`HidMaestroBackend`), T011 (`LinuxUinputBackend`), and T015 (`GamepadUdpBridge.kt`) touch separate files and can run in parallel.
 - **Phase 5 (US3)**: T022 (Linux `EV_FF`), T023 (Android rumble OUT), and T024 (unit tests) can run in parallel.
 
 ### Suggested MVP Scope

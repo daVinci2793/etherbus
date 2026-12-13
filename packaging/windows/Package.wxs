@@ -15,9 +15,42 @@
                         Manufacturer="EtherBus Contributors" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  Schedule="afterInstallExecute"
                   AllowSameVersionUpgrades="yes" />
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <SetProperty Id="eb_expected_installfolder" Value="[ProgramFiles64Folder]EtherBus"
+                 Before="LaunchConditions" Sequence="both" />
+    <SetProperty Id="eb_expected_installfolder_slash" Value="[ProgramFiles64Folder]EtherBus\"
+                 Before="LaunchConditions" Sequence="both" />
+    <Launch Condition="NOT RollbackDisabled"
+            Message="EtherBus setup requires Windows Installer rollback to be enabled." />
+    <Launch Condition="NOT INSTALLFOLDER OR INSTALLFOLDER~=eb_expected_installfolder OR INSTALLFOLDER~=eb_expected_installfolder_slash"
+            Message="EtherBus must be installed to the protected Program Files\EtherBus directory. Custom INSTALLFOLDER overrides are not supported." />
+    <SetProperty Id="INSTALLFOLDER" Value="[ProgramFiles64Folder]EtherBus"
+                 Before="CostFinalize" Sequence="both" />
+    <Property Id="NETFRAMEWORK48_RELEASE">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full"
+                      Name="Release" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR NETFRAMEWORK48_RELEASE &gt;= &quot;#528040&quot;"
+            Message="EtherBus MSI setup requires .NET Framework 4.8 or later (included with Windows 11)." />
+    <Property Id="ETHERBUS_EXISTING_START" Secure="yes">
+      <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\EtherBusService"
+                      Name="Start" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT ETHERBUS_EXISTING_START"
+            Message="An unmanaged EtherBus service exists. Follow the legacy migration procedure in docs/PACKAGING.md before installing the MSI." />
+    <Property Id="ETHERBUS_FIREWALL_REMOTE_ADDRESSES" Secure="yes" />
+    <Property Id="SAVED_FIREWALL_SCOPE">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\EtherBus" Name="FirewallRemoteAddresses" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="ETHERBUS_FIREWALL_REMOTE_ADDRESSES" Action="RestoreFirewallScope"
+                 Value="[SAVED_FIREWALL_SCOPE]" After="AppSearch"
+                 Condition="NOT ETHERBUS_FIREWALL_REMOTE_ADDRESSES AND SAVED_FIREWALL_SCOPE" />
+    <SetProperty Id="ETHERBUS_FIREWALL_REMOTE_ADDRESSES" Action="DefaultFirewallScope"
+                 Value="LocalSubnet" After="RestoreFirewallScope" Condition="NOT ETHERBUS_FIREWALL_REMOTE_ADDRESSES" />
 
     <!-- WinGet / Add & Remove Programs metadata -->
     <Icon Id="EtherBusAppIcon.exe" SourceFile="..\..\windows\src\EtherBus.UI\Assets\etherbus.ico" />
@@ -29,24 +62,66 @@
     <WixVariable Id="WixUILicenseRtf" Value="LICENSE.rtf" />
     <ui:WixUI Id="WixUI_Minimal" />
 
-    <!-- Cleanly close running EtherBus.UI before upgrading or uninstalling -->
-    <util:CloseApplication Id="CloseEtherBusUi"
-                           Target="EtherBus.UI.exe"
-                           CloseMessage="yes"
-                           EndSessionMessage="yes"
-                           ElevatedCloseMessage="yes"
-                           RebootPrompt="no" />
+    <UI>
+      <ProgressText Action="StageFirewallRule" Message="Staging Windows Firewall rules..." />
+      <ProgressText Action="RollbackFirewallRule" Message="Restoring previous Windows Firewall rules..." />
+      <ProgressText Action="CommitFirewallRule" Message="Finalizing Windows Firewall rules..." />
+      <ProgressText Action="InstallUsbIpDriver" Message="Installing USB/IP virtual host controller driver..." />
+      <ProgressText Action="ConfigureService" Message="Configuring EtherBus Windows Service..." />
+      <ProgressText Action="RollbackServiceConfiguration" Message="Restoring previous EtherBus Service configuration..." />
+    </UI>
 
-    <!-- Stage usbip-win2 UDE virtual hub driver via pnputil on install/upgrade -->
+    <Binary Id="InstallationActions" SourceFile="$(var.EtherBus.CustomActions.TargetDir)EtherBus.CustomActions.CA.dll" />
+    <Property Id="RollbackServiceConfiguration" Hidden="yes" />
+    <CustomAction Id="PrepareServiceRollback" BinaryRef="InstallationActions"
+                  DllEntry="PrepareServiceRollback" Return="check" />
+    <CustomAction Id="RollbackServiceConfiguration" BinaryRef="InstallationActions"
+                  DllEntry="RollbackServiceConfiguration" Execute="rollback" Impersonate="no"
+                  Return="check" HideTarget="yes" />
+    <Property Id="eb_svc_sha256" Value="$(var.ServiceHash)" />
+    <Property Id="eb_devnode_sha256" Value="$(var.DevNodeHash)" />
+    <Property Id="eb_ude_inf_sha256" Value="$(var.UdeInfHash)" />
+    <Property Id="eb_ude_sys_sha256" Value="$(var.UdeSysHash)" />
+    <Property Id="eb_ude_cat_sha256" Value="$(var.UdeCatHash)" />
+    <SetProperty Id="InstallUsbIpDriver"
+                 Value="ProductCode=[ProductCode];ExpectedHash=[eb_svc_sha256];DevNodeHash=[eb_devnode_sha256];UdeInfHash=[eb_ude_inf_sha256];UdeSysHash=[eb_ude_sys_sha256];UdeCatHash=[eb_ude_cat_sha256]"
+                 Before="InstallUsbIpDriver" Sequence="execute" />
     <CustomAction Id="InstallUsbIpDriver"
-                  Directory="DRIVERSFOLDER"
-                  ExeCommand="[System64Folder]pnputil.exe /add-driver &quot;[DRIVERSFOLDER]usbip2_ude.inf&quot; /install"
+                  BinaryRef="InstallationActions"
+                  DllEntry="InstallUsbIpDriver"
                   Execute="deferred"
                   Impersonate="no"
-                  Return="ignore" />
+                  Return="check" />
+    <CustomAction Id="ReportDriverReboot" BinaryRef="InstallationActions" DllEntry="ReportDriverReboot" Return="check" />
+    <CustomAction Id="PrepareFirewallRollback" BinaryRef="InstallationActions" DllEntry="PrepareFirewallRollback" Return="check" />
+    <CustomAction Id="RollbackFirewallRule" BinaryRef="InstallationActions" DllEntry="RollbackFirewallRule"
+                  Execute="rollback" Impersonate="no" Return="check" />
+    <CustomAction Id="StageFirewallRule" BinaryRef="InstallationActions" DllEntry="StageFirewallRule"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="CommitFirewallRule" BinaryRef="InstallationActions" DllEntry="CommitFirewallRule"
+                  Execute="commit" Impersonate="no" Return="check" />
+
+    <SetProperty Id="ConfigureService" Value="StartMode=[ETHERBUS_EXISTING_START];ExpectedHash=[eb_svc_sha256]" Before="ConfigureService" Sequence="execute" />
+    <CustomAction Id="ConfigureService"
+                  BinaryRef="InstallationActions"
+                  DllEntry="ConfigureService"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="check" />
 
     <InstallExecuteSequence>
+      <Custom Action="PrepareServiceRollback" Before="InstallInitialize" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="PrepareFirewallRollback" Before="InstallInitialize" Condition="$EtherBusServiceComp &gt; 2 AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="RollbackServiceConfiguration" After="InstallInitialize" Condition="RollbackServiceConfiguration AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="RollbackFirewallRule" After="RollbackServiceConfiguration" Condition="RollbackFirewallRule AND $EtherBusServiceComp &gt; 2 AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="StageFirewallRule" After="RollbackFirewallRule" Condition="StageFirewallRule AND $EtherBusServiceComp &gt; 2 AND NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="CommitFirewallRule" After="StageFirewallRule" Condition="CommitFirewallRule AND $EtherBusServiceComp &gt; 2 AND NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="InstallUsbIpDriver" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <!-- Standard actions accept numeric sequencing in WiX 5: InstallExecute=6500, InstallFinalize=6600. -->
+      <Custom Action="ConfigureService" Sequence="6510" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <CreateShortcuts Sequence="6520" />
+      <StartServices Sequence="6530" Condition="VersionNT AND ETHERBUS_EXISTING_START &lt;&gt; &quot;#4&quot;" />
+      <Custom Action="ReportDriverReboot" After="InstallFinalize" Condition="NOT REMOVE~=&quot;ALL&quot;" />
     </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles6432Folder">
@@ -57,12 +132,25 @@
 
     <StandardDirectory Id="ProgramMenuFolder" />
 
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="ETHERBUSDATADIR" Name="EtherBus" />
+    </StandardDirectory>
+
     <Feature Id="MainFeature" Title="EtherBus Service &amp; Fluent UI" Level="1">
       <ComponentGroupRef Id="ServiceComponents" />
       <ComponentGroupRef Id="UiComponents" />
       <ComponentGroupRef Id="RuntimeComponents" />
       <ComponentGroupRef Id="DriverComponents" />
+      <ComponentGroupRef Id="DataComponents" />
     </Feature>
+
+    <ComponentGroup Id="DataComponents" Directory="ETHERBUSDATADIR">
+      <Component Id="EtherBusDataDirectoryComp" Guid="0ECCAEE7-6260-4C0B-90D1-1A7B79DF71FC">
+        <CreateFolder>
+          <PermissionEx Sddl="O:SYG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        </CreateFolder>
+      </Component>
+    </ComponentGroup>
 
     <ComponentGroup Id="ServiceComponents" Directory="INSTALLFOLDER">
       <Component Id="EtherBusServiceComp" Guid="B8194E02-52D4-47B3-91D9-5A18C4D30101">
@@ -72,14 +160,20 @@
                                   Description="Allows authenticated EtherBus persistent virtual gamepad UDP traffic on port 3245."
                                   Protocol="udp"
                                   Port="3245"
-                                  Profile="all"
-                                  Scope="any"
-                                  IgnoreFailure="yes" />
+                                  Profile="private">
+            <fire:RemoteAddress Value="[ETHERBUS_FIREWALL_REMOTE_ADDRESSES]" />
+          </fire:FirewallException>
+          <fire:FirewallException Id="EtherBusGamepadUdpDomain"
+                                  Name="EtherBus Gamepad (Domain)"
+                                  Description="Authenticated EtherBus gamepad input from configured peers."
+                                  Protocol="udp" Port="3245" Profile="domain">
+            <fire:RemoteAddress Value="[ETHERBUS_FIREWALL_REMOTE_ADDRESSES]" />
+          </fire:FirewallException>
         </File>
         <ServiceInstall Id="EtherBusServiceInstall"
                         Name="EtherBusService"
                         DisplayName="EtherBus USB over IP Service"
-                        Description="Least-privilege Session 0 service managing USB/IP device handoff and persistent virtual gamepad slots."
+                        Description="Session 0 service managing USB/IP device handoff and persistent virtual gamepad slots."
                         Type="ownProcess"
                         Start="auto"
                         Account="LocalSystem"
@@ -109,6 +203,13 @@
     </ComponentGroup>
 
     <ComponentGroup Id="RuntimeComponents" Directory="INSTALLFOLDER">
+      <Component Id="InstallSettingsComp" Guid="*">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\EtherBus" Name="ManagedByMsi" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\EtherBus" Name="FirewallRemoteAddresses"
+                       Type="string" Value="[ETHERBUS_FIREWALL_REMOTE_ADDRESSES]" />
+        <RemoveFile Id="RemoveLegacyUninstaller" Name="Uninstall-EtherBus.ps1" On="install" />
+        <RemoveFile Id="RemoveLegacyInstaller" Name="Install-EtherBus.ps1" On="install" />
+      </Component>
       <Component Id="HidMaestroDllComp" Guid="B8194E02-52D4-47B3-91D9-5A18C4D30103">
         <File Id="HidMaestroCoreDll" Source="$(var.PublishDir)\HIDMaestro.Core.dll" KeyPath="yes" />
       </Component>

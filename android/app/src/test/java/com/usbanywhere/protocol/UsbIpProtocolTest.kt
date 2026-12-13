@@ -2,16 +2,35 @@ package com.usbanywhere.protocol
 
 import com.usbanywhere.data.UsbExportedDevice
 import com.usbanywhere.data.UsbInterfaceInfo
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
-import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
 
 class UsbIpProtocolTest {
+
+    @Test
+    fun fixedStringsReserveTerminatorAndRejectUnterminatedPeerInput() {
+        val output = ByteArrayOutputStream()
+        UsbIpPackets.writeFixedString(DataOutputStream(output), "1-" + "7".repeat(40), 32)
+        val bytes = output.toByteArray()
+        assertEquals(32, bytes.size)
+        assertEquals(0.toByte(), bytes.last())
+        assertEquals(
+            31,
+            UsbIpPackets.readFixedString(DataInputStream(ByteArrayInputStream(bytes)), 32).length,
+        )
+        assertThrows(IOException::class.java) {
+            UsbIpPackets.readFixedString(
+                DataInputStream(ByteArrayInputStream(ByteArray(32) { 65 })),
+                32,
+            )
+        }
+    }
 
     @Test
     fun testFixedStringRoundTrip() {
@@ -30,28 +49,30 @@ class UsbIpProtocolTest {
 
     @Test
     fun testRepDevlistRoundTrip() {
-        val interfaces = listOf(
-            UsbInterfaceInfo(0, 3, 0, 0, 1),
-            UsbInterfaceInfo(1, 3, 1, 2, 2)
-        )
-        val originalDevice = UsbExportedDevice(
-            busId = "1-1",
-            path = "/sys/devices/usb1/1-1",
-            busNum = 1,
-            devNum = 42,
-            speed = UsbIpConstants.USB_SPEED_HIGH,
-            vendorId = 0x046D,
-            productId = 0xC24F,
-            bcdDevice = 0x0200,
-            deviceClass = 0,
-            deviceSubclass = 0,
-            deviceProtocol = 0,
-            configurationValue = 1,
-            numConfigurations = 1,
-            interfaces = interfaces,
-            productName = "Logitech G Pro Gaming Mouse",
-            manufacturerName = "Logitech"
-        )
+        val interfaces =
+            listOf(
+                UsbInterfaceInfo(0, 3, 0, 0, 1),
+                UsbInterfaceInfo(1, 3, 1, 2, 2),
+            )
+        val originalDevice =
+            UsbExportedDevice(
+                busId = "1-1",
+                path = "/sys/devices/usb1/1-1",
+                busNum = 1,
+                devNum = 42,
+                speed = UsbIpConstants.USB_SPEED_HIGH,
+                vendorId = 0x046D,
+                productId = 0xC24F,
+                bcdDevice = 0x0200,
+                deviceClass = 0,
+                deviceSubclass = 0,
+                deviceProtocol = 0,
+                configurationValue = 1,
+                numConfigurations = 1,
+                interfaces = interfaces,
+                productName = "Logitech G Pro Gaming Mouse",
+                manufacturerName = "Logitech",
+            )
 
         val bos = ByteArrayOutputStream()
         val dos = DataOutputStream(bos)
@@ -86,22 +107,18 @@ class UsbIpProtocolTest {
         val dos = DataOutputStream(bos)
 
         val seqNum = 1001
-        val devId = 42
         val payload = byteArrayOf(0x01, 0x02, 0x03, 0x04, 0x05)
 
         UsbIpUrb.writeRetSubmit(
             output = dos,
             seqNum = seqNum,
-            devId = devId,
             direction = UsbIpConstants.USBIP_DIR_IN,
-            endpoint = 1,
             status = UsbIpConstants.USBIP_STATUS_OK,
             actualLength = payload.size,
             startFrame = 0,
             numberOfPackets = 0,
             errorCount = 0,
-            setup = null,
-            data = payload
+            data = payload,
         )
         dos.flush()
 
@@ -124,9 +141,9 @@ class UsbIpProtocolTest {
 
         assertEquals(UsbIpConstants.USBIP_RET_SUBMIT, cmd)
         assertEquals(seqNum, readSeq)
-        assertEquals(devId, readDev)
-        assertEquals(UsbIpConstants.USBIP_DIR_IN, readDir)
-        assertEquals(1, readEp)
+        assertEquals(0, readDev)
+        assertEquals(0, readDir)
+        assertEquals(0, readEp)
         assertEquals(UsbIpConstants.USBIP_STATUS_OK, readStatus)
         assertEquals(payload.size, readLen)
         assertEquals(0x05.toByte(), readPayload[4])

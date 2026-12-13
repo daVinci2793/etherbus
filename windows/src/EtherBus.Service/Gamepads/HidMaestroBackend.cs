@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Security.Cryptography;
 using EtherBus.Core;
 using Microsoft.Extensions.Logging;
 
@@ -13,8 +14,16 @@ namespace EtherBus.Service.Gamepads;
 /// </summary>
 public sealed class HidMaestroBackend : IVirtualGamepadBackend
 {
+    public bool SupportsRumble => true;
+    public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) =>
+        profile == VirtualGamepadProfile.Xbox360;
+    private Result<string>? _availability;
+    private long _availabilityCheckedAt;
     private readonly ILogger<HidMaestroBackend> _logger;
-    private readonly Dictionary<int, object> _controllers = new();
+    private sealed record MountedController(object Controller, Action<GamepadInputState> Submit);
+    private readonly Dictionary<int, MountedController> _controllers = new();
+    private readonly Lock _gate = new();
+    private long? _lastSubmitWarning;
     private object? _context;
     private Assembly? _assembly;
     private bool _disposed;
@@ -39,6 +48,7 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
     }
 
     [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern uint XInputGetState(uint dwUserIndex, out XInputState pState);
 
     public string BackendName => "HIDMaestro (UMDF2)";
@@ -49,21 +59,30 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         _logger = logger;
     }
 
+    private const byte HidOutputSource = 0;
+    private const byte XInputOutputSource = 2;
+    private const byte XusbVibrationFlag = 0x02;
+
     /// <summary>
-    /// Parses a standard 8-byte XInput rumble output report ([0x00, 0x08, 0x00, large, small, ...]).
+    /// Decodes rumble from a HIDMaestro output packet. Windows IOCTL_XUSB_SET_STATE arrives as the
+    /// 5-byte XUSB_SET_STATE packet ([userIndex, led, leftMotor, rightMotor, flags]) where bit 0x02
+    /// in flags indicates vibration (0x01 is LED-only and is ignored). HID output uses the
+    /// 8-byte Xbox 360 USB report ([0x00, 0x08, 0x00, large, small, ...]).
     /// </summary>
-    public static bool TryParseXInputRumbleReport(ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor)
+    public static bool TryParseRumble(byte source, ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor)
     {
-        largeMotor = 0;
-        smallMotor = 0;
-        if (data.Length < 5) return false;
-        if (data[0] == 0x00 && data[1] == 0x08)
+        (largeMotor, smallMotor) = (0, 0);
+        switch (source)
         {
-            largeMotor = data[3];
-            smallMotor = data[4];
-            return true;
+            case XInputOutputSource when data.Length >= 5 && (data[4] & XusbVibrationFlag) != 0:
+                (largeMotor, smallMotor) = (data[2], data[3]);
+                return true;
+            case HidOutputSource when data.Length >= 5 && data[0] == 0x00 && data[1] == 0x08:
+                (largeMotor, smallMotor) = (data[3], data[4]);
+                return true;
+            default:
+                return false;
         }
-        return false;
     }
 
     /// <summary>
@@ -95,13 +114,28 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         {
             Path.Combine(AppContext.BaseDirectory, "HIDMaestro.Core.dll"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EtherBus", "HIDMaestro.Core.dll"),
+#if DEBUG
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\vendor\hidmaestro\HIDMaestro.Core.dll")),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\..\..\.tools\hidmaestro\HIDMaestro.Core.dll"))
+#endif
         };
         return candidates.FirstOrDefault(File.Exists);
     }
 
     public Result<string> ProbeAvailability()
+    {
+        using var operation = _gate.EnterScope();
+        if (_disposed) return Result<string>.Fail("BACKEND_DISPOSED", "The gamepad backend is closed.");
+        if (_availability is { } cached &&
+            System.Diagnostics.Stopwatch.GetElapsedTime(_availabilityCheckedAt) < TimeSpan.FromSeconds(10))
+            return cached;
+        var result = ProbeAvailabilityUncached();
+        _availability = result;
+        _availabilityCheckedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        return result;
+    }
+
+    private static Result<string> ProbeAvailabilityUncached()
     {
         if (!OperatingSystem.IsWindows())
             return Result<string>.Fail("UNSUPPORTED_OS", "HIDMaestro is Windows-only.");
@@ -109,6 +143,17 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         var dllPath = ResolveTrustedDllPath();
         if (dllPath is null)
             return Result<string>.Fail("HIDMAESTRO_MISSING", "HIDMaestro.Core.dll not found in trusted paths.");
+
+        try
+        {
+            using var library = File.OpenRead(dllPath);
+            if (!HasTrustedHash(library))
+                return Result<string>.Fail("HIDMAESTRO_UNTRUSTED", "HIDMaestro.Core.dll does not match the pinned release hash.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Result<string>.Fail("HIDMAESTRO_UNREADABLE", ex.Message);
+        }
 
         using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
         var principal = new System.Security.Principal.WindowsPrincipal(id);
@@ -120,9 +165,16 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
 
     public Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, CancellationToken ct)
     {
+        using var operation = _gate.EnterScope();
+        ct.ThrowIfCancellationRequested();
+        if (_disposed)
+            return Task.FromResult(Result<int?>.Fail("BACKEND_DISPOSED", "The gamepad backend is closed."));
+        if (_controllers.ContainsKey(slot.SlotIndex))
+            return Task.FromResult(Result<int?>.Fail("SLOT_ALREADY_MOUNTED", "The gamepad slot is already mounted."));
         if (!OperatingSystem.IsWindows())
             return Task.FromResult(Result<int?>.Fail("UNSUPPORTED_OS", "HIDMaestro is Windows-only."));
 
+        object? createdController = null;
         try
         {
             EnsureContextInitialized();
@@ -163,9 +215,17 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
             if (controller is null)
                 return Task.FromResult(Result<int?>.Fail("CREATE_FAILED", $"Failed to create HIDMaestro controller for slot {slot.SlotIndex}."));
 
-            AttachRumbleCallback(controller, slot.SlotIndex);
-            _controllers[slot.SlotIndex] = controller;
-            _ = PushStateAsync(slot.SlotIndex, GamepadInputState.Neutral, ct);
+            createdController = controller;
+            var submit = HidMaestroStateWriter.Create(controller,
+                _assembly.GetType("HIDMaestro.HMGamepadState", throwOnError: true)!,
+                _assembly.GetType("HIDMaestro.HMAxis", throwOnError: true)!,
+                _assembly.GetType("HIDMaestro.HMButton", throwOnError: true)!,
+                _assembly.GetType("HIDMaestro.HMHat", throwOnError: true)!);
+            submit(GamepadInputState.Neutral);
+            if (SupportsRumbleForProfile(slot.Profile))
+                AttachRumbleCallback(controller, slot.SlotIndex);
+            RegisterMountedController(slot.SlotIndex, controller, submit);
+            createdController = null;
 
             _logger.LogInformation("Mounted HIDMaestro slot {Slot} ({Label}) using profile '{Profile}' (OS slot {OsSlot}).",
                 slot.SlotIndex, slot.Label, profileId, actualOsIndex);
@@ -173,6 +233,11 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         }
         catch (Exception ex)
         {
+            if (createdController is IDisposable failedController)
+            {
+                try { failedController.Dispose(); }
+                catch (Exception cleanupError) { _logger.LogWarning(cleanupError, "Failed to release incomplete HIDMaestro controller."); }
+            }
             var root = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
             _logger.LogError(root, "Error mounting HIDMaestro slot {Slot}", slot.SlotIndex);
             return Task.FromResult(Result<int?>.Fail("HIDMAESTRO_ERROR", root.Message));
@@ -181,93 +246,63 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
 
     public Task<Result<bool>> UnmountSlotAsync(int slotIndex, CancellationToken ct)
     {
-        if (_controllers.Remove(slotIndex, out var controller) && controller is IDisposable d)
-            d.Dispose();
+        using var operation = _gate.EnterScope();
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            if (_controllers.Remove(slotIndex, out var controller) && controller.Controller is IDisposable d)
+                d.Dispose();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to unmount HIDMaestro slot {Slot}", slotIndex);
+            return Task.FromResult(Result<bool>.Fail("HIDMAESTRO_UNMOUNT_FAILED", ex.Message));
+        }
         return Task.FromResult(Result<bool>.Ok(true));
     }
 
     public ValueTask PushStateAsync(int slotIndex, GamepadInputState state, CancellationToken ct)
     {
-        if (!_controllers.TryGetValue(slotIndex, out var controller) || _assembly is null)
+        using var operation = _gate.EnterScope();
+        ct.ThrowIfCancellationRequested();
+        if (_disposed || !_controllers.TryGetValue(slotIndex, out var controller))
             return ValueTask.CompletedTask;
 
         try
         {
-            var stateType = _assembly.GetType("HIDMaestro.HMGamepadState");
-            var axisType = _assembly.GetType("HIDMaestro.HMAxis");
-            var buttonType = _assembly.GetType("HIDMaestro.HMButton");
-            var hatType = _assembly.GetType("HIDMaestro.HMHat");
-            if (stateType is null || axisType is null || buttonType is null) return ValueTask.CompletedTask;
-
-            var hmState = Activator.CreateInstance(stateType);
-            if (hmState is null) return ValueTask.CompletedTask;
-
-            var axesDictType = typeof(Dictionary<,>).MakeGenericType(axisType, typeof(float));
-            var axes = Activator.CreateInstance(axesDictType);
-            var addMethod = axesDictType.GetMethod("Add");
-            if (axes is not null && addMethod is not null)
-            {
-                void SetAxis(string name, float value)
-                {
-                    if (Enum.TryParse(axisType, name, out var enumVal) && enumVal is not null)
-                        addMethod.Invoke(axes, [enumVal, value]);
-                }
-
-                // HIDMaestro HMAxis expects normalized [0.0..1.0] centered at 0.5f (with Y/Ry top-down HID polarity)
-                SetAxis("X", Math.Clamp((state.LeftStickX + 32768f) / 65535f, 0f, 1f));
-                SetAxis("Y", Math.Clamp((32767f - state.LeftStickY) / 65535f, 0f, 1f));
-                SetAxis("Rx", Math.Clamp((state.RightStickX + 32768f) / 65535f, 0f, 1f));
-                SetAxis("Ry", Math.Clamp((32767f - state.RightStickY) / 65535f, 0f, 1f));
-                SetAxis("Z", Math.Clamp(state.LeftTrigger / 255f, 0f, 1f));
-                SetAxis("Rz", Math.Clamp(state.RightTrigger / 255f, 0f, 1f));
-                stateType.GetField("Axes")?.SetValue(hmState, axes);
-            }
-
-            // Map canonical EtherBus buttons -> HIDMaestro.HMButton
-            uint hmButtons = state.Buttons & 0x00FFu; // A, B, X, Y, LB, RB, Back, Start match 1:1
-            if ((state.Buttons & 0x0200u) != 0) hmButtons |= 256u;  // LeftStick
-            if ((state.Buttons & 0x0400u) != 0) hmButtons |= 512u;  // RightStick
-            if ((state.Buttons & 0x0100u) != 0) hmButtons |= 1024u; // Guide
-            stateType.GetField("Buttons")?.SetValue(hmState, Enum.ToObject(buttonType, hmButtons));
-
-            // Map canonical D-Pad bits (0x1000..0x8000) -> HIDMaestro.HMHat
-            if (hatType is not null)
-            {
-                bool up = (state.Buttons & 0x1000u) != 0;
-                bool down = (state.Buttons & 0x2000u) != 0;
-                bool left = (state.Buttons & 0x4000u) != 0;
-                bool right = (state.Buttons & 0x8000u) != 0;
-                string hatName = (up, right, down, left) switch
-                {
-                    (true, false, false, false) => "North",
-                    (true, true, false, false) => "NorthEast",
-                    (false, true, false, false) => "East",
-                    (false, true, true, false) => "SouthEast",
-                    (false, false, true, false) => "South",
-                    (false, false, true, true) => "SouthWest",
-                    (false, false, false, true) => "West",
-                    (true, false, false, true) => "NorthWest",
-                    _ => "Centered"
-                };
-                if (Enum.TryParse(hatType, hatName, out var hatVal) && hatVal is not null)
-                    stateType.GetField("Hat")?.SetValue(hmState, hatVal);
-            }
-
-            var submitMethod = controller.GetType().GetMethod("SubmitState", [stateType.MakeByRefType()]);
-            submitMethod?.Invoke(controller, [hmState]);
+            controller.Submit(state);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Failed to submit HIDMaestro state for slot {Slot}", slotIndex);
+            var now = TimeProvider.System.GetTimestamp();
+            if (_lastSubmitWarning is not { } previous || TimeProvider.System.GetElapsedTime(previous, now) >= TimeSpan.FromSeconds(5))
+            {
+                _lastSubmitWarning = now;
+                _logger.LogWarning(ex, "Failed to submit HIDMaestro state for slot {Slot}", slotIndex);
+            }
         }
 
         return ValueTask.CompletedTask;
     }
 
+    internal void RegisterMountedController(int slotIndex, object controller, Action<GamepadInputState> submit)
+    {
+        using var operation = _gate.EnterScope();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _controllers.Add(slotIndex, new MountedController(controller, submit));
+    }
+
+    internal static bool HasTrustedHash(Stream library) =>
+        CryptographicOperations.FixedTimeEquals(SHA256.HashData(library),
+            Convert.FromHexString("ad4ca788f37a29cc4ef23e4d43e71f7352712cf7593afeee69580c2ead6072b0"));
+
     private void EnsureContextInitialized()
     {
         if (_context is not null) return;
         var dllPath = ResolveTrustedDllPath() ?? throw new FileNotFoundException("HIDMaestro.Core.dll not found.");
+        using var library = File.Open(dllPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (!HasTrustedHash(library))
+            throw new InvalidDataException("HIDMaestro.Core.dll does not match the pinned release hash.");
         _assembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(dllPath);
         var ctxType = _assembly.GetType("HIDMaestro.HMContext")
             ?? throw new InvalidOperationException("HIDMaestro.HMContext type not found in HIDMaestro.Core.dll.");
@@ -300,13 +335,18 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
     private Action<TCtrl, TPkt> CreateTypedOutputHandler<TCtrl, TPkt>(int slotIndex)
     {
         var dataField = typeof(TPkt).GetField("Data");
+        var sourceField = typeof(TPkt).GetField("Source");
+        var reportedUnknown = 0;
         return (_, packet) =>
         {
-            if (dataField?.GetValue(packet) is ReadOnlyMemory<byte> mem &&
-                TryParseXInputRumbleReport(mem.Span, out var large, out var small))
-            {
+            if (dataField?.GetValue(packet) is not ReadOnlyMemory<byte> mem || sourceField?.GetValue(packet) is not { } sourceValue)
+                return;
+            var source = Convert.ToByte(sourceValue);
+            if (TryParseRumble(source, mem.Span, out var large, out var small))
                 RaiseRumble(new GamepadRumbleState(slotIndex, large, small, DateTimeOffset.UtcNow));
-            }
+            else if (Interlocked.Exchange(ref reportedUnknown, 1) == 0)
+                _logger.LogInformation("Ignoring unrecognized HIDMaestro output for slot {Slot}: source {Source}, {Length} bytes.",
+                    slotIndex, source, mem.Length);
         };
     }
 
@@ -314,12 +354,21 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
 
     public ValueTask DisposeAsync()
     {
+        using var operation = _gate.EnterScope();
         if (_disposed) return ValueTask.CompletedTask;
         _disposed = true;
         foreach (var ctrl in _controllers.Values)
-            if (ctrl is IDisposable d) d.Dispose();
+        {
+            if (ctrl.Controller is not IDisposable d) continue;
+            try { d.Dispose(); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Failed to release HIDMaestro controller during shutdown."); }
+        }
         _controllers.Clear();
-        if (_context is IDisposable ctxDisp) ctxDisp.Dispose();
+        if (_context is IDisposable ctxDisp)
+        {
+            try { ctxDisp.Dispose(); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Failed to release HIDMaestro context during shutdown."); }
+        }
         _context = null;
         return ValueTask.CompletedTask;
     }

@@ -11,12 +11,12 @@ data class DecodedRumbleFrame(
     val largeMotor: Int,
     val smallMotor: Int,
     val sessionEpoch: Long,
-    val sequenceNumber: Int
+    val sequenceNumber: Int,
 )
 
 /**
- * Pure JVM binary codec for authenticated 56-byte EtherBus UDP gamepad input frames
- * and 36-byte reverse rumble frames (128-bit truncated HMAC-SHA256, RFC 2104).
+ * Pure JVM binary codec for authenticated 56-byte EtherBus UDP gamepad input frames and 36-byte
+ * reverse rumble frames (128-bit truncated HMAC-SHA256, RFC 2104).
  */
 object GamepadUdpCodec {
     const val DEFAULT_UDP_PORT = 3245
@@ -28,17 +28,31 @@ object GamepadUdpCodec {
     const val MSG_RUMBLE: Byte = 0x10
 
     fun buildXInputRumbleReport(largeMotor: Int, smallMotor: Int): ByteArray =
-        byteArrayOf(0x00, 0x08, 0x00, (largeMotor and 0xFF).toByte(), (smallMotor and 0xFF).toByte(), 0x00, 0x00, 0x00)
+        byteArrayOf(
+            0x00,
+            0x08,
+            0x00,
+            (largeMotor and 0xFF).toByte(),
+            (smallMotor and 0xFF).toByte(),
+            0x00,
+            0x00,
+            0x00,
+        )
 
     fun decodeRumbleFrame(datagram: ByteArray, sharedKey: ByteArray): DecodedRumbleFrame? {
         if (sharedKey.size != 32 || datagram.size != RUMBLE_FRAME_LENGTH) return null
-        if (datagram[0] != 0x45.toByte() || datagram[1] != 0x42.toByte() ||
-            datagram[2] != 0x01.toByte() || datagram[3] != MSG_RUMBLE
-        ) return null
+        if (
+            datagram[0] != 0x45.toByte() ||
+                datagram[1] != 0x42.toByte() ||
+                datagram[2] != 0x01.toByte() ||
+                datagram[3] != MSG_RUMBLE
+        )
+            return null
 
-        val mac = Mac.getInstance("HmacSHA256").apply {
-            init(SecretKeySpec(sharedKey, "HmacSHA256"))
-        }
+        val mac =
+            Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(sharedKey, "HmacSHA256"))
+            }
         val expectedTag = mac.doFinal(datagram.copyOfRange(0, 20)).copyOfRange(0, 16)
         val actualTag = datagram.copyOfRange(20, 36)
         if (!MessageDigest.isEqual(expectedTag, actualTag)) return null
@@ -51,7 +65,7 @@ object GamepadUdpCodec {
             largeMotor = buf.get(5).toInt() and 0xFF,
             smallMotor = buf.get(6).toInt() and 0xFF,
             sessionEpoch = buf.getLong(8),
-            sequenceNumber = buf.getInt(16)
+            sequenceNumber = buf.getInt(16),
         )
     }
 
@@ -67,17 +81,26 @@ object GamepadUdpCodec {
         ly: Short,
         rx: Short,
         ry: Short,
-        sharedKey: ByteArray
+        sharedKey: ByteArray,
     ): CoreResult<ByteArray> {
         if (sharedKey.size != 32)
             return CoreResult.Fail("INVALID_KEY", "Shared key must be 32 bytes.")
-        if (slotIndex !in 1..4)
-            return CoreResult.Fail("INVALID_SLOT", "SlotIndex must be 1..4.")
+        if (slotIndex !in 1..4) return CoreResult.Fail("INVALID_SLOT", "SlotIndex must be 1..4.")
         return CoreResult.Ok(
             encodeInputFrame(
-                msgType, slotIndex, sessionEpoch, sequenceNumber,
-                buttons, leftTrigger, rightTrigger, lx, ly, rx, ry, sharedKey
-            )
+                msgType,
+                slotIndex,
+                sessionEpoch,
+                sequenceNumber,
+                buttons,
+                leftTrigger,
+                rightTrigger,
+                lx,
+                ly,
+                rx,
+                ry,
+                sharedKey,
+            ),
         )
     }
 
@@ -93,7 +116,7 @@ object GamepadUdpCodec {
         ly: Short,
         rx: Short,
         ry: Short,
-        sharedKey: ByteArray
+        sharedKey: ByteArray,
     ): ByteArray {
         require(sharedKey.size == 32) { "Shared key must be 32 bytes" }
         require(slotIndex in 1..4) { "SlotIndex must be 1..4" }
@@ -104,7 +127,9 @@ object GamepadUdpCodec {
         buf.put(0x01.toByte())
         buf.put(msgType)
         buf.put(slotIndex.toByte())
-        buf.put(0); buf.put(0); buf.put(0)
+        buf.put(0)
+        buf.put(0)
+        buf.put(0)
         buf.putLong(sessionEpoch)
         buf.putInt(sequenceNumber)
         buf.putInt(buttons)
@@ -117,9 +142,10 @@ object GamepadUdpCodec {
         for (i in 0 until 6) buf.put(0)
 
         val raw = buf.array()
-        val mac = Mac.getInstance("HmacSHA256").apply {
-            init(SecretKeySpec(sharedKey, "HmacSHA256"))
-        }
+        val mac =
+            Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(sharedKey, "HmacSHA256"))
+            }
         val fullTag = mac.doFinal(raw.copyOfRange(0, 40))
         System.arraycopy(fullTag, 0, raw, 40, 16)
         return raw

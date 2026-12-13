@@ -1,0 +1,13 @@
+# WinGet submission
+
+Generate release-specific manifests with Microsoft's `wingetcreate new` after
+the signed MSI is published at a publicly accessible, immutable URL. Use package
+identifier `EtherBus.EtherBus`, machine scope, x64 MSI, and the metadata extracted
+from that exact installer. Verify its SHA-256 against the release checksums and
+attestation, then validate the generated manifest with `winget validate`.
+
+Keep generated candidates outside the source tree. Review the version, URL,
+ProductCode and UpgradeCode before explicitly submitting. Publication and
+installation acceptance are release gates in [the audit register](../../docs/AUDIT-REMEDIATION.md).
+
+Reference: [Microsoft package-manifest guidance](https://learn.microsoft.com/windows/package-manager/package/manifest).

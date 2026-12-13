@@ -90,7 +90,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="Host IP" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource FgSecondary}"/>
-                                <TextBox Grid.Column="1" x:Name="txtHostIp" Text="10.10.30.175" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
+                                <TextBox Grid.Column="1" x:Name="txtHostIp" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
                                          ToolTip="IP address or hostname of a remote EtherBus / USB/IP server"/>
                                 <StackPanel Grid.Column="2" Orientation="Horizontal">
                                     <ui:Button x:Name="btnScanLan" Appearance="Primary" Icon="{ui:SymbolIcon Search24}" Content="Scan LAN" Height="34" Margin="0,0,8,0" Click="BtnScanLan_Click"
@@ -136,19 +136,15 @@
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock x:Name="txtGamepadBackendTitle" Text="Virtual Gamepads" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                                        <TextBlock x:Name="txtGamepadBackendStatus" Text="Keep virtual controllers mounted so player numbers never shift when physical controllers sleep." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="txtGamepadBackendStatus" Text="Keep virtual controllers mounted to retain player assignments while physical controllers sleep." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Slots" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource FgSecondary}"/>
-                                    <ComboBox x:Name="cmbSlotCount" Width="72" Height="36" VerticalContentAlignment="Center" SelectionChanged="CmbSlotCount_SelectionChanged">
-                                        <ComboBoxItem Content="0"/>
-                                        <ComboBoxItem Content="1"/>
-                                        <ComboBoxItem Content="2"/>
-                                        <ComboBoxItem Content="3"/>
-                                        <ComboBoxItem Content="4"/>
-                                    </ComboBox>
-                                    <ui:Button x:Name="btnSaveGamepadSlots" Appearance="Primary" Content="Apply" Height="36" Margin="8,0,0,0" Click="BtnSaveGamepadSlots_Click"/>
+                                    <ui:Button x:Name="btnAddGamepadSlot" Appearance="Primary" Icon="{ui:SymbolIcon Add24}" Content="Add Slot" Height="36" Click="BtnAddGamepadSlot_Click"
+                                               ToolTip="Add a persistent virtual gamepad slot (up to 4 Xbox 360 / XInput slots on Windows)"/>
+                                    <ui:Button x:Name="btnDiscardGamepadSlots" Appearance="Transparent" Content="Discard" Height="36" Margin="6,0,0,0" Visibility="Collapsed" Click="BtnDiscardGamepadSlots_Click"
+                                               ToolTip="Revert unsaved slot changes"/>
+                                    <ui:Button x:Name="btnSaveGamepadSlots" Appearance="Primary" Content="Apply Changes" Height="36" Margin="8,0,0,0" Visibility="Collapsed" Click="BtnSaveGamepadSlots_Click"/>
                                 </StackPanel>
                             </ui:CardControl>
 
@@ -185,8 +181,8 @@
                             <ui:CardControl Icon="{ui:SymbolIcon WeatherMoon24}" Margin="0,0,0,8">
                                 <ui:CardControl.Header>
                                     <StackPanel>
-                                        <TextBlock Text="Auto-detach on system sleep" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
-                                        <TextBlock Text="Release remote USB ports cleanly before Windows enters sleep" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
+                                        <TextBlock Text="Try to detach on system sleep" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock Text="Best effort: Windows can suspend before detach finishes. Live ports are reconciled after resume." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <ui:ToggleSwitch x:Name="tglAutoDetachSleep" Click="SettingToggle_Click"/>
@@ -201,6 +197,24 @@
                                 </ui:CardControl.Header>
                                 <ui:ToggleSwitch x:Name="tglAutoScan" Click="SettingToggle_Click"/>
                             </ui:CardControl>
+
+                            <TextBlock Text="CONTROL PAIRING" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                            <Border Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16,12" Margin="0,0,0,16">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ui:TextBox Grid.Column="0" x:Name="txtPairHostAddress" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0"
+                                                    PlaceholderText="Host IP or hostname (e.g. 192.168.1.50)" KeyDown="TxtPairHostAddress_KeyDown"
+                                                    ToolTip="Enter an Android host IP or hostname to pair for encrypted control"/>
+                                        <ui:Button Grid.Column="1" x:Name="btnSettingsPairHost" Appearance="Primary" Icon="{ui:SymbolIcon LockClosed24}" Content="Pair Host" Height="34" Click="BtnSettingsPairHost_Click"
+                                                   ToolTip="Confirm the Android host fingerprint and pair for encrypted control"/>
+                                    </Grid>
+                                    <StackPanel x:Name="panelPairedHosts" Margin="0,12,0,0"/>
+                                </StackPanel>
+                            </Border>
 
                             <TextBlock Text="HOST &amp; STREAMING" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
                             <Border Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="16,12" Margin="0,0,0,16">

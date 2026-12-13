@@ -16,7 +16,7 @@ class UsbIpServerWorker(
     private val socket: Socket,
     private val hostManager: UsbHostManager,
     private val onPacketTransferred: (packets: Long, bytes: Long) -> Unit,
-    private val onClientDisconnected: (worker: UsbIpServerWorker) -> Unit
+    private val onClientDisconnected: (worker: UsbIpServerWorker) -> Unit,
 ) : Runnable {
 
     companion object {
@@ -27,10 +27,11 @@ class UsbIpServerWorker(
             numPackets == 0 || numPackets == -1 || numPackets in 1..MAX_ISO_PACKETS
     }
 
-    @Volatile
-    private var isRunning = true
+    @Volatile private var isRunning = true
+    private var isClosed = false
     private var attachedBusId: String? = null
     private var attachedConnection: UsbDeviceConnection? = null
+    private var activeSession: UrbSession? = null
 
     override fun run() {
         try {
@@ -39,18 +40,21 @@ class UsbIpServerWorker(
             socket.receiveBufferSize = 65536
             socket.sendBufferSize = 65536
 
-            val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+            val framedInput = DeadlineSocketInputStream(socket)
+            val input = DataInputStream(BufferedInputStream(framedInput))
             val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
             val clientIp = socket.inetAddress?.hostAddress ?: "unknown"
 
             while (isRunning && !socket.isClosed) {
-                val headerCode = try {
-                    input.readShort()
-                } catch (_: EOFException) {
-                    break
-                } catch (_: SocketException) {
-                    break
-                }
+                framedInput.beginFrame()
+                val headerCode =
+                    try {
+                        input.readShort()
+                    } catch (_: EOFException) {
+                        break
+                    } catch (_: SocketException) {
+                        break
+                    }
 
                 if (headerCode.toInt() == UsbIpConstants.USBIP_VERSION) {
                     // Handshake Management Phase
@@ -60,40 +64,76 @@ class UsbIpServerWorker(
                     when (opCode) {
                         UsbIpConstants.OP_REQ_DEVLIST -> {
                             Log.i(TAG, "Client $clientIp requested device list")
-                            val sharedDevs = hostManager.connectedDevices.value.filter {
-                                it.isShared && UsbGamepadStreamManager.getBoundSlotForHardwareId(it.vendorHex, it.productHex) == null
-                            }
+                            val sharedDevs =
+                                hostManager.exportedDevices().filter {
+                                    !hostManager.isClaimedByGamepad(it.vendorHex, it.productHex)
+                                }
                             UsbIpPackets.writeRepDevlist(output, sharedDevs)
                         }
                         UsbIpConstants.OP_REQ_IMPORT -> {
-                            val busId = UsbIpPackets.readFixedString(input, UsbIpConstants.SYSFS_BUSID_SIZE)
-                            Log.i(TAG, "Client ${socket.inetAddress} requested attach of device $busId")
+                            val busId =
+                                UsbIpPackets.readFixedString(input, UsbIpConstants.SYSFS_BUSID_SIZE)
+                            Log.i(
+                                TAG,
+                                "Client ${socket.inetAddress} requested attach of device $busId",
+                            )
 
-                            val dev = hostManager.connectedDevices.value.find { it.busId == busId }
-                            // Enforce export policy & prevent duplicate concurrent attach of the same BusId
-                            val claimedBySlot = dev != null && UsbGamepadStreamManager.getBoundSlotForHardwareId(dev.vendorHex, dev.productHex) != null
-                            val conn = if (dev != null && dev.isShared && !claimedBySlot) hostManager.tryAcquireExclusiveDevice(busId) else null
+                            val dev = hostManager.exportedDevices().find { it.busId == busId }
+                            // Enforce export policy, gamepad claim exclusion, and single-worker
+                            // exclusive ownership atomically inside UsbHostManager.
+                            val conn =
+                                synchronized(this) {
+                                    if (!isRunning || dev == null) null
+                                    else
+                                        hostManager
+                                            .tryAcquireExclusiveDevice(
+                                                expected = dev,
+                                                requestClose = ::requestClose,
+                                                ownerKind = ExclusiveOwnerKind.RAW_USBIP,
+                                            )
+                                            ?.also {
+                                                attachedBusId = busId
+                                                attachedConnection = it
+                                            }
+                                }
 
                             if (conn != null && dev != null) {
-                                attachedBusId = busId
-                                attachedConnection = conn
-                                dev.isAttached = true
                                 val refined = hostManager.refineDevice(busId, conn) ?: dev
-                                UsbIpPackets.writeRepImport(output, UsbIpConstants.USBIP_STATUS_OK, refined)
-                                Log.i(TAG, "Device $busId attached successfully, entering streaming loop")
-                                streamUrbs(input, output, busId, conn)
+                                UsbIpPackets.writeRepImport(
+                                    output,
+                                    UsbIpConstants.USBIP_STATUS_OK,
+                                    refined,
+                                )
+                                Log.i(
+                                    TAG,
+                                    "Device $busId attached successfully, entering streaming loop",
+                                )
+                                streamUrbs(input, output, busId, conn, framedInput)
                                 break // Streaming finished or disconnected
                             } else {
-                                Log.w(TAG, "Failed to attach device $busId (no permission or device missing)")
-                                UsbIpPackets.writeRepImport(output, UsbIpConstants.USBIP_STATUS_ERROR, null)
+                                Log.w(
+                                    TAG,
+                                    "Failed to attach device $busId (no permission or device missing)",
+                                )
+                                UsbIpPackets.writeRepImport(
+                                    output,
+                                    UsbIpConstants.USBIP_STATUS_ERROR,
+                                    null,
+                                )
                             }
                         }
                         else -> {
-                            Log.w(TAG, "Unknown management opcode: 0x${Integer.toHexString(opCode.toInt())}")
+                            Log.w(
+                                TAG,
+                                "Unknown management opcode: 0x${Integer.toHexString(opCode.toInt())}",
+                            )
                         }
                     }
                 } else {
-                    Log.w(TAG, "Invalid protocol version: 0x${Integer.toHexString(headerCode.toInt())}")
+                    Log.w(
+                        TAG,
+                        "Invalid protocol version: 0x${Integer.toHexString(headerCode.toInt())}",
+                    )
                     break
                 }
             }
@@ -108,26 +148,44 @@ class UsbIpServerWorker(
         input: DataInputStream,
         output: DataOutputStream,
         busId: String,
-        connection: UsbDeviceConnection
+        connection: UsbDeviceConnection,
+        framedInput: DeadlineSocketInputStream,
     ) {
-        val session = UrbSession(
-            busId = busId,
-            connection = connection,
-            hostManager = hostManager,
-            output = output,
-            onPacketTransferred = onPacketTransferred,
-            onFatal = { try { socket.close() } catch (_: Exception) {} }
-        )
+        val session =
+            synchronized(this) {
+                if (!isRunning) return
+                UrbSession(
+                        busId = busId,
+                        connection = connection,
+                        hostManager = hostManager,
+                        output = output,
+                        onPacketTransferred = onPacketTransferred,
+                        onFatal = {
+                            try {
+                                socket.close()
+                            } catch (_: Exception) {}
+                        },
+                    )
+                    .also { activeSession = it }
+            }
 
         try {
             while (isRunning && !socket.isClosed) {
-                val cmdCode = try {
-                    input.readInt()
-                } catch (_: EOFException) {
-                    break
-                } catch (_: SocketException) {
-                    break
-                }
+                val cmdCode =
+                    try {
+                        framedInput.endFrame()
+                        val first = input.read()
+                        if (first < 0) break
+                        framedInput.beginFrame()
+                        (first shl 24) or
+                            (input.readUnsignedByte() shl 16) or
+                            (input.readUnsignedByte() shl 8) or
+                            input.readUnsignedByte()
+                    } catch (_: EOFException) {
+                        break
+                    } catch (_: SocketException) {
+                        break
+                    }
 
                 when (cmdCode) {
                     UsbIpConstants.USBIP_CMD_SUBMIT -> {
@@ -138,7 +196,10 @@ class UsbIpServerWorker(
                         val transferFlags = input.readInt()
                         val bufferLength = input.readInt()
                         if (bufferLength !in 0..(1024 * 1024)) {
-                            Log.w(TAG, "URB submit rejected: bufferLength $bufferLength exceeds 1MB limit")
+                            Log.w(
+                                TAG,
+                                "URB submit rejected: bufferLength $bufferLength exceeds 1MB limit",
+                            )
                             break
                         }
                         val startFrame = input.readInt()
@@ -151,19 +212,20 @@ class UsbIpServerWorker(
                         val setup = ByteArray(8)
                         input.readFully(setup)
 
-                        val cmd = com.usbanywhere.protocol.UsbIpCmdSubmit(
-                            command = cmdCode,
-                            seqNum = seqNum,
-                            devId = devId,
-                            direction = direction,
-                            endpoint = endpoint,
-                            transferFlags = transferFlags,
-                            transferBufferLength = bufferLength,
-                            startFrame = startFrame,
-                            numberOfPackets = numPackets,
-                            interval = interval,
-                            setup = setup
-                        )
+                        val cmd =
+                            com.usbanywhere.protocol.UsbIpCmdSubmit(
+                                command = cmdCode,
+                                seqNum = seqNum,
+                                devId = devId,
+                                direction = direction,
+                                endpoint = endpoint,
+                                transferFlags = transferFlags,
+                                transferBufferLength = bufferLength,
+                                startFrame = startFrame,
+                                numberOfPackets = numPackets,
+                                interval = interval,
+                                setup = setup,
+                            )
 
                         var outPayload: ByteArray? = null
                         if (direction == UsbIpConstants.USBIP_DIR_OUT && bufferLength > 0) {
@@ -199,24 +261,35 @@ class UsbIpServerWorker(
             }
         } catch (e: Exception) {
             Log.d(TAG, "Streaming loop closed: ${e.message}")
-        } finally {
-            session.close()
         }
     }
 
-    @Synchronized
-    fun close() {
+    fun requestClose() {
         isRunning = false
-        val busId = attachedBusId
-        val conn = attachedConnection
-        attachedBusId = null
-        attachedConnection = null
-        if (busId != null) {
-            hostManager.closeDevice(busId, expectedConnection = conn)
-            hostManager.connectedDevices.value.find { it.busId == busId }?.isAttached =
-                hostManager.isDeviceAttached(busId)
+        try {
+            socket.close()
+        } catch (_: Exception) {}
+    }
+
+    fun close() {
+        requestClose()
+        synchronized(this) {
+            if (isClosed) return
+            isClosed = true
+            val session = activeSession
+            val busId = attachedBusId
+            val conn = attachedConnection
+            attachedBusId = null
+            attachedConnection = null
+            val releaseConnection = {
+                if (busId != null && conn != null) {
+                    hostManager.closeDevice(busId, expectedConnection = conn)
+                    hostManager.refreshDevices()
+                }
+            }
+            if (session != null) session.close(releaseConnection) else releaseConnection()
+            activeSession = null
         }
-        try { socket.close() } catch (_: Exception) {}
         onClientDisconnected(this)
     }
 }

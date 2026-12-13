@@ -7,16 +7,14 @@ data class DecodedXInputReport(
     val leftStickX: Short,
     val leftStickY: Short,
     val rightStickX: Short,
-    val rightStickY: Short
+    val rightStickY: Short,
 ) {
     companion object {
         val NEUTRAL = DecodedXInputReport(0, 0, 0, 0, 0, 0, 0)
     }
 }
 
-/**
- * Pure JVM parser for standard 20-byte USB XInput interrupt IN reports ([0x00, 0x14, ...]).
- */
+/** Pure JVM parser for standard 20-byte USB XInput interrupt IN reports ([0x00, 0x14, ...]). */
 object XInputReportParser {
     fun parse(data: ByteArray, length: Int): DecodedXInputReport? {
         if (length < 14 || data.size < length) return null
@@ -53,15 +51,15 @@ object XInputReportParser {
     }
 
     /**
-     * Pure safety predicate: returns true if a physical USB gamepad has stopped sending reports
-     * for at least [staleReadThreshold] consecutive reads while buttons, triggers, or sticks
-     * remain deflected beyond the resting deadzone.
+     * Pure safety predicate: returns true if a physical USB gamepad has stopped sending reports for
+     * at least [staleReadThreshold] consecutive reads while buttons, triggers, or sticks remain
+     * deflected beyond the resting deadzone.
      */
     fun isStaleHeldInput(
         state: DecodedXInputReport,
         consecutiveReadErrors: Int,
         staleReadThreshold: Int = 40,
-        stickThreshold: Int = 8000
+        stickThreshold: Int = 8000,
     ): Boolean {
         if (consecutiveReadErrors < staleReadThreshold) return false
         return state.buttons != 0 ||

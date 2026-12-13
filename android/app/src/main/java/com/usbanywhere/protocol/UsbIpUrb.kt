@@ -14,7 +14,7 @@ data class UsbIpCmdSubmit(
     val startFrame: Int,
     val numberOfPackets: Int,
     val interval: Int,
-    val setup: ByteArray // 8 bytes setup packet for control transfers
+    val setup: ByteArray, // 8 bytes setup packet for control transfers
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -33,9 +33,7 @@ data class UsbIpCmdSubmit(
 
 object UsbIpUrb {
 
-    /**
-     * Reads a 48-byte USBIP_CMD_SUBMIT header.
-     */
+    /** Reads a 48-byte USBIP_CMD_SUBMIT header. */
     fun readCmdSubmit(input: DataInputStream): UsbIpCmdSubmit {
         val command = input.readInt()
         val seqNum = input.readInt()
@@ -61,44 +59,35 @@ object UsbIpUrb {
             startFrame = startFrame,
             numberOfPackets = numberOfPackets,
             interval = interval,
-            setup = setup
+            setup = setup,
         )
     }
 
-    /**
-     * Writes a 48-byte USBIP_RET_SUBMIT header followed by payload (if direction == IN).
-     */
+    /** Writes a 48-byte USBIP_RET_SUBMIT header followed by payload (if direction == IN). */
     fun writeRetSubmit(
         output: DataOutputStream,
         seqNum: Int,
-        devId: Int,
         direction: Int,
-        endpoint: Int,
         status: Int,
         actualLength: Int,
         startFrame: Int,
         numberOfPackets: Int,
         errorCount: Int,
-        setup: ByteArray?,
         data: ByteArray?,
-        isoDescriptors: ByteArray? = null
+        isoDescriptors: ByteArray? = null,
     ) {
         output.writeInt(UsbIpConstants.USBIP_RET_SUBMIT)
         output.writeInt(seqNum)
-        output.writeInt(devId)
-        output.writeInt(direction)
-        output.writeInt(endpoint)
+        output.writeInt(0)
+        output.writeInt(0)
+        output.writeInt(0)
         output.writeInt(status)
         output.writeInt(actualLength)
         output.writeInt(startFrame)
         output.writeInt(numberOfPackets)
         output.writeInt(errorCount)
 
-        if (setup != null && setup.size == 8) {
-            output.write(setup)
-        } else {
-            output.write(ByteArray(8)) // 8 bytes padding
-        }
+        output.write(ByteArray(8))
 
         // If Device -> Host transfer (IN) and length > 0, write received payload
         if (direction == UsbIpConstants.USBIP_DIR_IN && actualLength > 0 && data != null) {
@@ -111,22 +100,17 @@ object UsbIpUrb {
         output.flush()
     }
 
-    /**
-     * Writes a 48-byte USBIP_RET_UNLINK header.
-     */
+    /** Writes a 48-byte USBIP_RET_UNLINK header. */
     fun writeRetUnlink(
         output: DataOutputStream,
         seqNum: Int,
-        devId: Int,
-        direction: Int,
-        endpoint: Int,
-        status: Int
+        status: Int,
     ) {
         output.writeInt(UsbIpConstants.USBIP_RET_UNLINK)
         output.writeInt(seqNum)
-        output.writeInt(devId)
-        output.writeInt(direction)
-        output.writeInt(endpoint)
+        output.writeInt(0)
+        output.writeInt(0)
+        output.writeInt(0)
         output.writeInt(status)
         output.write(ByteArray(24)) // 24 bytes padding
         output.flush()

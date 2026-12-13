@@ -1,14 +1,14 @@
 package com.usbanywhere.server
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 class GamepadUdpBridgeTest {
 
@@ -17,20 +17,21 @@ class GamepadUdpBridgeTest {
     @Test
     fun encodeInputFrame_producesValid56ByteAuthenticatedDatagram() {
         val key = testKey()
-        val frame = GamepadUdpBridge.encodeInputFrame(
-            msgType = GamepadUdpBridge.MSG_STATE,
-            slotIndex = 1,
-            sessionEpoch = 777L,
-            sequenceNumber = 1,
-            buttons = 0x1001,
-            leftTrigger = 200,
-            rightTrigger = 255,
-            lx = -12000,
-            ly = 32000,
-            rx = 4000,
-            ry = -500,
-            sharedKey = key
-        )
+        val frame =
+            GamepadUdpBridge.encodeInputFrame(
+                msgType = GamepadUdpBridge.MSG_STATE,
+                slotIndex = 1,
+                sessionEpoch = 777L,
+                sequenceNumber = 1,
+                buttons = 0x1001,
+                leftTrigger = 200,
+                rightTrigger = 255,
+                lx = -12000,
+                ly = 32000,
+                rx = 4000,
+                ry = -500,
+                sharedKey = key,
+            )
 
         assertEquals(GamepadUdpBridge.INPUT_FRAME_LENGTH, frame.size)
         assertEquals(0x45.toByte(), frame[0])
@@ -40,9 +41,10 @@ class GamepadUdpBridgeTest {
         assertEquals(1.toByte(), frame[4])
 
         // Recompute HMAC-SHA256 tag independently to verify wire compatibility with EtherBus.Core
-        val mac = Mac.getInstance("HmacSHA256").apply {
-            init(SecretKeySpec(key, "HmacSHA256"))
-        }
+        val mac =
+            Mac.getInstance("HmacSHA256").apply {
+                init(SecretKeySpec(key, "HmacSHA256"))
+            }
         val expectedTag = mac.doFinal(frame.copyOfRange(0, 40)).copyOfRange(0, 16)
         assertArrayEquals(expectedTag, frame.copyOfRange(40, 56))
     }
@@ -50,10 +52,18 @@ class GamepadUdpBridgeTest {
     @Test
     fun decodeRumbleFrame_verifiesHmacAndRejectsTampering() {
         val key = testKey()
-        val buf = ByteBuffer.allocate(GamepadUdpBridge.RUMBLE_FRAME_LENGTH).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(0x45.toByte()); buf.put(0x42.toByte()); buf.put(0x01.toByte()); buf.put(GamepadUdpBridge.MSG_RUMBLE)
-        buf.put(2.toByte()); buf.put(180.toByte()); buf.put(90.toByte()); buf.put(0)
-        buf.putLong(42L); buf.putInt(9)
+        val buf =
+            ByteBuffer.allocate(GamepadUdpBridge.RUMBLE_FRAME_LENGTH).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(0x45.toByte())
+        buf.put(0x42.toByte())
+        buf.put(0x01.toByte())
+        buf.put(GamepadUdpBridge.MSG_RUMBLE)
+        buf.put(2.toByte())
+        buf.put(180.toByte())
+        buf.put(90.toByte())
+        buf.put(0)
+        buf.putLong(42L)
+        buf.putInt(9)
         val raw = buf.array()
         val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(key, "HmacSHA256")) }
         System.arraycopy(mac.doFinal(raw.copyOfRange(0, 20)), 0, raw, 20, 16)
@@ -87,13 +97,13 @@ class GamepadUdpBridgeTest {
         report[0] = 0x00
         report[1] = 0x14
         report[2] = (0x10 or 0x01).toByte() // Start + D-Pad Up
-        report[3] = 0x10.toByte()           // A button
-        report[4] = 200.toByte()            // LT
-        report[5] = 128.toByte()            // RT
-        report[6] = 0x39.toByte()           // LX lo
-        report[7] = 0x30.toByte()           // LX hi -> 12345
-        report[8] = 0xC7.toByte()           // LY lo
-        report[9] = 0xCF.toByte()           // LY hi -> -12345
+        report[3] = 0x10.toByte() // A button
+        report[4] = 200.toByte() // LT
+        report[5] = 128.toByte() // RT
+        report[6] = 0x39.toByte() // LX lo
+        report[7] = 0x30.toByte() // LX hi -> 12345
+        report[8] = 0xC7.toByte() // LY lo
+        report[9] = 0xCF.toByte() // LY hi -> -12345
 
         val parsed = UsbGamepadStreamManager.parseXInputReport(report, report.size)
         assertNotNull(parsed)

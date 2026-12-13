@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Security.Principal;
@@ -12,28 +11,57 @@ using Microsoft.Extensions.Logging.EventLog;
 
 const string ServiceName = "EtherBusService";
 
+if (ControlCommandLine.IsRequested(args))
+{
+    return await ControlCommandLine.RunAsync(args);
+}
+
 if (args.Contains("--health-check", StringComparer.OrdinalIgnoreCase))
 {
     return await RunHealthCheckAsync();
 }
 
-if (OperatingSystem.IsWindows() && args.Contains("--install", StringComparer.OrdinalIgnoreCase))
+if (OperatingSystem.IsWindowsVersionAtLeast(6) && args.Any(arg =>
+        arg.Equals("--install", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("--install-driver", StringComparison.OrdinalIgnoreCase) ||
+        arg.Equals("--uninstall", StringComparison.OrdinalIgnoreCase)))
 {
-    return RunScCommand($"create {ServiceName} binPath= \"\\\"{Environment.ProcessPath}\\\"\" start= delayed-auto DisplayName= \"EtherBus USB/IP Service\"") == 0
-        && RunScCommand($"description {ServiceName} \"Manages remote USB/IP device connections and auto-reconnect policies for EtherBus.\"") == 0
-        && RunScCommand($"failure {ServiceName} reset= 86400 actions= restart/5000/restart/15000/restart/60000") == 0
-        ? 0
-        : 1;
-}
-
-if (OperatingSystem.IsWindows() && args.Contains("--uninstall", StringComparer.OrdinalIgnoreCase))
-{
-    _ = RunScCommand($"stop {ServiceName}");
-    return RunScCommand($"delete {ServiceName}");
+    try
+    {
+        var gateName = args.FirstOrDefault(a => a.StartsWith("--job-gate=", StringComparison.Ordinal))?.Split('=', 2)[1];
+        if (gateName is not null)
+        {
+            using var gate = EventWaitHandle.OpenExisting(gateName);
+            if (!gate.WaitOne(TimeSpan.FromSeconds(30)))
+                throw new TimeoutException("Installer did not establish process ownership.");
+        }
+        if (args.Contains("--install-driver", StringComparer.OrdinalIgnoreCase))
+        {
+            return await WindowsInstallation.InstallDriverAsync(CancellationToken.None);
+        }
+        if (args.Contains("--uninstall", StringComparer.OrdinalIgnoreCase))
+            WindowsInstallation.Uninstall();
+        else
+        {
+            var mode = args.FirstOrDefault(a => a.StartsWith("--start-mode=", StringComparison.OrdinalIgnoreCase))?
+                .Split('=', 2)[1].TrimStart('#');
+            int? requestedMode = string.IsNullOrEmpty(mode) ? null : int.Parse(mode, System.Globalization.CultureInfo.InvariantCulture);
+            WindowsInstallation.InstallOrRepair(requestedMode);
+        }
+        return 0;
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine($"Installation maintenance failed: {ex.Message}");
+        return 1;
+    }
 }
 
 bool isConsole = args.Contains("--console", StringComparer.OrdinalIgnoreCase);
 bool isEphemeral = args.Contains("--ephemeral", StringComparer.OrdinalIgnoreCase);
+var parentStartArgument = args.FirstOrDefault(a => a.StartsWith("--parent-start-ticks=", StringComparison.Ordinal))?.Split('=', 2)[1];
+long? parentStartTicks = parentStartArgument is null ? null : long.Parse(parentStartArgument, System.Globalization.CultureInfo.InvariantCulture);
+var shutdownEvent = args.FirstOrDefault(a => a.StartsWith("--shutdown-event=", StringComparison.Ordinal))?.Split('=', 2)[1];
 int? parentPid = null;
 for (int i = 0; i < args.Length - 1; i++)
 {
@@ -66,8 +94,10 @@ if (OperatingSystem.IsWindows())
     LoggerProviderOptions.RegisterProviderOptions<EventLogSettings, EventLogLoggerProvider>(builder.Services);
 }
 
-builder.Services.AddSingleton(new ServiceRunOptions(isEphemeral, parentPid));
+builder.Services.AddSingleton(new ServiceRunOptions(isEphemeral, parentPid, parentStartTicks, shutdownEvent));
 builder.Services.AddSingleton<ServiceStateStore>();
+builder.Services.AddSingleton<ControlCredentialStore>();
+builder.Services.AddSingleton<RemoteControlClient>();
 builder.Services.AddSingleton<LanHostDiscovery>();
 builder.Services.AddSingleton<DriverHealthChecker>();
 builder.Services.AddSingleton<UsbIpBackend>();
@@ -91,25 +121,6 @@ IHost host = builder.Build();
 host.Run();
 return 0;
 
-static int RunScCommand(string arguments)
-{
-    var psi = new ProcessStartInfo("sc.exe", arguments)
-    {
-        UseShellExecute = false,
-        CreateNoWindow = true,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true
-    };
-    using var proc = Process.Start(psi);
-    if (proc is null) return 1;
-    var output = proc.StandardOutput.ReadToEnd();
-    var err = proc.StandardError.ReadToEnd();
-    proc.WaitForExit();
-    if (!string.IsNullOrWhiteSpace(output)) Console.WriteLine(output.Trim());
-    if (!string.IsNullOrWhiteSpace(err)) Console.Error.WriteLine(err.Trim());
-    return proc.ExitCode;
-}
-
 static async Task<int> RunHealthCheckAsync()
 {
     try
@@ -122,16 +133,11 @@ static async Task<int> RunHealthCheckAsync()
             await pipe.ConnectAsync(cts.Token);
             stream = pipe;
         }
-        else
+        else if (OperatingSystem.IsLinux())
         {
-            var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-            var socketPath = string.Equals(Environment.UserName, "root", StringComparison.Ordinal)
-                ? "/run/etherbus/control.sock"
-                : Path.Combine(string.IsNullOrWhiteSpace(runtimeDir) ? "/tmp" : runtimeDir, "etherbus.sock");
-            var sock = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            await sock.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cts.Token);
-            stream = new NetworkStream(sock, ownsSocket: true);
+            stream = await UnixIpcEndpoint.ConnectClientAsync(cts.Token);
         }
+        else throw new PlatformNotSupportedException("EtherBus supports Windows and Linux service hosts.");
 
         await using (stream)
         {
@@ -140,6 +146,12 @@ static async Task<int> RunHealthCheckAsync()
             if (!res.IsSuccess || !res.Value!.Ok)
             {
                 Console.Error.WriteLine($"Health check failed: {res.ErrorCode} {res.ErrorMessage}");
+                return 1;
+            }
+            var health = System.Text.Json.JsonSerializer.Deserialize<ServiceHealth>(res.Value.PayloadJson!, IpcFraming.JsonOptions);
+            if (!string.IsNullOrEmpty(health?.ConfigurationError))
+            {
+                Console.Error.WriteLine($"Health check failed: {health.ConfigurationError}");
                 return 1;
             }
             Console.WriteLine(res.Value.PayloadJson);

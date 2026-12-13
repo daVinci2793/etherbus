@@ -24,17 +24,14 @@ data class DiagnosticSnapshot(
     val androidVersion: String,
     val sdkInt: Int,
     val serverPort: Int,
-    val sunshinePort: Int,
     val bindAddress: String,
     val isRootAvailable: Boolean,
-    val esports8000Hz: Boolean,
     val keepAwake: Boolean,
     val autostartOnBoot: Boolean,
     val autostartOnUsb: Boolean,
-    val kioskMode: Boolean,
     val usbDevicesSummary: List<String>,
     val appLogs: List<String>,
-    val logcatLines: List<String> = emptyList()
+    val logcatLines: List<String> = emptyList(),
 )
 
 object AndroidDiagnosticsExporter {
@@ -42,16 +39,18 @@ object AndroidDiagnosticsExporter {
     fun buildSummaryText(snapshot: DiagnosticSnapshot): String {
         val sb = StringBuilder()
         sb.appendLine("=== ${snapshot.appName} Android Diagnostic Report ===")
-        sb.appendLine("Generated: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date())}")
+        sb.appendLine(
+            "Generated: ${SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date())}",
+        )
         sb.appendLine("Version: ${snapshot.appVersion} (code ${snapshot.versionCode})")
         sb.appendLine("Device: ${snapshot.deviceModel}")
         sb.appendLine("Android: ${snapshot.androidVersion} (API ${snapshot.sdkInt})")
-        sb.appendLine("Root Available: ${snapshot.isRootAvailable}")
-        sb.appendLine("Server Port: ${snapshot.serverPort} | Sunshine Port: ${snapshot.sunshinePort}")
+        sb.appendLine("su Binary Present: ${snapshot.isRootAvailable}")
+        sb.appendLine("Server Port: ${snapshot.serverPort}")
         sb.appendLine("Bind Address: ${snapshot.bindAddress.ifBlank { "0.0.0.0 (All)" }}")
         sb.appendLine(
-            "Flags: esports8000Hz=${snapshot.esports8000Hz}, keepAwake=${snapshot.keepAwake}, " +
-                "autostartOnBoot=${snapshot.autostartOnBoot}, autostartOnUsb=${snapshot.autostartOnUsb}, kioskMode=${snapshot.kioskMode}"
+            "Flags: keepAwake=${snapshot.keepAwake}, " +
+                "autostartOnBoot=${snapshot.autostartOnBoot}, autostartOnUsb=${snapshot.autostartOnUsb}",
         )
         sb.appendLine()
         sb.appendLine("Attached USB Devices (${snapshot.usbDevicesSummary.size}):")
@@ -96,12 +95,14 @@ object AndroidDiagnosticsExporter {
     fun captureOwnLogcat(maxLines: Int = 400): List<String> {
         return try {
             val pid = Process.myPid()
-            val proc = ProcessBuilder("logcat", "-d", "-t", maxLines.toString(), "--pid=$pid")
-                .redirectErrorStream(true)
-                .start()
-            val lines = proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                reader.readLines().takeLast(maxLines)
-            }
+            val proc =
+                ProcessBuilder("logcat", "-d", "-t", maxLines.toString(), "--pid=$pid")
+                    .redirectErrorStream(true)
+                    .start()
+            val lines =
+                proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.readLines().takeLast(maxLines)
+                }
             proc.waitFor()
             lines
         } catch (e: Exception) {
@@ -111,15 +112,22 @@ object AndroidDiagnosticsExporter {
 
     fun collectConnectedUsbSummary(context: Context): List<String> {
         return try {
-            val usbManager = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
+            val usbManager =
+                context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
             usbManager.deviceList.values.map { dev ->
                 val vidPid = String.format(Locale.US, "%04X:%04X", dev.vendorId, dev.productId)
-                val hasPerm = try { usbManager.hasPermission(dev) } catch (_: Exception) { false }
-                val product = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    dev.productName ?: "Unknown"
-                } else {
-                    "Unknown"
-                }
+                val hasPerm =
+                    try {
+                        usbManager.hasPermission(dev)
+                    } catch (_: Exception) {
+                        false
+                    }
+                val product =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        dev.productName ?: "Unknown"
+                    } else {
+                        "Unknown"
+                    }
                 "$vidPid | ${dev.deviceName} | $product | class=${dev.deviceClass} | ifaces=${dev.interfaceCount} | perm=$hasPerm"
             }
         } catch (e: Exception) {
@@ -130,7 +138,8 @@ object AndroidDiagnosticsExporter {
     fun exportAndShare(context: Context, snapshot: DiagnosticSnapshot): Result<File> {
         return try {
             val diagDir = File(context.cacheDir, "diagnostics").apply { mkdirs() }
-            diagDir.listFiles()
+            diagDir
+                .listFiles()
                 ?.sortedByDescending { it.lastModified() }
                 ?.drop(4)
                 ?.forEach { it.delete() }
@@ -140,20 +149,27 @@ object AndroidDiagnosticsExporter {
             val outZip = File(diagDir, "${safePrefix}_Android_Diagnostics_$ts.zip")
             createDiagnosticZip(outZip, snapshot)
 
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outZip)
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/zip"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "${snapshot.appName} Android Diagnostics v${snapshot.appVersion}")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val chooser = Intent.createChooser(sendIntent, "Share Diagnostic Log").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val uri =
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outZip)
+            val sendIntent =
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(
+                        Intent.EXTRA_SUBJECT,
+                        "${snapshot.appName} Android Diagnostics v${snapshot.appVersion}",
+                    )
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            val chooser =
+                Intent.createChooser(sendIntent, "Share Diagnostic Log").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             try {
                 context.startActivity(chooser)
             } catch (_: ActivityNotFoundException) {
-                // Headless/TV devices without a share target still keep the generated ZIP in cache/diagnostics
+                // Headless/TV devices without a share target still keep the generated ZIP in
+                // cache/diagnostics
             }
             Result.success(outZip)
         } catch (e: Exception) {

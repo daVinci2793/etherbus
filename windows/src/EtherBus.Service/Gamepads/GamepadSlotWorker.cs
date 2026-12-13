@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using EtherBus.Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -9,72 +11,82 @@ using Microsoft.Extensions.Logging;
 namespace EtherBus.Service.Gamepads;
 
 /// <summary>
-/// Pure 30 Hz rumble rate-limiter that always permits immediate (0, 0) motor-stop packets.
-/// </summary>
-public sealed class RumbleRateLimiter
-{
-    private readonly TimeSpan _minInterval;
-    private readonly Dictionary<int, DateTimeOffset> _lastSentUtc = new();
-
-    public RumbleRateLimiter(int maxHz = 30)
-    {
-        _minInterval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(maxHz, 1, 120));
-    }
-
-    public bool ShouldSend(int slotIndex, byte largeMotor, byte smallMotor, DateTimeOffset nowUtc)
-    {
-        if (largeMotor == 0 && smallMotor == 0)
-        {
-            _lastSentUtc[slotIndex] = nowUtc;
-            return true;
-        }
-
-        if (_lastSentUtc.TryGetValue(slotIndex, out var prev) && (nowUtc - prev) < _minInterval)
-            return false;
-
-        _lastSentUtc[slotIndex] = nowUtc;
-        return true;
-    }
-}
-
-/// <summary>
 /// Hosted daemon worker managing persistent virtual gamepad slots, authenticated UDP port 3245
 /// controller state reception, 100 ms dead-man timeout neutralization, and reverse 30 Hz rumble forwarding.
 /// </summary>
 public sealed class GamepadSlotWorker : BackgroundService
 {
+    private const int LeaseRenewalIntervalSeconds = 10;
+    private const int LeaseTtlMs = 35_000;
+
+    private static readonly JsonSerializerOptions LeaseJsonOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    private sealed record TransportLease(byte[] Key, long RenewedAt);
+    private sealed record LeaseGroup(string IdentityKey, IReadOnlyList<string> CandidateHosts, IReadOnlyList<GamepadSlotConfig> Slots);
+
     private readonly ILogger<GamepadSlotWorker> _logger;
     private readonly ServiceStateStore _stateStore;
     private readonly IVirtualGamepadBackend _backend;
     private readonly GamepadSlotRouter _router = new();
-    private readonly RumbleRateLimiter _rumbleLimiter = new(maxHz: 30);
+    private readonly RumbleDispatcher _rumbleDispatcher;
     private readonly ConcurrentDictionary<int, (IPEndPoint Endpoint, ulong Epoch)> _slotOwners = new();
-    private readonly HashSet<string> _syncedHosts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, IReadOnlyList<string>> _syncedIdentities = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _reconfigLock = new(1, 1);
-    private readonly byte[] _sharedKey;
+    private readonly SemaphoreSlim _routingLock = new(1, 1);
+    private readonly byte[] _masterKey;
+    private readonly ConcurrentDictionary<string, byte[]> _identityKeys = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<int, TransportLease> _slotKeys = new();
+    private readonly RemoteControlClient _controlClient;
+    private readonly TimeProvider _clock;
+    private readonly long _startedAt;
+    private readonly ConcurrentDictionary<string, ControlHostStatus> _hostStatuses = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationToken _serviceStoppingToken;
     private UdpClient? _udpClient;
     private uint _rumbleSeq;
+    private volatile string? _configurationError;
+
+    public string? ConfigurationError => _configurationError;
 
     public GamepadSlotWorker(
         ILogger<GamepadSlotWorker> logger,
         ServiceStateStore stateStore,
-        IVirtualGamepadBackend backend)
+        IVirtualGamepadBackend backend,
+        RemoteControlClient? controlClient = null,
+        TimeProvider? clock = null)
     {
         _logger = logger;
         _stateStore = stateStore;
         _backend = backend;
-        _sharedKey = LoadOrCreateSharedKey(stateStore.StatePath);
+        _masterKey = LoadOrCreateSharedKey(stateStore.StatePath);
+        _controlClient = controlClient ?? new RemoteControlClient(new ControlCredentialStore(stateStore));
+        _clock = clock ?? TimeProvider.System;
+        _startedAt = _clock.GetTimestamp();
+        _rumbleDispatcher = new RumbleDispatcher(
+            _clock,
+            _startedAt,
+            SendRumblePacketLocked,
+            (slotIndex, ex) => _logger.LogDebug(ex, "Failed flushing coalesced rumble for slot {Slot}", slotIndex),
+            maxHz: 30);
         _backend.RumbleReceived += OnBackendRumbleReceived;
     }
 
     public GamepadSlotsResponse GetSlotsResponse()
     {
         var probe = _backend.ProbeAvailability();
+        var statuses = _router.GetStatuses();
+        var supportsRumble = statuses.Count > 0
+            ? statuses.Any(s => _backend.SupportsRumbleForProfile(s.Config.Profile))
+            : _backend.SupportsRumble;
         return new GamepadSlotsResponse(
             BackendName: _backend.BackendName,
             BackendReady: probe.IsSuccess,
             BackendStatus: probe.IsSuccess ? probe.Value! : probe.ErrorMessage,
-            Slots: _router.GetStatuses());
+            Slots: statuses,
+            SupportsRumble: supportsRumble,
+            Hosts: _hostStatuses.Values.OrderBy(s => s.Host, StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
     public async Task<Result<GamepadSlotsResponse>> ConfigureSlotsAsync(IReadOnlyList<GamepadSlotConfig> slots, CancellationToken ct)
@@ -86,35 +98,54 @@ public sealed class GamepadSlotWorker : BackgroundService
         await _reconfigLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var existingSlots = _router.GetStatuses();
-            foreach (var existing in existingSlots)
-                await _backend.UnmountSlotAsync(existing.Config.SlotIndex, ct).ConfigureAwait(false);
-            _router.ClearSlots();
-            _slotOwners.Clear();
-            if (existingSlots.Count > 0 && validated.Value!.Count > 0)
-                await Task.Delay(250, ct).ConfigureAwait(false);
-
-            var probe = _backend.ProbeAvailability();
-            foreach (var slot in validated.Value!)
+            var update = _stateStore.Update(state => state with
             {
-                if (!probe.IsSuccess)
-                {
-                    _router.RegisterMountedSlot(slot, null, probe.ErrorMessage);
-                    continue;
-                }
+                Config = (state.Config ?? new ServiceConfig()) with { GamepadSlots = validated.Value! }
+            });
+            if (!update.IsSuccess)
+                return Result<GamepadSlotsResponse>.Fail(update.ErrorCode, update.ErrorMessage);
 
-                var mountRes = await _backend.MountSlotAsync(slot, ct).ConfigureAwait(false);
-                if (mountRes.IsSuccess)
-                    _router.RegisterMountedSlot(slot, mountRes.Value);
-                else
-                    _router.RegisterMountedSlot(slot, null, mountRes.ErrorMessage);
+            // Once persisted, bind local remount to service lifetime so an IPC caller timeout cannot leave slots unmounted.
+            var transitionCt = _serviceStoppingToken;
+            await _routingLock.WaitAsync(transitionCt).ConfigureAwait(false);
+            try
+            {
+                foreach (var slotIndex in _slotOwners.Keys)
+                    StopRumbleAndForgetOwner(slotIndex);
+                _identityKeys.Clear();
+                _slotKeys.Clear();
+                _hostStatuses.Clear();
+                var existingSlots = _router.GetStatuses();
+                foreach (var existing in existingSlots)
+                    await _backend.UnmountSlotAsync(existing.Config.SlotIndex, transitionCt).ConfigureAwait(false);
+                _router.ClearSlots();
+                if (existingSlots.Count > 0 && validated.Value!.Count > 0)
+                    await Task.Delay(250, transitionCt).ConfigureAwait(false);
+
+                var probe = _backend.ProbeAvailability();
+                foreach (var slot in validated.Value!)
+                {
+                    var slotSupportsRumble = _backend.SupportsRumbleForProfile(slot.Profile);
+                    if (!probe.IsSuccess)
+                    {
+                        _router.RegisterMountedSlot(slot, null, probe.ErrorMessage, slotSupportsRumble);
+                        continue;
+                    }
+
+                    var mountRes = await _backend.MountSlotAsync(slot, transitionCt).ConfigureAwait(false);
+                    if (mountRes.IsSuccess)
+                        _router.RegisterMountedSlot(slot, mountRes.Value, supportsRumble: slotSupportsRumble);
+                    else
+                        _router.RegisterMountedSlot(slot, null, mountRes.ErrorMessage, slotSupportsRumble);
+                }
+            }
+            finally
+            {
+                _routingLock.Release();
             }
 
-            var loaded = _stateStore.Load();
-            var nextCfg = (loaded.Config ?? new ServiceConfig()) with { GamepadSlots = validated.Value! };
-            _stateStore.Save(new PersistedServiceState(loaded.Favorites, nextCfg));
-
             await SyncBindingsToRemoteHostsAsync(validated.Value!, ct).ConfigureAwait(false);
+            _configurationError = null;
             return Result<GamepadSlotsResponse>.Ok(GetSlotsResponse());
         }
         finally
@@ -123,75 +154,216 @@ public sealed class GamepadSlotWorker : BackgroundService
         }
     }
 
-    private const int LeaseRenewalIntervalSeconds = 10;
-    private const int LeaseTtlMs = 35_000;
-
     private async Task SyncBindingsToRemoteHostsAsync(IReadOnlyList<GamepadSlotConfig> slots, CancellationToken ct)
     {
-        var byHost = slots
-            .Where(s => !string.IsNullOrWhiteSpace(s.BoundHostIp) && !string.IsNullOrWhiteSpace(s.BoundHardwareId))
-            .GroupBy(s => s.BoundHostIp!, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-
-        var allHosts = new HashSet<string>(_syncedHosts, StringComparer.OrdinalIgnoreCase);
-        foreach (var h in byHost.Keys)
+        var hostToFingerprint = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var fingerprintHosts = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        var pairedResult = _controlClient.Credentials.List();
+        if (pairedResult.IsSuccess)
         {
-            allHosts.Add(h);
-            _syncedHosts.Add(h);
+            foreach (var paired in pairedResult.Value!)
+            {
+                fingerprintHosts[paired.Fingerprint] = paired.Hosts;
+                foreach (var knownHost in paired.Hosts)
+                    hostToFingerprint[knownHost] = paired.Fingerprint;
+            }
         }
 
-        var keyB64 = Convert.ToBase64String(_sharedKey);
-        foreach (var hostIp in allHosts)
-        {
-            byHost.TryGetValue(hostIp, out var hostSlots);
-            var orderedSlots = (hostSlots ?? new List<GamepadSlotConfig>())
-                .OrderBy(s => s.SlotIndex)
-                .ToList();
-            var bindings = orderedSlots
-                .Select(s => new
-                {
-                    slotIndex = s.SlotIndex,
-                    hardwareId = s.BoundHardwareId!.ToLowerInvariant(),
-                    serial = s.BoundSerial,
-                    label = s.Label,
-                    profile = s.Profile.ToString()
-                })
-                .ToArray();
+        string ResolveIdentityKey(string host) =>
+            hostToFingerprint.TryGetValue(host, out var fingerprint)
+                ? $"fp:{fingerprint.ToLowerInvariant()}"
+                : $"host:{host.ToLowerInvariant()}";
 
+        var boundSlots = slots
+            .Where(s => !string.IsNullOrWhiteSpace(s.BoundHostIp) && !string.IsNullOrWhiteSpace(s.BoundHardwareId))
+            .OrderBy(s => s.SlotIndex)
+            .ToList();
+
+        var activeGroups = boundSlots
+            .GroupBy(s => ResolveIdentityKey(s.BoundHostIp!), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var ordered = g.OrderBy(s => s.SlotIndex).ToList();
+                    var candidates = new List<string>();
+                    foreach (var s in ordered)
+                    {
+                        if (!candidates.Contains(s.BoundHostIp!, StringComparer.OrdinalIgnoreCase))
+                            candidates.Add(s.BoundHostIp!);
+                    }
+                    if (g.Key.StartsWith("fp:", StringComparison.OrdinalIgnoreCase) &&
+                        fingerprintHosts.TryGetValue(g.Key[3..], out var known))
+                    {
+                        foreach (var alias in known)
+                        {
+                            if (!candidates.Contains(alias, StringComparer.OrdinalIgnoreCase))
+                                candidates.Add(alias);
+                        }
+                    }
+                    return new LeaseGroup(g.Key, candidates, ordered);
+                },
+                StringComparer.OrdinalIgnoreCase);
+
+        var activeHosts = new HashSet<string>(boundSlots.Select(s => s.BoundHostIp!), StringComparer.OrdinalIgnoreCase);
+
+        var previousSynced = new Dictionary<string, IReadOnlyList<string>>(_syncedIdentities, StringComparer.OrdinalIgnoreCase);
+        _syncedIdentities.Clear();
+        foreach (var group in activeGroups.Values)
+            _syncedIdentities[group.IdentityKey] = group.CandidateHosts;
+
+        var clearingTargets = new Dictionary<string, (string IdentityKey, IReadOnlyList<string> CandidateHosts)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (oldIdentityKey, oldCandidates) in previousSynced)
+        {
+            var primaryOld = oldCandidates[0];
+            var resolvedKey = ResolveIdentityKey(primaryOld);
+            if (activeGroups.ContainsKey(oldIdentityKey) || activeGroups.ContainsKey(resolvedKey) || oldCandidates.Any(activeHosts.Contains))
+                continue;
+            clearingTargets.TryAdd(resolvedKey, (oldIdentityKey, oldCandidates));
+        }
+
+        var activePrimaryHosts = new HashSet<string>(activeGroups.Values.Select(g => g.CandidateHosts[0]), StringComparer.OrdinalIgnoreCase);
+        foreach (var trackedHost in _hostStatuses.Keys)
+        {
+            if (!activePrimaryHosts.Contains(trackedHost))
+                _hostStatuses.TryRemove(trackedHost, out _);
+        }
+
+        var hasAnyPairedHosts = pairedResult.IsSuccess && pairedResult.Value!.Count > 0;
+        var workItems = activeGroups.Values
+            .Select(g => (g.IdentityKey, g.CandidateHosts, Slots: (IReadOnlyList<GamepadSlotConfig>?)g.Slots))
+            .Concat(clearingTargets.Values.Select(c => (c.IdentityKey, c.CandidateHosts, Slots: (IReadOnlyList<GamepadSlotConfig>?)null)))
+            .ToArray();
+
+        await Task.WhenAll(workItems.Select(item =>
+            SyncIdentityLeaseAsync(item.IdentityKey, item.CandidateHosts, item.Slots, hasAnyPairedHosts, ct))).ConfigureAwait(false);
+    }
+
+    private async Task SyncIdentityLeaseAsync(
+        string identityKey,
+        IReadOnlyList<string> candidateHosts,
+        IReadOnlyList<GamepadSlotConfig>? hostSlots,
+        bool hasAnyPairedHosts,
+        CancellationToken ct)
+    {
+        var primaryHost = candidateHosts[0];
+        var orderedSlots = (hostSlots ?? Array.Empty<GamepadSlotConfig>())
+            .OrderBy(s => s.SlotIndex)
+            .ToList();
+        var key = _identityKeys.GetOrAdd(identityKey, _ => CreateRuntimeKey(_masterKey));
+        var keyB64 = Convert.ToBase64String(key);
+        var bindings = orderedSlots
+            .Select(s => new
+            {
+                slotIndex = s.SlotIndex,
+                hardwareId = s.BoundHardwareId!.ToLowerInvariant(),
+                serial = s.BoundSerial,
+                label = s.Label,
+                profile = s.Profile.ToString()
+            })
+            .ToArray();
+
+        try
+        {
+            Result<JsonElement> result;
+            var attemptedHost = primaryHost;
+            if (!hasAnyPairedHosts)
+            {
+                result = Result<JsonElement>.Fail("NOT_PAIRED", "Pair this host before changing its policy or gamepad slots.");
+            }
+            else
+            {
+                result = Result<JsonElement>.Fail("CONTROL_UNAVAILABLE", "No host candidates available.");
+                foreach (var candidate in candidateHosts)
+                {
+                    attemptedHost = candidate;
+                    result = await _controlClient.SendAsync(candidate, localIp =>
+                    {
+                        var configHash = GamepadSlotRouter.ComputeSlotSyncHash(localIp, GamepadUdpCodec.DefaultUdpPort, key, orderedSlots);
+                        var payload = JsonSerializer.Serialize(new
+                        {
+                            targetIp = localIp,
+                            udpPort = GamepadUdpCodec.DefaultUdpPort,
+                            keyBase64 = keyB64,
+                            configHash,
+                            leaseTtlMs = LeaseTtlMs,
+                            bindings
+                        }, LeaseJsonOptions);
+                        return $"SET_GAMEPAD_SLOTS {payload}";
+                    }, ct).ConfigureAwait(false);
+
+                    if (result.IsSuccess || result.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE"))
+                        break;
+                }
+            }
+
+            if (hostSlots is not null)
+            {
+                _hostStatuses[primaryHost] = new(
+                    primaryHost,
+                    result.IsSuccess ? null : result.ErrorCode,
+                    result.IsSuccess ? "Paired; gamepad lease synchronized." : result.ErrorMessage);
+                await _routingLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    foreach (var slot in orderedSlots)
+                    {
+                        if (result.IsSuccess)
+                        {
+                            _slotKeys[slot.SlotIndex] = new(key, _clock.GetTimestamp());
+                        }
+                        else if (result.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE"))
+                        {
+                            StopRumbleAndForgetOwner(slot.SlotIndex);
+                            _slotKeys.TryRemove(slot.SlotIndex, out _);
+                            await _backend.PushStateAsync(slot.SlotIndex, GamepadInputState.Neutral, ct).ConfigureAwait(false);
+                            _identityKeys.TryRemove(identityKey, out _);
+                        }
+                    }
+                }
+                finally { _routingLock.Release(); }
+            }
+            else
+            {
+                _identityKeys.TryRemove(identityKey, out _);
+            }
+
+            if (!result.IsSuccess)
+                _logger.LogDebug("Gamepad lease sync to {Host} failed: {Code}", attemptedHost, result.ErrorCode);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            if (hostSlots is not null)
+                _hostStatuses[primaryHost] = new(primaryHost, "CONTROL_UNAVAILABLE", "Gamepad lease could not be synchronized.");
+        }
+    }
+
+    public async Task RefreshControlAuthorizationAsync(CancellationToken ct)
+    {
+        await _reconfigLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            IReadOnlyList<GamepadSlotStatus> slots;
+            await _routingLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                using var tcp = new TcpClient();
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(TimeSpan.FromSeconds(2));
-                await tcp.ConnectAsync(hostIp, 3241, cts.Token).ConfigureAwait(false);
-
-                var localIp = (tcp.Client.LocalEndPoint as IPEndPoint)?.Address.MapToIPv4().ToString() ?? string.Empty;
-                var configHash = GamepadSlotRouter.ComputeSlotSyncHash(localIp, GamepadUdpCodec.DefaultUdpPort, _sharedKey, orderedSlots);
-                var payload = System.Text.Json.JsonSerializer.Serialize(new
+                slots = _router.GetStatuses();
+                foreach (var slot in slots)
                 {
-                    targetIp = localIp,
-                    udpPort = GamepadUdpCodec.DefaultUdpPort,
-                    keyBase64 = keyB64,
-                    configHash,
-                    leaseTtlMs = LeaseTtlMs,
-                    bindings
-                }, new System.Text.Json.JsonSerializerOptions
-                {
-                    DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
-                });
-
-                await using var stream = tcp.GetStream();
-                var lineBytes = System.Text.Encoding.UTF8.GetBytes($"SET_GAMEPAD_SLOTS {payload}\n");
-                await stream.WriteAsync(lineBytes, cts.Token).ConfigureAwait(false);
-                await stream.FlushAsync(cts.Token).ConfigureAwait(false);
-                _logger.LogDebug("Synced {Count} persistent gamepad slot binding(s) to {Host}:3241 (hash={Hash}, ttl={Ttl}ms).",
-                    bindings.Length, hostIp, configHash[..8], LeaseTtlMs);
+                    StopRumbleAndForgetOwner(slot.Config.SlotIndex);
+                    await _backend.PushStateAsync(slot.Config.SlotIndex, GamepadInputState.Neutral, ct).ConfigureAwait(false);
+                }
+                _slotKeys.Clear();
+                _identityKeys.Clear();
+                _router.ClearSlots();
+                foreach (var slot in slots)
+                    _router.RegisterMountedSlot(slot.Config, slot.ObservedOsSlotIndex, slot.ConflictReason, slot.SupportsRumble);
             }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not push SET_GAMEPAD_SLOTS to {Host}:3241 (host may be offline).", hostIp);
-            }
+            finally { _routingLock.Release(); }
+            await SyncBindingsToRemoteHostsAsync(slots.Select(s => s.Config).ToArray(), ct).ConfigureAwait(false);
         }
+        finally { _reconfigLock.Release(); }
     }
 
     private async Task RunLeaseRenewalLoopAsync(CancellationToken ct)
@@ -227,46 +399,91 @@ public sealed class GamepadSlotWorker : BackgroundService
         if (slotIndex is < 1 or > 4)
             return Result<bool>.Fail("INVALID_SLOT", "SlotIndex must be 1..4.");
 
-        await _backend.PushStateAsync(slotIndex, GamepadInputState.Neutral, ct).ConfigureAwait(false);
-        SendRumblePacket(slotIndex, 0, 0);
-        return Result<bool>.Ok(true);
-    }
-
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        var loaded = _stateStore.Load();
-        var configuredSlots = loaded.Config?.GamepadSlots ?? Array.Empty<GamepadSlotConfig>();
-        if (configuredSlots.Count > 0)
-            await ConfigureSlotsAsync(configuredSlots, stoppingToken).ConfigureAwait(false);
-
-        using var udp = new UdpClient(new IPEndPoint(IPAddress.Any, GamepadUdpCodec.DefaultUdpPort));
-        if (OperatingSystem.IsWindows())
-        {
-            // Disable SIO_UDP_CONNRESET (0x9800000C) so ICMP Port Unreachable from a restarting
-            // remote host never throws WSAECONNRESET (10054) and kills ReceiveAsync.
-            const int SIO_UDP_CONNRESET = -1744830452;
-            udp.Client.IOControl(SIO_UDP_CONNRESET, [0], null);
-        }
-        _udpClient = udp;
-        _logger.LogInformation("GamepadSlotWorker listening on UDP {Port} using {Backend}.", GamepadUdpCodec.DefaultUdpPort, _backend.BackendName);
-
-        var deadManTask = RunDeadManLoopAsync(stoppingToken);
-        var leaseRenewalTask = RunLeaseRenewalLoopAsync(stoppingToken);
+        await _routingLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            while (!stoppingToken.IsCancellationRequested)
+            StopRumbleAndForgetOwner(slotIndex);
+            await _backend.PushStateAsync(slotIndex, GamepadInputState.Neutral, ct).ConfigureAwait(false);
+            return Result<bool>.Ok(true);
+        }
+        finally { _routingLock.Release(); }
+    }
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
+        WorkerSupervision.RunAsync(RunAsync, _logger, stoppingToken);
+
+    private async Task RunAsync(CancellationToken stoppingToken)
+    {
+        _serviceStoppingToken = stoppingToken;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        try
+        {
+            var loaded = _stateStore.Load();
+            var configuredSlots = loaded.IsSuccess ? loaded.Value!.Config?.GamepadSlots ?? [] : [];
+            if (configuredSlots.Count > 0)
             {
-                UdpReceiveResult recv;
-                try
+                var configured = await ConfigureSlotsAsync(configuredSlots, stoppingToken).ConfigureAwait(false);
+                if (!configured.IsSuccess)
                 {
-                    recv = await udp.ReceiveAsync(stoppingToken).ConfigureAwait(false);
+                    _configurationError = configured.ErrorMessage;
+                    _logger.LogError("Persisted gamepad slots could not be configured: {ErrorCode} {ErrorMessage}",
+                        configured.ErrorCode, configured.ErrorMessage);
                 }
-                catch (SocketException ex)
-                {
-                    _logger.LogDebug(ex, "Transient UDP socket error on port {Port}; continuing.", GamepadUdpCodec.DefaultUdpPort);
-                    continue;
-                }
-                var decoded = GamepadUdpCodec.DecodeInputFrame(recv.Buffer, _sharedKey);
+            }
+
+            using var udp = new UdpClient(Socket.OSSupportsIPv6 ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork);
+            if (Socket.OSSupportsIPv6) udp.Client.DualMode = true;
+            udp.Client.Bind(new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, GamepadUdpCodec.DefaultUdpPort));
+            if (OperatingSystem.IsWindows())
+            {
+                // ICMP Port Unreachable must not end reception when a remote host restarts.
+                const int sioUdpConnReset = -1744830452;
+                udp.Client.IOControl(sioUdpConnReset, [0], null);
+            }
+            _udpClient = udp;
+            _logger.LogInformation("GamepadSlotWorker listening on UDP {Port} using {Backend}.", GamepadUdpCodec.DefaultUdpPort, _backend.BackendName);
+            var receiving = ReceiveAsync(udp, lifetime.Token);
+            var deadMan = RunDeadManLoopAsync(lifetime.Token);
+            var leases = RunLeaseRenewalLoopAsync(lifetime.Token);
+            try
+            {
+                await Task.WhenAny(receiving, deadMan, leases).ConfigureAwait(false);
+            }
+            finally
+            {
+                lifetime.Cancel();
+                await Task.WhenAll(receiving, deadMan, leases).ConfigureAwait(false);
+            }
+            if (!stoppingToken.IsCancellationRequested)
+                throw new InvalidOperationException("A gamepad worker loop stopped unexpectedly.");
+        }
+        finally
+        {
+            _udpClient = null;
+            _backend.RumbleReceived -= OnBackendRumbleReceived;
+            _rumbleDispatcher.Dispose();
+            await _backend.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private async Task ReceiveAsync(UdpClient udp, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            UdpReceiveResult recv;
+            try
+            {
+                recv = await udp.ReceiveAsync(ct).ConfigureAwait(false);
+            }
+            catch (SocketException ex)
+            {
+                _logger.LogDebug(ex, "Transient UDP socket error on port {Port}; continuing.", GamepadUdpCodec.DefaultUdpPort);
+                continue;
+            }
+            await _routingLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var decoded = DecodeAuthenticatedFrame(recv.Buffer);
                 if (!decoded.IsSuccess)
                 {
                     _logger.LogDebug("Dropped UDP frame from {Remote}: {Code}", recv.RemoteEndPoint, decoded.ErrorCode);
@@ -274,51 +491,55 @@ public sealed class GamepadSlotWorker : BackgroundService
                 }
 
                 var frame = decoded.Value!;
-                var decision = _router.ApplyFrame(frame, DateTimeOffset.UtcNow);
+                var decision = _router.ApplyFrame(frame, _clock.GetUtcNow(), _clock.GetElapsedTime(_startedAt));
                 if (!decision.Accepted) continue;
 
-                if (decision.StateToEmit is not null)
-                    await _backend.PushStateAsync(frame.SlotIndex, decision.StateToEmit, stoppingToken).ConfigureAwait(false);
                 if (decision.ZeroRumble)
-                    SendRumblePacket(frame.SlotIndex, 0, 0);
-
-                if (frame.MessageType == GamepadUdpMessageType.Disconnect)
-                    _slotOwners.TryRemove(frame.SlotIndex, out _);
+                    StopRumbleAndForgetOwner(frame.SlotIndex);
                 else
-                    _slotOwners[frame.SlotIndex] = (recv.RemoteEndPoint, frame.SessionEpoch);
+                    _rumbleDispatcher.RunLocked(() => _slotOwners[frame.SlotIndex] = (recv.RemoteEndPoint, frame.SessionEpoch));
+
+                if (decision.StateToEmit is not null)
+                    await _backend.PushStateAsync(frame.SlotIndex, decision.StateToEmit, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _routingLock.Release();
             }
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            // Clean shutdown
-        }
-        finally
-        {
-            _udpClient = null;
-            await deadManTask.ConfigureAwait(false);
-            await leaseRenewalTask.ConfigureAwait(false);
-            await _backend.DisposeAsync().ConfigureAwait(false);
-        }
     }
 
-    private void OnBackendRumbleReceived(GamepadRumbleState rumble)
+    internal Result<GamepadUdpInputFrame> DecodeAuthenticatedFrame(ReadOnlySpan<byte> datagram)
     {
-        if (!_rumbleLimiter.ShouldSend(rumble.SlotIndex, rumble.LargeMotor, rumble.SmallMotor, rumble.TimestampUtc))
-            return;
-
-        SendRumblePacket(rumble.SlotIndex, rumble.LargeMotor, rumble.SmallMotor);
+        if (datagram.Length != GamepadUdpCodec.InputFrameLength)
+            return Result<GamepadUdpInputFrame>.Fail("BAD_LENGTH", "Invalid gamepad frame length.");
+        // The untrusted slot only selects a key; DecodeInputFrame authenticates the entire header.
+        if (!_slotKeys.TryGetValue(datagram[4], out var lease) ||
+            _clock.GetElapsedTime(lease.RenewedAt).TotalMilliseconds > LeaseTtlMs)
+            return Result<GamepadUdpInputFrame>.Fail("LEASE_REQUIRED", "No current paired gamepad lease.");
+        return GamepadUdpCodec.DecodeInputFrame(datagram, lease.Key);
     }
 
-    private void SendRumblePacket(int slotIndex, byte largeMotor, byte smallMotor)
+    private void OnBackendRumbleReceived(GamepadRumbleState rumble) =>
+        _rumbleDispatcher.Submit(rumble.SlotIndex, rumble.LargeMotor, rumble.SmallMotor);
+
+    private void StopRumbleAndForgetOwner(int slotIndex) =>
+        _rumbleDispatcher.StopAndRunLocked(slotIndex, () => _slotOwners.TryRemove(slotIndex, out _));
+
+    private void SendRumblePacketLocked(int slotIndex, byte largeMotor, byte smallMotor)
     {
         var udp = _udpClient;
-        if (udp is null || !_slotOwners.TryGetValue(slotIndex, out var owner))
+        if (udp is null || !_slotOwners.TryGetValue(slotIndex, out var owner) ||
+            !_slotKeys.TryGetValue(slotIndex, out var lease))
+            return;
+        if ((largeMotor != 0 || smallMotor != 0) &&
+            _clock.GetElapsedTime(lease.RenewedAt).TotalMilliseconds > LeaseTtlMs)
             return;
 
         var seq = Interlocked.Increment(ref _rumbleSeq);
         var enc = GamepadUdpCodec.EncodeRumbleFrame(
             new GamepadUdpRumbleFrame(slotIndex, largeMotor, smallMotor, owner.Epoch, seq),
-            _sharedKey);
+            lease.Key);
         if (!enc.IsSuccess) return;
 
         try
@@ -338,41 +559,53 @@ public sealed class GamepadSlotWorker : BackgroundService
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                var timedOut = _router.EvaluateDeadManTimeouts(DateTimeOffset.UtcNow);
-                foreach (var slotIndex in timedOut)
+                await _routingLock.WaitAsync(ct).ConfigureAwait(false);
+                try
                 {
-                    _logger.LogWarning("Gamepad slot {Slot} exceeded dead-man timeout; neutralizing inputs and rumble.", slotIndex);
-                    await _backend.PushStateAsync(slotIndex, GamepadInputState.Neutral, ct).ConfigureAwait(false);
-                    SendRumblePacket(slotIndex, 0, 0);
-                    _slotOwners.TryRemove(slotIndex, out _);
+                    var timedOut = _router.EvaluateDeadManTimeouts(_clock.GetElapsedTime(_startedAt));
+                    foreach (var slotIndex in timedOut)
+                    {
+                        _logger.LogWarning("Gamepad slot {Slot} exceeded dead-man timeout; neutralizing inputs and rumble.", slotIndex);
+                        StopRumbleAndForgetOwner(slotIndex);
+                        await _backend.PushStateAsync(slotIndex, GamepadInputState.Neutral, ct).ConfigureAwait(false);
+                    }
                 }
+                finally { _routingLock.Release(); }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Clean shutdown
         }
     }
 
-    private static byte[] LoadOrCreateSharedKey(string statePath)
+    public override void Dispose()
+    {
+        _backend.RumbleReceived -= OnBackendRumbleReceived;
+        _rumbleDispatcher.Dispose();
+        base.Dispose();
+    }
+
+    internal static byte[] LoadOrCreateSharedKey(string statePath)
     {
         var dir = Path.GetDirectoryName(statePath) ?? AppContext.BaseDirectory;
         var keyPath = Path.Combine(dir, "gamepad.key");
-        try
+        if (File.Exists(keyPath))
         {
-            if (File.Exists(keyPath))
-            {
-                var bytes = File.ReadAllBytes(keyPath);
-                if (bytes.Length == 32) return bytes;
-            }
-            Directory.CreateDirectory(dir);
-            var key = RandomNumberGenerator.GetBytes(32);
-            File.WriteAllBytes(keyPath, key);
-            return key;
+            var existing = File.ReadAllBytes(keyPath);
+            if (existing.Length != 32)
+                throw new InvalidDataException($"Gamepad key at '{keyPath}' must contain exactly 32 bytes.");
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            return existing;
         }
-        catch
-        {
-            return RandomNumberGenerator.GetBytes(32);
-        }
+
+        PrivateStateFile.CreateDirectory(dir);
+        var key = RandomNumberGenerator.GetBytes(32);
+        PrivateStateFile.WriteAtomic(keyPath, key, overwrite: false);
+        return key;
     }
+
+    internal static byte[] CreateRuntimeKey(byte[] masterKey) =>
+        HMACSHA256.HashData(masterKey, RandomNumberGenerator.GetBytes(32));
 }

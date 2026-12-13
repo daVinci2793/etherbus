@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using EtherBus.Core;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32.SafeHandles;
 
 namespace EtherBus.Service.Gamepads;
 
@@ -13,11 +15,11 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
 {
     private const int O_WRONLY = 1;
     private const int O_NONBLOCK = 0x800;
+    private const int O_CLOEXEC = 0x80000;
 
     private const uint UI_SET_EVBIT = 0x40045564;
     private const uint UI_SET_KEYBIT = 0x40045565;
     private const uint UI_SET_ABSBIT = 0x40045567;
-    private const uint UI_SET_FFBIT = 0x4004556b;
     private const uint UI_DEV_SETUP = 0x405c5503;
     private const uint UI_ABS_SETUP = 0x401c5504;
     private const uint UI_DEV_CREATE = 0x5501;
@@ -26,8 +28,6 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     private const int EV_SYN = 0x00;
     private const int EV_KEY = 0x01;
     private const int EV_ABS = 0x03;
-    private const int EV_FF = 0x15;
-    private const int FF_RUMBLE = 0x50;
     private const ushort BUS_USB = 0x03;
 
     private const ushort ABS_X = 0x00;
@@ -60,14 +60,44 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     private const uint DPAD_RIGHT = 0x8000;
 
     private readonly ILogger<LinuxUinputBackend> _logger;
-    private readonly Dictionary<int, int> _slotFds = new();
+    private readonly Dictionary<int, UinputDeviceHandle> _slotFds = new();
+    private readonly Action<UinputDeviceHandle, ushort, ushort, int> _emit;
+    private readonly Lock _gate = new();
+    private bool _disposed;
+    private long? _lastSubmitWarning;
 
     public string BackendName => "Linux uinput (/dev/uinput)";
+    public bool SupportsRumble => false;
+    public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) => false;
     public event Action<GamepadRumbleState>? RumbleReceived;
 
-    public LinuxUinputBackend(ILogger<LinuxUinputBackend> logger)
+    public LinuxUinputBackend(ILogger<LinuxUinputBackend> logger) : this(logger, Emit)
+    {
+    }
+
+    internal LinuxUinputBackend(ILogger<LinuxUinputBackend> logger, Action<UinputDeviceHandle, ushort, ushort, int> emit)
     {
         _logger = logger;
+        _emit = emit;
+    }
+
+    internal sealed class UinputDeviceHandle : SafeHandleMinusOneIsInvalid
+    {
+        private readonly Func<int, bool> _release;
+
+        internal UinputDeviceHandle(int fd, Func<int, bool> release) : base(ownsHandle: true)
+        {
+            _release = release;
+            SetHandle(fd);
+        }
+
+        protected override bool ReleaseHandle() => _release((int)handle);
+    }
+
+    private static bool ReleaseDevice(int fd)
+    {
+        _ = destroy(fd, UI_DEV_DESTROY);
+        return close(fd) == 0;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -109,8 +139,8 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     [StructLayout(LayoutKind.Sequential)]
     private struct InputEvent
     {
-        public long TvSec;
-        public long TvUsec;
+        public CLong TvSec;
+        public CLong TvUsec;
         public ushort Type;
         public ushort Code;
         public int Value;
@@ -123,19 +153,22 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     private static extern int close(int fd);
 
     [DllImport("libc", SetLastError = true)]
-    private static extern int ioctl(int fd, uint request, int arg);
+    private static extern int ioctl(UinputDeviceHandle fd, nuint request, int arg);
 
     [DllImport("libc", SetLastError = true)]
-    private static extern int ioctl(int fd, uint request, ref UinputSetup setup);
+    private static extern int ioctl(UinputDeviceHandle fd, nuint request, ref UinputSetup setup);
 
     [DllImport("libc", SetLastError = true)]
-    private static extern int ioctl(int fd, uint request, ref UinputAbsSetup setup);
+    private static extern int ioctl(UinputDeviceHandle fd, nuint request, ref UinputAbsSetup setup);
 
     [DllImport("libc", SetLastError = true)]
-    private static extern int ioctl(int fd, uint request);
+    private static extern int ioctl(UinputDeviceHandle fd, nuint request);
+
+    [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static extern int destroy(int fd, nuint request);
 
     [DllImport("libc", SetLastError = true)]
-    private static extern nint write(int fd, ref InputEvent ev, nuint count);
+    private static extern nint write(UinputDeviceHandle fd, ref InputEvent ev, nuint count);
 
     public Result<string> ProbeAvailability()
     {
@@ -143,25 +176,32 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
             return Result<string>.Fail("UNSUPPORTED_OS", "Linux uinput is Linux-only.");
 
         return File.Exists("/dev/uinput")
-            ? Result<string>.Ok("/dev/uinput available.")
+            ? Result<string>.Ok("/dev/uinput input available; force feedback is unsupported.")
             : Result<string>.Fail("UINPUT_MISSING", "/dev/uinput not found (run: modprobe uinput).");
     }
 
     public unsafe Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, CancellationToken ct)
     {
+        using var operation = _gate.EnterScope();
+        ct.ThrowIfCancellationRequested();
+        if (_disposed)
+            return Task.FromResult(Result<int?>.Fail("BACKEND_DISPOSED", "The gamepad backend is closed."));
+        if (_slotFds.ContainsKey(slot.SlotIndex))
+            return Task.FromResult(Result<int?>.Fail("SLOT_ALREADY_MOUNTED", "The gamepad slot is already mounted."));
         if (!OperatingSystem.IsLinux())
             return Task.FromResult(Result<int?>.Fail("UNSUPPORTED_OS", "Linux uinput is Linux-only."));
 
-        int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
-        if (fd < 0)
+        int rawFd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (rawFd < 0)
             return Task.FromResult(Result<int?>.Fail("UINPUT_OPEN_FAILED", $"Failed to open /dev/uinput (errno {Marshal.GetLastPInvokeError()})."));
 
+        var fd = new UinputDeviceHandle(rawFd, ReleaseDevice);
         try
         {
-            _ = ioctl(fd, UI_SET_EVBIT, EV_KEY);
-            _ = ioctl(fd, UI_SET_EVBIT, EV_ABS);
+            CheckIoctl(ioctl(fd, UI_SET_EVBIT, EV_KEY));
+            CheckIoctl(ioctl(fd, UI_SET_EVBIT, EV_ABS));
             foreach (var (_, btn) in XboxButtonMap)
-                _ = ioctl(fd, UI_SET_KEYBIT, btn);
+                CheckIoctl(ioctl(fd, UI_SET_KEYBIT, btn));
 
             ConfigureAbs(fd, ABS_X, -32768, 32767, 16, 128);
             ConfigureAbs(fd, ABS_Y, -32768, 32767, 16, 128);
@@ -184,84 +224,108 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
             if (ioctl(fd, UI_DEV_SETUP, ref setup) < 0 || ioctl(fd, UI_DEV_CREATE) < 0)
             {
                 int err = Marshal.GetLastPInvokeError();
-                close(fd);
+                fd.Dispose();
                 return Task.FromResult(Result<int?>.Fail("UINPUT_CREATE_FAILED", $"Failed to create uinput virtual gamepad (errno {err})."));
             }
 
-            _slotFds[slot.SlotIndex] = fd;
+            RegisterMountedDevice(slot.SlotIndex, fd);
             _logger.LogInformation("Mounted Linux uinput virtual gamepad for slot {Slot} ({Label}).", slot.SlotIndex, slot.Label);
             return Task.FromResult(Result<int?>.Ok(slot.SlotIndex - 1));
         }
         catch (Exception ex)
         {
-            close(fd);
+            fd.Dispose();
             return Task.FromResult(Result<int?>.Fail("UINPUT_ERROR", ex.Message));
         }
     }
 
-    private static void ConfigureAbs(int fd, ushort code, int min, int max, int fuzz, int flat)
+    private static void ConfigureAbs(UinputDeviceHandle fd, ushort code, int min, int max, int fuzz, int flat)
     {
-        _ = ioctl(fd, UI_SET_ABSBIT, code);
+        CheckIoctl(ioctl(fd, UI_SET_ABSBIT, code));
         var abs = new UinputAbsSetup
         {
             Code = code,
             AbsInfo = new InputAbsInfo { Minimum = min, Maximum = max, Fuzz = fuzz, Flat = flat }
         };
-        _ = ioctl(fd, UI_ABS_SETUP, ref abs);
+        CheckIoctl(ioctl(fd, UI_ABS_SETUP, ref abs));
+    }
+
+    private static void CheckIoctl(int result)
+    {
+        if (result < 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
     public Task<Result<bool>> UnmountSlotAsync(int slotIndex, CancellationToken ct)
     {
-        if (OperatingSystem.IsLinux() && _slotFds.Remove(slotIndex, out var fd))
-        {
-            _ = ioctl(fd, UI_DEV_DESTROY);
-            close(fd);
-        }
+        using var operation = _gate.EnterScope();
+        ct.ThrowIfCancellationRequested();
+        if (_slotFds.Remove(slotIndex, out var fd))
+            fd.Dispose();
         return Task.FromResult(Result<bool>.Ok(true));
     }
 
     public ValueTask PushStateAsync(int slotIndex, GamepadInputState state, CancellationToken ct)
     {
-        if (!OperatingSystem.IsLinux() || !_slotFds.TryGetValue(slotIndex, out var fd))
+        using var operation = _gate.EnterScope();
+        ct.ThrowIfCancellationRequested();
+        if (_disposed || !_slotFds.TryGetValue(slotIndex, out var fd))
             return ValueTask.CompletedTask;
 
-        foreach (var (mask, keyCode) in XboxButtonMap)
-            Emit(fd, EV_KEY, keyCode, (state.Buttons & mask) != 0 ? 1 : 0);
+        try
+        {
+            foreach (var (mask, keyCode) in XboxButtonMap)
+                _emit(fd, EV_KEY, keyCode, (state.Buttons & mask) != 0 ? 1 : 0);
 
-        int hatX = ((state.Buttons & DPAD_RIGHT) != 0 ? 1 : 0) - ((state.Buttons & DPAD_LEFT) != 0 ? 1 : 0);
-        int hatY = ((state.Buttons & DPAD_DOWN) != 0 ? 1 : 0) - ((state.Buttons & DPAD_UP) != 0 ? 1 : 0);
-        Emit(fd, EV_ABS, ABS_HAT0X, hatX);
-        Emit(fd, EV_ABS, ABS_HAT0Y, hatY);
+            int hatX = ((state.Buttons & DPAD_RIGHT) != 0 ? 1 : 0) - ((state.Buttons & DPAD_LEFT) != 0 ? 1 : 0);
+            int hatY = ((state.Buttons & DPAD_DOWN) != 0 ? 1 : 0) - ((state.Buttons & DPAD_UP) != 0 ? 1 : 0);
+            _emit(fd, EV_ABS, ABS_HAT0X, hatX);
+            _emit(fd, EV_ABS, ABS_HAT0Y, hatY);
 
-        // Linux evdev ABS_Y / ABS_RY use top-down polarity (negative = UP, positive = DOWN)
-        Emit(fd, EV_ABS, ABS_X, state.LeftStickX);
-        Emit(fd, EV_ABS, ABS_Y, Math.Clamp(-state.LeftStickY, -32768, 32767));
-        Emit(fd, EV_ABS, ABS_Z, state.LeftTrigger);
-        Emit(fd, EV_ABS, ABS_RX, state.RightStickX);
-        Emit(fd, EV_ABS, ABS_RY, Math.Clamp(-state.RightStickY, -32768, 32767));
-        Emit(fd, EV_ABS, ABS_RZ, state.RightTrigger);
-        Emit(fd, EV_SYN, 0, 0);
+            // Linux evdev ABS_Y / ABS_RY use top-down polarity (negative = UP, positive = DOWN).
+            _emit(fd, EV_ABS, ABS_X, state.LeftStickX);
+            _emit(fd, EV_ABS, ABS_Y, Math.Clamp(-state.LeftStickY, -32768, 32767));
+            _emit(fd, EV_ABS, ABS_Z, state.LeftTrigger);
+            _emit(fd, EV_ABS, ABS_RX, state.RightStickX);
+            _emit(fd, EV_ABS, ABS_RY, Math.Clamp(-state.RightStickY, -32768, 32767));
+            _emit(fd, EV_ABS, ABS_RZ, state.RightTrigger);
+            _emit(fd, EV_SYN, 0, 0);
+        }
+        catch (IOException ex)
+        {
+            var now = TimeProvider.System.GetTimestamp();
+            if (_lastSubmitWarning is not { } previous || TimeProvider.System.GetElapsedTime(previous, now) >= TimeSpan.FromSeconds(5))
+            {
+                _lastSubmitWarning = now;
+                _logger.LogWarning(ex, "Failed to submit uinput state for slot {Slot}", slotIndex);
+            }
+        }
         return ValueTask.CompletedTask;
     }
 
-    private static void Emit(int fd, ushort type, ushort code, int value)
+    internal void RegisterMountedDevice(int slotIndex, UinputDeviceHandle fd)
+    {
+        using var operation = _gate.EnterScope();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        _slotFds.Add(slotIndex, fd);
+    }
+
+    private static void Emit(UinputDeviceHandle fd, ushort type, ushort code, int value)
     {
         var ev = new InputEvent { Type = type, Code = code, Value = value };
-        _ = write(fd, ref ev, (nuint)Marshal.SizeOf<InputEvent>());
+        var size = Marshal.SizeOf<InputEvent>();
+        if (write(fd, ref ev, (nuint)size) != size)
+            throw new IOException($"Incomplete uinput event write (errno {Marshal.GetLastPInvokeError()}).");
     }
 
     internal void RaiseRumble(GamepadRumbleState rumble) => RumbleReceived?.Invoke(rumble);
 
     public ValueTask DisposeAsync()
     {
-        if (OperatingSystem.IsLinux())
-        {
-            foreach (var fd in _slotFds.Values)
-            {
-                _ = ioctl(fd, UI_DEV_DESTROY);
-                close(fd);
-            }
-        }
+        using var operation = _gate.EnterScope();
+        if (_disposed) return ValueTask.CompletedTask;
+        _disposed = true;
+        foreach (var fd in _slotFds.Values)
+            fd.Dispose();
         _slotFds.Clear();
         return ValueTask.CompletedTask;
     }

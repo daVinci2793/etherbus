@@ -1,9 +1,9 @@
 package com.usbanywhere.server
 
 /**
- * Clean-room JNI bridge to Linux usbfs ioctls on a borrowed UsbDeviceConnection file descriptor.
- * Enables native Isochronous transfers and real kernel CLEAR_HALT without root permissions.
- * Falls back gracefully when running under JVM unit tests where native libraries are absent.
+ * Clean-room JNI bridge to Linux usbfs ioctls using a duplicated UsbDeviceConnection descriptor.
+ * Enables native Isochronous transfers and real kernel CLEAR_HALT without root permissions. Falls
+ * back gracefully when running under JVM unit tests where native libraries are absent.
  */
 object NativeUsbfsBridge {
     const val RESULT_COMPLETED = 1
@@ -11,12 +11,13 @@ object NativeUsbfsBridge {
     const val RESULT_CANCELED = -2
     const val RESULT_ENODEV = -19
 
-    val isAvailable: Boolean = try {
-        System.loadLibrary("usbfs_bridge")
-        true
-    } catch (_: Throwable) {
-        false
-    }
+    val isAvailable: Boolean =
+        try {
+            System.loadLibrary("usbfs_bridge")
+            true
+        } catch (_: Throwable) {
+            false
+        }
 
     external fun nativeCreateSession(fd: Int): Long
 
@@ -30,7 +31,7 @@ object NativeUsbfsBridge {
         isIn: Boolean,
         wireFlags: Int,
         bufferLength: Int,
-        outData: ByteArray?
+        outData: ByteArray?,
     ): Int
 
     external fun nativeSubmitIso(
@@ -41,7 +42,7 @@ object NativeUsbfsBridge {
         bufferLength: Int,
         numPackets: Int,
         outData: ByteArray?,
-        isoDescriptorsBE: ByteArray
+        isoDescriptorsBE: ByteArray,
     ): Int
 
     external fun nativeCancelUrb(handle: Long, seqNum: Int): Int
