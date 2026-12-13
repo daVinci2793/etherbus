@@ -30,13 +30,13 @@ recovery and hosted release gates remain separate.
 | 11 | P1 | Identity-safe storage exclusion | External | Identity-bound sharing and current export policy cover raw USB/gamepad acquisition. Core/JVM tests, native APK and lint pass. Physical hotplug/storage acceptance remains. |
 | 12 | P1 | Trusted privileged DLL loading | Verified | Release builds use install paths; HIDMaestro is checked against the release-pinned SHA-256 before loading, and XInput uses System32. |
 | 13 | P1 | Android lint and Linux execution | Verified | CI includes Android lint, portable Linux tests, live IPC smoke, shellcheck, lintian and systemd unit validation. All applicable local gates pass. |
-| 14 | P2 | Control-channel trust model | External | Pinned TLS control, one-use local pairing, private credentials, desktop/Linux pairing and revocation implemented. Pure authorization/JVM and real .NET TLS tests pass, including host isolation and re-pair alias preservation. Keystore TLS runs on API 26 and TV API 36, including signed-release listeners, pass. Physical Shield fingerprint confirmation and pairing pass; credential revocation and lease ownership remain. |
+| 14 | P2 | Control-channel trust model | Partial | Pinned TLS control, one-use local pairing, private credentials, desktop/Linux pairing and symmetric revocation implemented. Pure authorization/JVM and real .NET TLS tests pass, including host isolation, VERIFY auto-clear and re-pair alias preservation. Keystore TLS runs on API 26 and TV API 36, including signed-release listeners, pass. Physical Shield cold-start fingerprint confirmation, pairing, and Shield-side revocation with automatic Windows cleanup passed; multi-PC lease contention remains. |
 | 15 | P2 | Unused Sunshine listener | Verified | Removed TCP 3242, inert handoff state and key interception. Device policy values remain compatible. Android tests, native APK and lint pass. |
 | 16 | P2 | Honest controls and update status | External | Removed inactive controls; updater reports actual permission/handoff results. Android tests, native APK and lint pass. TV interaction and actual APK installation require a device. |
 | 17 | P2 | Delayed Windows service startup | Verified | The service starts automatically after reboot and restores both saved slots. Late failure restores the original SCM configuration. Manual repair preserves Manual and starts the service; Disabled repair preserves Disabled and leaves it stopped. |
 | 18 | P2 | Firewall exposure | Partial | Upgrade and repair preserve the exact routed-peer override for installer-owned Private/Domain UDP 3245 rules; forced rollback restores the original firewall. The separately managed Public exception is active only for the Shield-to-PC gamepad flow and installed service. Other historical upgrade paths remain. |
 | 19 | P2 | Maintainer-specific defaults | Verified | Product host fields start empty and point to discovery; deployment/mirroring require an explicit device address. .NET tests and Release build pass. |
-| 20 | P2 | UI polling and startup | Partial | Meaningful versions, cached probes, bounded readiness and owned sidecar shutdown implemented; edits retain focus. Installed navigation and single-backend use pass. Queuing the final Close on the dispatcher fixes reentrant shutdown; the installed correction passes ten immediate/polling close cycles with zero exit codes and no crash events. Live editing acceptance remains. |
+| 20 | P2 | UI polling and startup | Verified | Meaningful versions, cached probes, bounded readiness and owned sidecar shutdown implemented; edits retain focus. Installed navigation, single-backend use, Fluent two-step pairing, Gamepads slot management, and live editing under controller traffic passed. Queuing the final Close on the dispatcher fixes reentrant shutdown; installed builds pass repeated immediate and polling close cycles with exit code zero and no crash events. |
 | 21 | P2 | Functional boundaries | Verified | Pure protocol/policy decisions and explicit adapters retained. Architecture documents the bounded synchronized slot router and separate effect/renewal locks instead of a broad actor rewrite. |
 | 22 | P2 | Linux service packaging | External | Kernel peer authorization, private state migration, bounded IPC and hardened packaging implemented. Linux suites, live authorization, lintian/shellcheck and installed-unit validation pass. Real systemd/kernel acceptance remains. |
 | 23 | P2 | Linux rumble claims | Verified | IPC exposes SupportsRumble; UI reports availability. Linux remains input-only, T022 is explicitly deferred, and spec/research claims now match. |
@@ -167,23 +167,32 @@ recovery and hosted release gates remain separate.
   verification of one frame costs 0.83 µs on the acceptance PC, about 0.08% of
   one core at 1,000 frames per second. Its 16-byte tag adds 0.13 µs of
   serialization time per frame at 1 Gbit/s.
-- Second-pass remediation and structural hardening on `feature/audit-remediation`
-  resolved additional edge-case defects and split oversized imperative shells:
-  `.NET` IPC transport, snapshot state, and rumble dispatch were extracted from
+- Second-pass remediation, Fluent/Material 3 pairing & Gamepads UX overhaul,
+  and live acceptance on `feature/audit-remediation` resolved additional
+  edge-case defects and split oversized imperative shells: `.NET` IPC
+  transport, snapshot state, and rumble dispatch were extracted from
   `NamedPipeIpcServer` and `GamepadSlotWorker`; `MainWindow.xaml.cs` was split
-  into `SidecarManager`, `UiElementFactory`, and partial view files; Android
-  discovery/control listeners, ownership coordination, stream orchestration, and
-  URB helpers were extracted from `UsbIpServerService` and `UrbSession`. Local
-  verification on the final worktree passes 112 Windows `.NET` tests, 107 Linux
-  container `.NET` tests, 78 Android JVM tests, `dev.ps1 style-check` (dotnet
-  format, Spotless, Android lint), 0-warning `.NET` Release + ReadyToRun
-  publish, `Test-DesktopLifecycle.ps1` (6/6 immediate and polling closes with
-  exit zero), WiX v5 MSI build/ICE validation, Debian `shellcheck`/`lintian`/
-  `systemd-analyze` checks, live Linux Unix IPC authorization smoke, native
-  Android debug APK assembly, and Android TV API 36 emulator instrumentation
-  (`ControlTlsIdentityTest` and `AppNavigationTest`). Re-running Windows MSI
-  installation/rollback acceptance and remaining physical hardware checks
-  remains required before release.
+  into `SidecarManager`, `UiElementFactory`, `PairHostDialog`, `ConfirmDialog`,
+  and partial view files; Android discovery/control listeners, ownership
+  coordination, stream orchestration, and URB helpers were extracted from
+  `UsbIpServerService` and `UrbSession`. Symmetric revocation (`VERIFY` over
+  pinned TLS + `ForgetIfTokenMatches`, EOF-safe TLS inspection, dismissible
+  and auto-expiring rejection banners) and explicit Gamepad slot management
+  (`+ Add Slot`, Move Up/Down, targeted Remove, Devices one-click opt-in) were
+  verified live end to end on Windows (`1.2.2.9` MSI upgrade) and the physical
+  NVIDIA Shield (`versionCode=10202`). Final local gates pass: 134 Windows
+  `.NET` tests, 129 Linux container `.NET` tests, Android JVM tests,
+  `dev.ps1 style-check` (dotnet format, Spotless, Android lint), 0-warning
+  `.NET` Release + ReadyToRun publish, WiX v5 MSI build/ICE validation,
+  Debian `shellcheck`/`lintian`/`systemd-analyze` checks, live Linux Unix IPC
+  authorization smoke, signed R8 Android Release APK assembly, and Android TV
+  API 36 emulator instrumentation (`ControlTlsIdentityTest` and
+  `AppNavigationTest`). Installed `1.2.2.9` confirmed Session 0 delayed
+  auto-start, bounded 2x 5s SCM recovery, non-elevated denial on `state.json`,
+  `gamepad.key`, and `controllers.json`, and intact Private/Domain/Public
+  firewall rules with zero leftover backups. Hosted CI/CodeQL, disposable
+  v1.2.0/v1.2.1 MSI upgrade/recovery exhaustion, real Linux host acceptance,
+  and optional USB drive/mouse hotplug remain tracked as external gates.
 
 ## Implementation decisions
 
