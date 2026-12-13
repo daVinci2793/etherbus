@@ -17,6 +17,11 @@ updates:
     groups:
       dotnet:
         patterns: ["Microsoft.Extensions.*", "Microsoft.NET.Test.Sdk"]
+    ignore:
+      - dependency-name: "Microsoft.Extensions.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "WixToolset.*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: gradle
     directory: /android
     schedule:
@@ -25,3 +30,6 @@ updates:
     directory: /docker
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "mcr.microsoft.com/dotnet/*"
+        update-types: ["version-update:semver-major"]
