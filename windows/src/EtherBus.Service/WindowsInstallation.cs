@@ -2,6 +2,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
 using EtherBus.Core;
@@ -26,12 +29,88 @@ internal static class WindowsInstallation
         if (!string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory)),
                 expected, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Run installation maintenance from the protected Program Files\\EtherBus directory.");
+        ValidateProtectedDirectory(expected);
         return expected;
+    }
+
+    internal static void ValidateProtectedDirectory(string directoryPath)
+    {
+        if (!Directory.Exists(directoryPath))
+            throw new DirectoryNotFoundException($"Protected directory does not exist: '{directoryPath}'.");
+
+        var info = new DirectoryInfo(directoryPath);
+        var isReparsePoint = (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null;
+        var security = info.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+        var ownerSid = security.GetOwner(typeof(SecurityIdentifier))?.Value;
+        var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+        var entries = new List<DirectoryAccessEntry>(rules.Count);
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            entries.Add(new DirectoryAccessEntry(
+                rule.IdentityReference.Value,
+                rule.AccessControlType == AccessControlType.Allow,
+                unchecked((uint)rule.FileSystemRights),
+                (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0));
+        }
+
+        var validation = WindowsInstallationPolicy.ValidateProtectedInstallDirectory(ownerSid, isReparsePoint, entries);
+        if (!validation.IsSuccess)
+            throw new InvalidOperationException($"Directory '{directoryPath}' failed security validation: {validation.ErrorMessage}");
+    }
+
+    internal static void SecureMachineStateDirectory(string dataDirectory)
+    {
+        if (File.Exists(dataDirectory))
+            throw new IOException($"Machine state path must be a directory: '{dataDirectory}'.");
+
+        if (Directory.Exists(dataDirectory))
+        {
+            var existingInfo = new DirectoryInfo(dataDirectory);
+            if ((existingInfo.Attributes & FileAttributes.ReparsePoint) != 0 || existingInfo.LinkTarget is not null)
+                throw new IOException($"Machine state directory must not be a reparse point: '{dataDirectory}'.");
+        }
+        else
+        {
+            Directory.CreateDirectory(dataDirectory);
+        }
+
+        var directoryInfo = new DirectoryInfo(dataDirectory);
+        if ((directoryInfo.Attributes & FileAttributes.ReparsePoint) != 0 || directoryInfo.LinkTarget is not null)
+            throw new IOException($"Machine state directory must not be a reparse point: '{dataDirectory}'.");
+
+        var directorySecurity = new DirectorySecurity();
+        directorySecurity.SetSecurityDescriptorSddlForm(
+            WindowsInstallationPolicy.ProtectedDataDirectorySddl,
+            AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access);
+        directoryInfo.SetAccessControl(directorySecurity);
+
+        foreach (var entry in directoryInfo.EnumerateFileSystemInfos())
+        {
+            if (!WindowsInstallationPolicy.IsSensitiveMachineStateFileName(entry.Name))
+                continue;
+
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 || entry.LinkTarget is not null)
+                throw new IOException($"Machine state file must not be a reparse point: '{entry.FullName}'.");
+
+            if ((entry.Attributes & FileAttributes.Directory) != 0 || entry is not FileInfo fileInfo)
+                throw new IOException($"Machine state entry must be a regular file: '{entry.FullName}'.");
+
+            var fileSecurity = new FileSecurity();
+            fileSecurity.SetSecurityDescriptorSddlForm(
+                WindowsInstallationPolicy.ProtectedDataFileSddl,
+                AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access);
+            fileInfo.SetAccessControl(fileSecurity);
+        }
     }
 
     internal static unsafe void InstallOrRepair(int? requestedStartType = null)
     {
         var executable = Path.Combine(RequireInstalledDirectory(), "EtherBus.Service.exe");
+        var dataDirectory = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "EtherBus");
+        SecureMachineStateDirectory(dataDirectory);
+
         using var manager = PInvoke.OpenSCManager(null, null, 0x0001 | 0x0002);
         if (manager.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError());
 
@@ -117,18 +196,33 @@ internal static class WindowsInstallation
         Check(PInvoke.DeleteService(service));
     }
 
-    internal static async Task<int> InstallDriverAsync(CancellationToken ct)
+    internal static async Task<int> InstallDriverAsync(
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string>? expectedHashes = null)
     {
         var directory = RequireInstalledDirectory();
-        var inf = Path.Combine(directory, "drivers", "usbip2_ude.inf");
+        var driversDirectory = Path.Combine(directory, "drivers");
+        ValidateProtectedDirectory(driversDirectory);
+
+        var devnodePath = Path.Combine(directory, "devnode.exe");
+        var infPath = Path.Combine(driversDirectory, "usbip2_ude.inf");
+        var sysPath = Path.Combine(driversDirectory, "usbip2_ude.sys");
+        var catPath = Path.Combine(driversDirectory, "usbip2_ude.cat");
+
+        // Hold read-only handles across hash verification and execution to close TOCTOU.
+        using var devnodeHandle = OpenVerifiedArtifact(devnodePath, "devnode.exe", expectedHashes);
+        using var infHandle = OpenVerifiedArtifact(infPath, "usbip2_ude.inf", expectedHashes);
+        using var sysHandle = OpenVerifiedArtifact(sysPath, "usbip2_ude.sys", expectedHashes);
+        using var catHandle = OpenVerifiedArtifact(catPath, "usbip2_ude.cat", expectedHashes);
+
         var staged = await RunDriverToolAsync(DriverSetupTool.PnpUtil,
-            Path.Combine(Environment.SystemDirectory, "pnputil.exe"), ["/add-driver", inf, "/install"], ct).ConfigureAwait(false);
+            Path.Combine(Environment.SystemDirectory, "pnputil.exe"), ["/add-driver", infPath, "/install"], directory, ct).ConfigureAwait(false);
         if (!staged.IsSuccess) throw new InvalidOperationException(staged.ErrorMessage);
         var reboot = staged.Value;
         if (!HubExists())
         {
             var installed = await RunDriverToolAsync(DriverSetupTool.Devnode,
-                Path.Combine(directory, "devnode.exe"), ["install", inf, HubHardwareId], ct).ConfigureAwait(false);
+                devnodePath, ["install", infPath, HubHardwareId], directory, ct).ConfigureAwait(false);
             if (!installed.IsSuccess) throw new InvalidOperationException(installed.ErrorMessage);
             reboot |= installed.Value;
             if (!HubExists()) throw new InvalidOperationException("The USB/IP root device was not created.");
@@ -136,8 +230,43 @@ internal static class WindowsInstallation
         return reboot ? 3010 : 0;
     }
 
+    private static FileStream OpenVerifiedArtifact(
+        string path,
+        string artifactKey,
+        IReadOnlyDictionary<string, string>? expectedHashes)
+    {
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Installation artifact must not be a reparse point: '{path}'.");
+        if ((attributes & FileAttributes.Directory) != 0)
+            throw new IOException($"Installation artifact must be a regular file: '{path}'.");
+
+        var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            var info = new FileInfo(path);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null)
+                throw new IOException($"Installation artifact must not be a reparse point: '{path}'.");
+
+            var actualHash = Convert.ToHexString(SHA256.HashData(stream));
+            if (expectedHashes is not null && expectedHashes.TryGetValue(artifactKey, out var expectedHash))
+            {
+                var check = WindowsInstallationPolicy.ValidateArtifactHash(artifactKey, expectedHash, actualHash);
+                if (!check.IsSuccess)
+                    throw new InvalidDataException(check.ErrorMessage);
+            }
+
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
     private static async Task<Result<bool>> RunDriverToolAsync(
-        DriverSetupTool tool, string executable, string[] arguments, CancellationToken ct)
+        DriverSetupTool tool, string executable, string[] arguments, string workingDirectory, CancellationToken ct)
     {
         var info = new ProcessStartInfo(executable)
         {
@@ -145,7 +274,7 @@ internal static class WindowsInstallation
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            WorkingDirectory = RequireInstalledDirectory()
+            WorkingDirectory = workingDirectory
         };
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
         using var process = new Process { StartInfo = info };
@@ -157,7 +286,8 @@ internal static class WindowsInstallation
 
     internal static unsafe bool HubExists(bool requireStarted = false)
     {
-        using var devices = PInvoke.SetupDiGetClassDevs(null, "ROOT", default, SETUP_DI_GET_CLASS_DEVS_FLAGS.DIGCF_ALLCLASSES);
+        using var devices = PInvoke.SetupDiGetClassDevs(null, "ROOT", default,
+            SETUP_DI_GET_CLASS_DEVS_FLAGS.DIGCF_ALLCLASSES | SETUP_DI_GET_CLASS_DEVS_FLAGS.DIGCF_PRESENT);
         if (devices.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError());
         var buffer = new byte[65536];
         for (uint index = 0; ; index++)

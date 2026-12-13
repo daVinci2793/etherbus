@@ -1,11 +1,14 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
 using System.Threading;
@@ -21,7 +24,15 @@ namespace EtherBus.CustomActions;
 public static class InstallationActions
 {
     private const string ServiceName = "EtherBusService";
-    private const string RebootMarkerRoot = @"Software\EtherBus\InstallerReboots\";
+    private const string EtherBusRegistryKey = @"Software\EtherBus";
+    private const string VolatileRebootsSubKey = "VolatileReboots";
+    private const string DriverRebootSubKey = "DriverReboot";
+    private const string DriverRebootValueName = "Required";
+    private const string LocalSystemSid = "S-1-5-18";
+    private const string BuiltinAdministratorsSid = "S-1-5-32-544";
+    private const string TrustedInstallerSid = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+    private const string CreatorOwnerSid = "S-1-3-0";
+    private const uint NonAdminForbiddenWriteMask = 0x520D0156u;
 
     [CustomAction]
     public static unsafe ActionResult PrepareServiceRollback(Session session)
@@ -141,16 +152,35 @@ public static class InstallationActions
     }
 
     [CustomAction]
-    public static unsafe ActionResult InstallUsbIpDriver(Session session)
+    public static ActionResult InstallUsbIpDriver(Session session)
     {
         try
         {
-            var productCode = Guid.Parse(session.CustomActionData["ProductCode"]).ToString("B");
-            using var marker = Registry.LocalMachine.CreateSubKey(RebootMarkerRoot + productCode);
-            marker.SetValue("Required", 0, RegistryValueKind.DWord);
-            var exitCode = RunInstalledHelper(session, "--install-driver");
-            if (exitCode == 3010) marker.SetValue("Required", 1, RegistryValueKind.DWord);
-            else if (exitCode != 0) return ActionResult.Failure;
+            _ = Guid.Parse(session.CustomActionData["ProductCode"]);
+            var directory = GetInstallDirectory();
+            var driversDirectory = Path.Combine(directory, "drivers");
+            ValidateProtectedInstallDirectory(directory);
+            ValidateProtectedInstallDirectory(driversDirectory);
+
+            var pinnedArtifacts = new[]
+            {
+                new PinnedArtifact(Path.Combine(directory, "devnode.exe"), session.CustomActionData["DevNodeHash"], "devnode.exe"),
+                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.inf"), session.CustomActionData["UdeInfHash"], "drivers\\usbip2_ude.inf"),
+                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.sys"), session.CustomActionData["UdeSysHash"], "drivers\\usbip2_ude.sys"),
+                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.cat"), session.CustomActionData["UdeCatHash"], "drivers\\usbip2_ude.cat")
+            };
+
+            var exitCode = RunInstalledHelper(session, "--install-driver", pinnedArtifacts);
+            if (exitCode == 3010)
+            {
+                RecordPendingDriverReboot();
+            }
+            else if (exitCode != 0)
+            {
+                return ActionResult.Failure;
+            }
+
+            // Preserve any existing volatile Required=1 marker across pre-reboot repairs or upgrades.
             return ActionResult.Success;
         }
         catch (Exception ex)
@@ -168,7 +198,7 @@ public static class InstallationActions
             var mode = session.CustomActionData["StartMode"].TrimStart('#');
             if (mode != "" && mode != "2" && mode != "3" && mode != "4")
                 throw new InvalidDataException("Invalid service startup mode.");
-            return RunInstalledHelper(session, "--install --start-mode=" + mode) == 0
+            return RunInstalledHelper(session, "--install --start-mode=" + mode, Array.Empty<PinnedArtifact>()) == 0
                 ? ActionResult.Success : ActionResult.Failure;
         }
         catch (Exception ex)
@@ -178,81 +208,199 @@ public static class InstallationActions
         }
     }
 
-    private static unsafe int RunInstalledHelper(Session session, string arguments)
+    private static string GetInstallDirectory() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EtherBus");
+
+    private static void RecordPendingDriverReboot()
     {
-        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EtherBus");
-        var executable = Path.Combine(directory, "EtherBus.Service.exe");
-        using var payload = File.Open(executable, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var hash = SHA256.Create();
-        var actualHash = BitConverter.ToString(hash.ComputeHash(payload)).Replace("-", "");
-        if (!string.Equals(actualHash, session.CustomActionData["ExpectedHash"], StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Installed maintenance payload differs from this MSI. Close EtherBus and retry with a newer release; a locked or same-version executable may still be on disk.");
-        var gateName = @"Local\EtherBus.DriverSetup." + Guid.NewGuid().ToString("N");
-        using var gate = new EventWaitHandle(false, EventResetMode.ManualReset, gateName);
-        using var job = PInvoke.CreateJobObject(null, null);
-        if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-        var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        Check(PInvoke.SetInformationJobObject(job, JOBOBJECTINFOCLASS.JobObjectExtendedLimitInformation,
-            new ReadOnlySpan<byte>(&limits, sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))));
-        using var process = new Process
+        using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var etherBus = hklm.CreateSubKey(EtherBusRegistryKey) ?? throw new InvalidOperationException("Could not open EtherBus registry key.");
+        using var volatileRoot = etherBus.CreateSubKey(
+            VolatileRebootsSubKey,
+            RegistryKeyPermissionCheck.ReadWriteSubTree,
+            RegistryOptions.Volatile) ?? throw new InvalidOperationException("Could not create volatile reboot root key.");
+        using var marker = volatileRoot.CreateSubKey(
+            DriverRebootSubKey,
+            RegistryKeyPermissionCheck.ReadWriteSubTree,
+            RegistryOptions.Volatile) ?? throw new InvalidOperationException("Could not create volatile reboot marker key.");
+        marker.SetValue(DriverRebootValueName, 1, RegistryValueKind.DWord);
+    }
+
+    private static bool IsTrustedAdminSid(string sid)
+    {
+        if (string.IsNullOrWhiteSpace(sid)) return false;
+        return sid.Equals(LocalSystemSid, StringComparison.OrdinalIgnoreCase)
+            || sid.Equals(BuiltinAdministratorsSid, StringComparison.OrdinalIgnoreCase)
+            || sid.Equals(TrustedInstallerSid, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void ValidateProtectedInstallDirectory(string directoryPath)
+    {
+        if (!Directory.Exists(directoryPath))
+            throw new DirectoryNotFoundException($"Protected installation directory does not exist: '{directoryPath}'.");
+
+        var info = new DirectoryInfo(directoryPath);
+        if ((info.Attributes & System.IO.FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException($"Installation directory must not be a reparse point: '{directoryPath}'.");
+
+        var security = Directory.GetAccessControl(directoryPath, AccessControlSections.Owner | AccessControlSections.Access);
+        var ownerSid = security.GetOwner(typeof(SecurityIdentifier))?.Value;
+        if (!IsTrustedAdminSid(ownerSid))
         {
-            StartInfo = new ProcessStartInfo(executable, arguments + " --job-gate=" + gateName)
-            {
-                WorkingDirectory = directory,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            }
-        };
-        var diagnostic = new StringBuilder();
-        void Capture(object sender, DataReceivedEventArgs args)
-        {
-            if (args.Data == null) return;
-            lock (diagnostic)
-                if (diagnostic.Length < 16384)
-                    diagnostic.AppendLine(args.Data.Substring(0, Math.Min(args.Data.Length, 16384 - diagnostic.Length)));
+            throw new InvalidOperationException(
+                $"Installation directory '{directoryPath}' must be owned by TrustedInstaller, SYSTEM, or Administrators.");
         }
-        process.OutputDataReceived += Capture;
-        process.ErrorDataReceived += Capture;
-        if (!process.Start()) throw new InvalidOperationException("Could not start installation maintenance.");
+
+        var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            if (rule.AccessControlType != AccessControlType.Allow) continue;
+            var sid = rule.IdentityReference.Value;
+            if (IsTrustedAdminSid(sid)) continue;
+            var isInheritOnly = (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0;
+            if (string.Equals(sid, CreatorOwnerSid, StringComparison.OrdinalIgnoreCase) && isInheritOnly) continue;
+
+            var mask = unchecked((uint)rule.FileSystemRights);
+            if ((mask & NonAdminForbiddenWriteMask) != 0)
+            {
+                throw new InvalidOperationException(
+                    $"Installation directory '{directoryPath}' grants write permissions to untrusted principal '{sid}'.");
+            }
+        }
+    }
+
+    private static bool IsSha256Hex(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length != 64) return false;
+        foreach (var ch in value)
+        {
+            var isHex = (ch >= '0' && ch <= '9')
+                || (ch >= 'a' && ch <= 'f')
+                || (ch >= 'A' && ch <= 'F');
+            if (!isHex) return false;
+        }
+        return true;
+    }
+
+    private static FileStream OpenAndVerifyArtifact(string path, string expectedHash, string label)
+    {
+        if (!IsSha256Hex(expectedHash))
+            throw new InvalidDataException($"Missing or invalid pinned SHA-256 hash for '{label}'.");
+
+        var attributes = File.GetAttributes(path);
+        if ((attributes & System.IO.FileAttributes.ReparsePoint) != 0)
+            throw new IOException($"Installation artifact must not be a reparse point: '{path}'.");
+        if ((attributes & System.IO.FileAttributes.Directory) != 0)
+            throw new IOException($"Installation artifact must be a regular file: '{path}'.");
+
+        var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            using var handle = new Microsoft.Win32.SafeHandles.SafeProcessHandle(process.Handle, false);
-            Check(PInvoke.AssignProcessToJobObject(job, handle));
-            // The helper waits before spawning driver tools, closing the job-assignment race.
-            gate.Set();
-            if (!process.WaitForExit(300000))
-                throw new System.TimeoutException("Installation maintenance exceeded five minutes.");
-            job.Dispose();
-            process.WaitForExit();
-            if (process.ExitCode != 0 && process.ExitCode != 3010)
+            if ((File.GetAttributes(path) & System.IO.FileAttributes.ReparsePoint) != 0)
+                throw new IOException($"Installation artifact must not be a reparse point: '{path}'.");
+
+            using var sha256 = SHA256.Create();
+            var actualHash = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "");
+            if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
             {
-                lock (diagnostic)
-                    session.Log("Installation maintenance failed with {0}: {1}", process.ExitCode, diagnostic.ToString());
+                throw new InvalidDataException(
+                    $"Installed artifact '{label}' differs from this MSI. Close EtherBus and retry with a newer release; a locked or same-version file may still be on disk.");
             }
-            return process.ExitCode;
+
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+
+    private static unsafe int RunInstalledHelper(Session session, string arguments, IReadOnlyList<PinnedArtifact> additionalArtifacts)
+    {
+        var directory = GetInstallDirectory();
+        ValidateProtectedInstallDirectory(directory);
+        var executable = Path.Combine(directory, "EtherBus.Service.exe");
+
+        var lockedStreams = new List<FileStream>(1 + additionalArtifacts.Count);
+        try
+        {
+            lockedStreams.Add(OpenAndVerifyArtifact(executable, session.CustomActionData["ExpectedHash"], "EtherBus.Service.exe"));
+            foreach (var artifact in additionalArtifacts)
+                lockedStreams.Add(OpenAndVerifyArtifact(artifact.Path, artifact.ExpectedHash, artifact.Label));
+
+            var gateName = @"Local\EtherBus.DriverSetup." + Guid.NewGuid().ToString("N");
+            using var gate = new EventWaitHandle(false, EventResetMode.ManualReset, gateName);
+            using var job = PInvoke.CreateJobObject(null, null);
+            if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            Check(PInvoke.SetInformationJobObject(job, JOBOBJECTINFOCLASS.JobObjectExtendedLimitInformation,
+                new ReadOnlySpan<byte>(&limits, sizeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION))));
+            using var process = new Process
+            {
+                StartInfo = new ProcessStartInfo(executable, arguments + " --job-gate=" + gateName)
+                {
+                    WorkingDirectory = directory,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                }
+            };
+            var diagnostic = new StringBuilder();
+            void Capture(object sender, DataReceivedEventArgs args)
+            {
+                if (args.Data == null) return;
+                lock (diagnostic)
+                    if (diagnostic.Length < 16384)
+                        diagnostic.AppendLine(args.Data.Substring(0, Math.Min(args.Data.Length, 16384 - diagnostic.Length)));
+            }
+            process.OutputDataReceived += Capture;
+            process.ErrorDataReceived += Capture;
+            if (!process.Start()) throw new InvalidOperationException("Could not start installation maintenance.");
+            try
+            {
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                using var handle = new Microsoft.Win32.SafeHandles.SafeProcessHandle(process.Handle, false);
+                Check(PInvoke.AssignProcessToJobObject(job, handle));
+                // The helper waits before spawning driver tools, closing the job-assignment race.
+                gate.Set();
+                if (!process.WaitForExit(300000))
+                    throw new System.TimeoutException("Installation maintenance exceeded five minutes.");
+                job.Dispose();
+                process.WaitForExit();
+                if (process.ExitCode != 0 && process.ExitCode != 3010)
+                {
+                    lock (diagnostic)
+                        session.Log("Installation maintenance failed with {0}: {1}", process.ExitCode, diagnostic.ToString());
+                }
+                return process.ExitCode;
+            }
+            finally
+            {
+                job.Dispose();
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                    process.WaitForExit(5000);
+                }
+            }
         }
         finally
         {
-            job.Dispose();
-            if (!process.HasExited)
-            {
-                process.Kill();
-                process.WaitForExit(5000);
-            }
+            foreach (var stream in lockedStreams)
+                stream.Dispose();
         }
     }
 
     [CustomAction]
     public static ActionResult ReportDriverReboot(Session session)
     {
-        var productCode = Guid.Parse(session["ProductCode"]).ToString("B");
-        using var marker = Registry.LocalMachine.OpenSubKey(RebootMarkerRoot + productCode);
-        if (marker?.GetValue("Required") is int value && value == 1)
+        using var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
+        using var marker = hklm.OpenSubKey(EtherBusRegistryKey + "\\" + VolatileRebootsSubKey + "\\" + DriverRebootSubKey);
+        if (marker?.GetValue(DriverRebootValueName) is int value && value == 1)
         {
             session.SetMode(InstallRunMode.RebootAtEnd, true);
             using var message = new Record(0) { FormatString = "EtherBus setup requires a Windows restart to finish driver installation. Restart at a convenient time." };
@@ -264,6 +412,20 @@ public static class InstallationActions
     private static void Check(BOOL success)
     {
         if (!success) throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    private sealed class PinnedArtifact
+    {
+        public string Path { get; }
+        public string ExpectedHash { get; }
+        public string Label { get; }
+
+        public PinnedArtifact(string path, string expectedHash, string label)
+        {
+            Path = path;
+            ExpectedHash = expectedHash;
+            Label = label;
+        }
     }
 
     [DataContract]
