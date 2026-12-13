@@ -2,13 +2,15 @@
   <PropertyGroup>
     <TargetFramework>net48</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- DTF otherwise selects its native wrapper from Platform, which defaults to AnyCPU. -->
+    <SfxCADll>$(PkgWixToolset_Dtf_CustomAction)\tools\x64\SfxCA.dll</SfxCADll>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.Windows.CsWin32" Version="0.3.371" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="System.Memory" Version="4.6.3" />
@@ -17,4 +19,7 @@
     <Reference Include="Microsoft.CSharp" />
     <Content Include="CustomAction.config" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="RequireX64SfxCA" BeforeTargets="PackCustomAction">
+    <Error Condition="!Exists('$(SfxCADll)')" Text="x64 SfxCA.dll not found: $(SfxCADll)" />
+  </Target>
 </Project>
