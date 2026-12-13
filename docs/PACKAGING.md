@@ -53,6 +53,17 @@ Exit `3010` means success with a required restart; `/norestart` and the package'
 default reboot suppression leave the timing to the administrator. MSI uses Restart
 Manager for files in use, rather than terminating every process with the same name.
 
+On a Windows desktop, check clean startup and shutdown against the installed or
+published UI before hardware acceptance:
+
+```powershell
+.\windows\scripts\Test-DesktopLifecycle.ps1 -ExecutablePath 'C:\Program Files\EtherBus\EtherBus.UI.exe'
+```
+
+The check opens its own windows and closes them immediately and after polling has
+started. Each process must exit with code zero within 15 seconds. Run it with
+existing EtherBus windows closed and no active forwarded devices.
+
 The installer-only DTF custom-action shim targets .NET Framework 4.8, included with
 Windows 11. Product code remains .NET 10 and self-contained. SCM access uses
 SDK-generated Win32 bindings. Driver maintenance has a five-minute outer watchdog

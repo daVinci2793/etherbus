@@ -58,7 +58,8 @@ public partial class MainWindow : FluentWindow
             await _windowLifetime.CancelAsync();
             await StopOwnedSidecarAsync();
             _readyToClose = true;
-            Close();
+            // Cleanup can complete synchronously; let the canceled Closing event return first.
+            _ = Dispatcher.BeginInvoke(new Action(Close));
         };
         Closed += (_, _) => _windowLifetime.Dispose();
         Loaded += async (_, _) =>
