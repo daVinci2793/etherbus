@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using EtherBus.Core;
+using Wpf.Ui.Controls;
 
 namespace EtherBus.UI;
 
@@ -12,7 +13,8 @@ public partial class MainWindow
     {
         var res = await _ipc.GetGamepadSlotsAsync();
         if (!res.IsSuccess) return;
-        _gamepadBackendSupportsRumble = res.Value!.SupportsRumble;
+        _gamepadBackendReady = res.Value!.BackendReady;
+        _gamepadBackendSupportsRumble = res.Value.SupportsRumble;
         _lastGamepadStatuses = res.Value.Slots;
         UpdateGamepadControlStatus(res.Value);
 
@@ -35,12 +37,15 @@ public partial class MainWindow
         var res = await _ipc.GetGamepadSlotsAsync();
         if (!res.IsSuccess)
         {
+            _gamepadBackendReady = false;
             txtGamepadBackendTitle.Text = "Virtual Gamepad Backend (Offline)";
             txtGamepadBackendStatus.Text = res.ErrorMessage;
+            UpdateGamepadEditorButtons();
             return;
         }
 
         var data = res.Value!;
+        _gamepadBackendReady = data.BackendReady;
         _gamepadBackendSupportsRumble = data.SupportsRumble;
         _lastGamepadStatuses = data.Slots;
         txtGamepadBackendTitle.Text = data.BackendReady ? "Virtual Gamepads · Ready" : "Virtual Gamepads · Elevation Required";
@@ -49,43 +54,137 @@ public partial class MainWindow
 
         bannerGamepadElevation.Visibility = data.BackendReady ? Visibility.Collapsed : Visibility.Visible;
         txtElevationBannerMsg.Text = data.BackendStatus;
-        btnSaveGamepadSlots.IsEnabled = data.BackendReady;
-        cmbSlotCount.IsEnabled = data.BackendReady;
 
-        _editableSlots = data.Slots.Select(s => s.Config).ToList();
-
-        _suppressSettingEvents = true;
-        cmbSlotCount.SelectedIndex = Math.Clamp(_editableSlots.Count, 0, 4);
-        _suppressSettingEvents = false;
+        _committedSlots = data.Slots.Select(s => s.Config).ToList();
+        _editableSlots = _committedSlots.ToList();
         RenderGamepadSlotEditors(data.Slots);
+        UpdateGamepadEditorButtons();
     }
 
     private void UpdateGamepadControlStatus(GamepadSlotsResponse data)
     {
-        var backend = data.BackendReady ? "Virtual controllers remain mounted across physical-controller sleep and wake." : data.BackendStatus;
+        var backend = data.BackendReady ? "Keep Player 1-4 assignments stable across sleep." : data.BackendStatus;
         txtGamepadBackendStatus.Text = string.Join("\n", new[] { backend }
             .Concat((data.Hosts ?? []).Select(h => $"{h.Host}: {h.Message}")));
     }
 
-    private void CmbSlotCount_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void UpdateGamepadEditorButtons()
     {
-        if (_suppressSettingEvents || cmbSlotCount.SelectedIndex < 0) return;
-        int desired = cmbSlotCount.SelectedIndex;
-        while (_editableSlots.Count < desired)
-        {
-            int idx = _editableSlots.Count + 1;
-            _editableSlots.Add(new GamepadSlotConfig(idx, $"EtherBus Player {idx}", VirtualGamepadProfile.Xbox360, _currentConfig.DefaultHostIp));
-        }
-        while (_editableSlots.Count > desired)
-            _editableSlots.RemoveAt(_editableSlots.Count - 1);
+        var dirty = !GamepadSlotEditor.AreEquivalent(_editableSlots, _committedSlots);
+        btnAddGamepadSlot.IsEnabled = _gamepadBackendReady && _editableSlots.Count < GamepadSlotEditor.MaxSlots;
+        btnAddGamepadSlot.Appearance = !dirty && _editableSlots.Count == 0
+            ? ControlAppearance.Primary
+            : ControlAppearance.Secondary;
+        btnAddGamepadSlot.ToolTip = _editableSlots.Count >= GamepadSlotEditor.MaxSlots
+            ? "Maximum of 4 Xbox 360 / XInput slots reached (Windows XInput OS limit)."
+            : "Add a persistent virtual gamepad slot (up to 4 Xbox 360 / XInput slots on Windows)";
+        btnDiscardGamepadSlots.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        btnDiscardGamepadSlots.IsEnabled = _gamepadBackendReady && dirty;
+        btnSaveGamepadSlots.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+        btnSaveGamepadSlots.IsEnabled = _gamepadBackendReady && dirty;
+    }
 
+    private void RenderEditableSlotPreview()
+    {
+        var existingByHw = _lastGamepadStatuses
+            .Where(s => !string.IsNullOrWhiteSpace(s.Config.BoundHardwareId))
+            .GroupBy(s => s.Config.BoundHardwareId!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var existingByIndex = _lastGamepadStatuses.ToDictionary(s => s.Config.SlotIndex);
+
         var previewStatuses = _editableSlots
-            .Select(c => existingByIndex.TryGetValue(c.SlotIndex, out var existing)
-                ? existing with { Config = c }
-                : new GamepadSlotStatus(c, GamepadSlotState.Idle, SupportsRumble: _gamepadBackendSupportsRumble))
+            .Select(c =>
+            {
+                if (!string.IsNullOrWhiteSpace(c.BoundHardwareId) && existingByHw.TryGetValue(c.BoundHardwareId, out var byHw))
+                    return byHw with { Config = c };
+                if (existingByIndex.TryGetValue(c.SlotIndex, out var byIdx))
+                    return byIdx with { Config = c };
+                return new GamepadSlotStatus(c, GamepadSlotState.Idle, SupportsRumble: _gamepadBackendSupportsRumble);
+            })
             .ToList();
+
         RenderGamepadSlotEditors(previewStatuses);
+        UpdateGamepadEditorButtons();
+    }
+
+    private void BtnAddGamepadSlot_Click(object sender, RoutedEventArgs e)
+    {
+        var defaultHost = !string.IsNullOrWhiteSpace(_currentConfig.DefaultHostIp)
+            ? _currentConfig.DefaultHostIp
+            : _pairedHosts.FirstOrDefault()?.Hosts.FirstOrDefault();
+        var added = GamepadSlotEditor.AddSlot(_editableSlots, defaultHost);
+        if (!added.IsSuccess)
+        {
+            SetStatus(added.ErrorMessage);
+            return;
+        }
+        _editableSlots = added.Value!.ToList();
+        RenderEditableSlotPreview();
+    }
+
+    private void BtnDiscardGamepadSlots_Click(object sender, RoutedEventArgs e)
+    {
+        _editableSlots = _committedSlots.ToList();
+        RenderGamepadSlotEditors(_lastGamepadStatuses);
+        UpdateGamepadEditorButtons();
+        SetStatus("Reverted unsaved gamepad slot changes.");
+    }
+
+    private void RemoveEditableSlot(int slotIndex)
+    {
+        var removed = GamepadSlotEditor.RemoveSlot(_editableSlots, slotIndex);
+        if (!removed.IsSuccess)
+        {
+            SetStatus(removed.ErrorMessage);
+            return;
+        }
+        _editableSlots = removed.Value!.ToList();
+        RenderEditableSlotPreview();
+    }
+
+    private void MoveEditableSlot(int slotIndex, int delta)
+    {
+        var moved = GamepadSlotEditor.MoveSlot(_editableSlots, slotIndex, delta);
+        if (!moved.IsSuccess) return;
+        _editableSlots = moved.Value!.ToList();
+        RenderEditableSlotPreview();
+    }
+
+    private async Task OptInDeviceToGamepadSlotAsync(string hostIp, string hardwareId, string description)
+    {
+        var currentRes = await _ipc.GetGamepadSlotsAsync();
+        if (!currentRes.IsSuccess)
+        {
+            SetStatus($"Could not read gamepad slots: {currentRes.ErrorMessage}");
+            return;
+        }
+
+        var currentConfigs = currentRes.Value!.Slots.Select(s => s.Config).ToList();
+        var existing = GamepadSlotEditor.FindSlotForDevice(currentConfigs, hostIp, hardwareId);
+        if (existing is not null)
+        {
+            NavGamepads_Click(navGamepads, new RoutedEventArgs());
+            SetStatus($"'{description}' is already assigned to Player {existing.SlotIndex}.");
+            return;
+        }
+
+        var added = GamepadSlotEditor.AddSlot(currentConfigs, hostIp, hardwareId);
+        if (!added.IsSuccess)
+        {
+            SetStatus(added.ErrorMessage);
+            return;
+        }
+
+        var saved = await _ipc.ConfigureGamepadSlotsAsync(added.Value!);
+        if (!saved.IsSuccess)
+        {
+            SetStatus($"Could not add virtual gamepad slot: {saved.ErrorMessage}");
+            return;
+        }
+
+        SetStatus($"Assigned '{description}' to Persistent Gamepad Player {added.Value!.Count}.");
+        await RefreshSnapshotAsync();
+        NavGamepads_Click(navGamepads, new RoutedEventArgs());
     }
 
     private void RenderGamepadSlotEditors(IReadOnlyList<GamepadSlotStatus> statuses)
@@ -94,9 +193,44 @@ public partial class MainWindow
         _slotStatusPills.Clear();
         var bgPanel = (Brush)FindResource("BgPanel");
         var border = (Brush)FindResource("BorderSubtle");
+        var fgPrimary = (Brush)FindResource("FgPrimary");
         var fgSecondary = (Brush)FindResource("FgSecondary");
         var statusOk = (Brush)FindResource("StatusOk");
         var statusWarn = (Brush)FindResource("StatusWarn");
+
+        if (_editableSlots.Count == 0)
+        {
+            var emptyStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+            emptyStack.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = "No virtual slots yet",
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = fgPrimary,
+                TextAlignment = TextAlignment.Center
+            });
+            emptyStack.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = "Click Add Slot above, or choose Virtual Slot on a controller in Devices.",
+                FontSize = 12,
+                Foreground = fgSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 4, 0, 0)
+            });
+
+            panelGamepadSlots.Children.Add(new Border
+            {
+                Background = bgPanel,
+                BorderBrush = border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(20, 22, 20, 22),
+                Margin = new Thickness(0, 0, 0, 8),
+                Child = emptyStack
+            });
+            return;
+        }
 
         // Build contextual controller picker options from discovered hosts + saved favorites
         var knownControllers = new List<(string Display, string HardwareId, string HostIp)>();
@@ -122,34 +256,126 @@ public partial class MainWindow
         {
             int idx = i;
             var cfg = _editableSlots[idx];
-            var st = statuses.FirstOrDefault(s => s.Config.SlotIndex == cfg.SlotIndex);
+            var slotNumber = cfg.SlotIndex;
+            var st = statuses.FirstOrDefault(s => s.Config.SlotIndex == slotNumber);
             var rumbleNote = _gamepadBackendSupportsRumble && st?.SupportsRumble == false
                 ? "Rumble is not decoded for this profile yet (Xbox 360 profile supports rumble)"
                 : null;
+
+            var hdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var hdrLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            hdrLeft.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = $"Player {slotNumber}",
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = fgPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var (pillText, pillFg, pillBg) = UiElementFactory.FormatSlotBadge(st, statusOk, statusWarn, fgSecondary);
+            var statePill = UiElementFactory.MakePill(pillText, pillFg, pillBg);
+            if (rumbleNote is not null)
+                statePill.ToolTip = rumbleNote;
+            if (statePill.Child is System.Windows.Controls.TextBlock pillLabel)
+                _slotStatusPills[slotNumber] = (statePill, pillLabel);
+            hdrLeft.Children.Add(statePill);
+
+            if (st?.ConflictReason is not null || rumbleNote is not null)
+            {
+                var note = string.Join(" · ", new[] { st?.ConflictReason, rumbleNote }.Where(static s => !string.IsNullOrWhiteSpace(s)));
+                hdrLeft.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = note,
+                    FontSize = 11,
+                    Foreground = st?.ConflictReason is not null ? statusWarn : fgSecondary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    ToolTip = note
+                });
+            }
+
+            Grid.SetColumn(hdrLeft, 0);
+            hdr.Children.Add(hdrLeft);
+
+            var hdrRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var btnUp = new Wpf.Ui.Controls.Button
+            {
+                Icon = new SymbolIcon(SymbolRegular.ArrowUp20),
+                Appearance = ControlAppearance.Transparent,
+                Foreground = fgSecondary,
+                Height = 28,
+                Width = 30,
+                Padding = new Thickness(0),
+                IsEnabled = _gamepadBackendReady && idx > 0,
+                ToolTip = $"Move Player {slotNumber} up to Player {slotNumber - 1}"
+            };
+            btnUp.Click += (_, _) => MoveEditableSlot(slotNumber, -1);
+            hdrRight.Children.Add(btnUp);
+
+            var btnDown = new Wpf.Ui.Controls.Button
+            {
+                Icon = new SymbolIcon(SymbolRegular.ArrowDown20),
+                Appearance = ControlAppearance.Transparent,
+                Foreground = fgSecondary,
+                Height = 28,
+                Width = 30,
+                Padding = new Thickness(0),
+                Margin = new Thickness(2, 0, 0, 0),
+                IsEnabled = _gamepadBackendReady && idx < _editableSlots.Count - 1,
+                ToolTip = $"Move Player {slotNumber} down to Player {slotNumber + 1}"
+            };
+            btnDown.Click += (_, _) => MoveEditableSlot(slotNumber, +1);
+            hdrRight.Children.Add(btnDown);
+
+            var btnRemove = new Wpf.Ui.Controls.Button
+            {
+                Icon = new SymbolIcon(SymbolRegular.Delete20),
+                Appearance = ControlAppearance.Transparent,
+                Foreground = fgSecondary,
+                Height = 28,
+                Width = 30,
+                Padding = new Thickness(0),
+                Margin = new Thickness(4, 0, 0, 0),
+                IsEnabled = _gamepadBackendReady,
+                ToolTip = $"Remove Player {slotNumber} slot"
+            };
+            btnRemove.Click += (_, _) => RemoveEditableSlot(slotNumber);
+            hdrRight.Children.Add(btnRemove);
+
+            Grid.SetColumn(hdrRight, 1);
+            hdr.Children.Add(hdrRight);
 
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(135) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var nameCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-            nameCol.Children.Add(new TextBlock { Text = "Display Label", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            nameCol.Children.Add(new System.Windows.Controls.TextBlock { Text = "Display Label", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
             var lblBox = new Wpf.Ui.Controls.TextBox
             {
                 Text = cfg.Label,
-                PlaceholderText = $"EtherBus Player {cfg.SlotIndex}",
+                PlaceholderText = $"EtherBus Player {slotNumber}",
                 Height = 36,
                 VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = "Friendly label shown in EtherBus (and exposed as the device name on Linux / HID-aware apps; Windows XInput games see standard Xbox 360 Controller)"
             };
-            lblBox.TextChanged += (_, _) => _editableSlots[idx] = _editableSlots[idx] with { Label = lblBox.Text };
+            lblBox.TextChanged += (_, _) =>
+            {
+                _editableSlots[idx] = _editableSlots[idx] with { Label = lblBox.Text };
+                UpdateGamepadEditorButtons();
+            };
             nameCol.Children.Add(lblBox);
             Grid.SetColumn(nameCol, 0);
             grid.Children.Add(nameCol);
 
             var hwCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-            hwCol.Children.Add(new TextBlock { Text = "Assigned Controller", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            hwCol.Children.Add(new System.Windows.Controls.TextBlock { Text = "Assigned Controller", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
             var hwCombo = new ComboBox
             {
                 Height = 36,
@@ -192,8 +418,11 @@ public partial class MainWindow
                     }
                 }
                 var hostIp = knownControllers.FirstOrDefault(k => string.Equals(k.HardwareId, hw, StringComparison.OrdinalIgnoreCase)).HostIp
-                    ?? _currentConfig.DefaultHostIp;
+                    ?? (!string.IsNullOrWhiteSpace(_currentConfig.DefaultHostIp)
+                        ? _currentConfig.DefaultHostIp
+                        : _pairedHosts.FirstOrDefault()?.Hosts.FirstOrDefault());
                 _editableSlots[idx] = _editableSlots[idx] with { BoundHardwareId = hw, BoundHostIp = hostIp };
+                UpdateGamepadEditorButtons();
             }
 
             hwCombo.SelectionChanged += (_, _) => ApplyHwSelection();
@@ -202,8 +431,8 @@ public partial class MainWindow
             Grid.SetColumn(hwCol, 1);
             grid.Children.Add(hwCol);
 
-            var profCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-            profCol.Children.Add(new TextBlock { Text = "Emulated Profile", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
+            var profCol = new StackPanel();
+            profCol.Children.Add(new System.Windows.Controls.TextBlock { Text = "Emulated Profile", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
             var profBox = new ComboBox
             {
                 Height = 36,
@@ -215,40 +444,17 @@ public partial class MainWindow
             profBox.SelectionChanged += (_, _) =>
             {
                 if (profBox.SelectedItem is VirtualGamepadProfile p)
+                {
                     _editableSlots[idx] = _editableSlots[idx] with { Profile = p };
+                    UpdateGamepadEditorButtons();
+                }
             };
             profCol.Children.Add(profBox);
             Grid.SetColumn(profCol, 2);
             grid.Children.Add(profCol);
 
-            var (pillText, pillFg, pillBg) = UiElementFactory.FormatSlotBadge(st, statusOk, statusWarn, fgSecondary);
-            var statePill = UiElementFactory.MakePill(pillText, pillFg, pillBg);
-            statePill.VerticalAlignment = VerticalAlignment.Bottom;
-            statePill.Margin = new Thickness(0, 0, 0, 6);
-            if (rumbleNote is not null)
-                statePill.ToolTip = rumbleNote;
-            if (statePill.Child is TextBlock pillLabel)
-                _slotStatusPills[cfg.SlotIndex] = (statePill, pillLabel);
-            Grid.SetColumn(statePill, 3);
-            grid.Children.Add(statePill);
-
-            var headerParts = new List<string> { $"Slot {cfg.SlotIndex}" };
-            if (st?.ConflictReason is not null)
-                headerParts.Add(st.ConflictReason);
-            if (rumbleNote is not null)
-                headerParts.Add(rumbleNote);
-
             var stack = new StackPanel();
-            stack.Children.Add(new TextBlock
-            {
-                Text = string.Join(" · ", headerParts),
-                FontSize = 11.5,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = st?.ConflictReason is not null ? statusWarn : fgSecondary,
-                TextWrapping = TextWrapping.Wrap,
-                ToolTip = rumbleNote,
-                Margin = new Thickness(0, 0, 0, 6)
-            });
+            stack.Children.Add(hdr);
             stack.Children.Add(grid);
 
             panelGamepadSlots.Children.Add(new Border
@@ -271,6 +477,7 @@ public partial class MainWindow
         {
             SetStatus($"Saved {_editableSlots.Count} persistent gamepad slot(s).");
             await RefreshGamepadSlotsAsync();
+            await RefreshSnapshotAsync();
         }
         else
         {

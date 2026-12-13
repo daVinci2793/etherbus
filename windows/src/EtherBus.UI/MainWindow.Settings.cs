@@ -1,13 +1,152 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using EtherBus.Core;
 using Microsoft.Win32;
+using Wpf.Ui.Controls;
 
 namespace EtherBus.UI;
 
 public partial class MainWindow
 {
+    private void RenderPairedHostsSettings()
+    {
+        panelPairedHosts.Children.Clear();
+        var bgRow = (Brush)FindResource("BgRow");
+        var border = (Brush)FindResource("BorderSubtle");
+        var fgPrimary = (Brush)FindResource("FgPrimary");
+        var fgSecondary = (Brush)FindResource("FgSecondary");
+        var statusOk = (Brush)FindResource("StatusOk");
+        var statusErr = (Brush)FindResource("StatusErr");
+
+        if (!string.IsNullOrWhiteSpace(_pairedHostsError))
+        {
+            panelPairedHosts.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x2B, 0x14, 0x18)),
+                BorderBrush = statusErr,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 8),
+                Child = new System.Windows.Controls.TextBlock
+                {
+                    Text = $"Could not load paired hosts: {_pairedHostsError}",
+                    FontSize = 12,
+                    Foreground = statusErr,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            });
+            return;
+        }
+
+        if (_pairedHosts.Count == 0)
+        {
+            panelPairedHosts.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = "No paired hosts yet. Pair an Android host by IP above or from a discovered host card.",
+                FontSize = 12,
+                Foreground = fgSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 2, 2, 2)
+            });
+            return;
+        }
+
+        for (int i = 0; i < _pairedHosts.Count; i++)
+        {
+            var hostEntry = _pairedHosts[i];
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 12, 0)
+            };
+
+            var hostsLabel = hostEntry.Hosts.Count > 0
+                ? string.Join(", ", hostEntry.Hosts)
+                : PairingDisplay.ShortFingerprint(hostEntry.Fingerprint);
+            left.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = hostsLabel,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = fgPrimary,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            var meta = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            var fpPill = UiElementFactory.MakePill(
+                PairingDisplay.ShortFingerprint(hostEntry.Fingerprint),
+                statusOk,
+                "#142B22");
+            fpPill.Margin = new Thickness(0, 0, 8, 0);
+            fpPill.ToolTip = string.Join("\n", PairingDisplay.FormatFingerprintRows(hostEntry.Fingerprint));
+            meta.Children.Add(fpPill);
+
+            meta.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = $"Paired {hostEntry.PairedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
+                FontSize = 11.5,
+                Foreground = fgSecondary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            left.Children.Add(meta);
+
+            Grid.SetColumn(left, 0);
+            row.Children.Add(left);
+
+            var targetHost = hostEntry.Hosts.FirstOrDefault() ?? hostEntry.Fingerprint;
+            var expectedFp = hostEntry.Fingerprint;
+            var btnUnpair = new Wpf.Ui.Controls.Button
+            {
+                Content = "Unpair",
+                Icon = new SymbolIcon(SymbolRegular.LockOpen24),
+                Appearance = ControlAppearance.Secondary,
+                Height = 30,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = $"Revoke this PC on {targetHost} and remove local credentials"
+            };
+            btnUnpair.Click += async (_, _) => await UnpairHostAsync(targetHost, expectedFp);
+            Grid.SetColumn(btnUnpair, 1);
+            row.Children.Add(btnUnpair);
+
+            panelPairedHosts.Children.Add(new Border
+            {
+                Background = bgRow,
+                BorderBrush = border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12, 8, 12, 8),
+                Margin = i == 0 ? new Thickness(0) : new Thickness(0, 6, 0, 0),
+                Child = row
+            });
+        }
+    }
+
+    private async void BtnSettingsPairHost_Click(object sender, RoutedEventArgs e)
+    {
+        var host = txtPairHostAddress.Text.Trim();
+        if (await PairHostAsync(host))
+            txtPairHostAddress.Text = string.Empty;
+    }
+
+    private void TxtPairHostAddress_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+            BtnSettingsPairHost_Click(sender, e);
+    }
+
     private void ApplyConfigToUi(ServiceConfig cfg)
     {
         _currentConfig = cfg;

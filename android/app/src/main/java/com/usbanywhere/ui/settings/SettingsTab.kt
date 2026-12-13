@@ -122,6 +122,15 @@ fun SettingsTab(viewModel: SettingsViewModel) {
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item(key = "hdr_pairing") {
+            Text(
+                text = "CONTROL PAIRING",
+                color = com.usbanywhere.theme.TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+            )
+        }
         item(key = "pairing") {
             PairingSettingsCard()
         }

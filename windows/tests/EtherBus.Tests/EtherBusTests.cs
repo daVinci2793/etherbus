@@ -746,4 +746,78 @@ public class EtherBusTests
         client.Close();
         await serverTask.WaitAsync(TimeSpan.FromSeconds(2));
     }
+
+    [Fact]
+    public void PairingDisplay_FormatsFingerprintsInTwoAlignedRowsAndFallbackChunks()
+    {
+        const string sha256Hex = "a1b2c3d4e5f6071890ab12cd34ef56780123456789abcdef1122334455667788";
+        var rows = PairingDisplay.FormatFingerprintRows(sha256Hex);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("A1B2C3D4 E5F60718 90AB12CD 34EF5678", rows[0]);
+        Assert.Equal("01234567 89ABCDEF 11223344 55667788", rows[1]);
+
+        var shortRows = PairingDisplay.FormatFingerprintRows("ab cd:ef-012345");
+        Assert.Single(shortRows);
+        Assert.Equal("ABCDEF01 2345", shortRows[0]);
+
+        Assert.Empty(PairingDisplay.FormatFingerprintRows("   "));
+    }
+
+    [Fact]
+    public void PairingDisplay_ShortFingerprintTruncatesOverEightHexChars()
+    {
+        Assert.Equal("A1B2C3D4...", PairingDisplay.ShortFingerprint("a1b2c3d4e5f60718"));
+        Assert.Equal("A1B2C3D4", PairingDisplay.ShortFingerprint("a1b2c3d4"));
+        Assert.Equal("ABCD", PairingDisplay.ShortFingerprint("ab:cd"));
+        Assert.Equal(string.Empty, PairingDisplay.ShortFingerprint(""));
+    }
+
+    [Theory]
+    [InlineData("123456", "123456")]
+    [InlineData("123 456", "123456")]
+    [InlineData(" 123-456 ", "123456")]
+    [InlineData("00-01 02", "000102")]
+    public void PairingDisplay_NormalizePairingCodeAcceptsSixAsciiDigits(string raw, string expected)
+    {
+        var result = PairingDisplay.NormalizePairingCode(raw);
+        Assert.True(result.IsSuccess);
+        Assert.Equal(expected, result.Value);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("12345")]
+    [InlineData("1234567")]
+    [InlineData("12345a")]
+    [InlineData("١٢٣٤٥٦")]
+    public void PairingDisplay_NormalizePairingCodeRejectsInvalidInput(string? raw)
+    {
+        var result = PairingDisplay.NormalizePairingCode(raw);
+        Assert.False(result.IsSuccess);
+        Assert.Equal("INVALID_PAIRING_CODE", result.ErrorCode);
+        Assert.Equal("Enter the six-digit code shown on Android.", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void PairingDisplay_FormatPairingCodeDisplaySplitsSixDigits()
+    {
+        Assert.Equal("123 456", PairingDisplay.FormatPairingCodeDisplay("123456"));
+        Assert.Equal("123 456", PairingDisplay.FormatPairingCodeDisplay("123-456"));
+        Assert.Equal("123", PairingDisplay.FormatPairingCodeDisplay("123"));
+        Assert.Equal(string.Empty, PairingDisplay.FormatPairingCodeDisplay("  "));
+    }
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("12", "12")]
+    [InlineData("123", "123")]
+    [InlineData("1234", "123 4")]
+    [InlineData("123456", "123 456")]
+    [InlineData("12a3-45b678", "123 456")]
+    public void PairingDisplay_FormatPartialPairingCodeAutoInsertsSpaceAfterThreeDigits(string raw, string expected)
+    {
+        Assert.Equal(expected, PairingDisplay.FormatPartialPairingCode(raw));
+    }
 }

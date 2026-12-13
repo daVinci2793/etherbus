@@ -599,6 +599,66 @@ public class GamepadSlotTests
         }
     }
 
+    [Fact]
+    public void GamepadSlotEditor_AddRemoveMoveAndMatch_EnforcesBoundsAndPreservesCustomLabels()
+    {
+        IReadOnlyList<GamepadSlotConfig> slots = [];
+
+        var r1 = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "2DC8:3106");
+        Assert.True(r1.IsSuccess);
+        slots = r1.Value!;
+        Assert.Equal("EtherBus Player 1", slots[0].Label);
+        Assert.Equal("2dc8:3106", slots[0].BoundHardwareId);
+
+        // Duplicate controller rejected
+        var dup = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "2dc8:3106");
+        Assert.False(dup.IsSuccess);
+        Assert.Equal("DUPLICATE_BINDING", dup.ErrorCode);
+
+        var r2 = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "2dc8:310b", "Couch Pad");
+        Assert.True(r2.IsSuccess);
+        slots = r2.Value!;
+
+        var r3 = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "045e:028e");
+        Assert.True(r3.IsSuccess);
+        slots = r3.Value!;
+
+        // Targeted non-FILO removal of Player 1 compacts 2 -> 1 (preserving custom label) and 3 -> 2 (updating default label)
+        var removed = GamepadSlotEditor.RemoveSlot(slots, 1);
+        Assert.True(removed.IsSuccess);
+        slots = removed.Value!;
+        Assert.Equal(2, slots.Count);
+        Assert.Equal(1, slots[0].SlotIndex);
+        Assert.Equal("Couch Pad", slots[0].Label);
+        Assert.Equal("2dc8:310b", slots[0].BoundHardwareId);
+        Assert.Equal(2, slots[1].SlotIndex);
+        Assert.Equal("EtherBus Player 2", slots[1].Label);
+        Assert.Equal("045e:028e", slots[1].BoundHardwareId);
+
+        // Move Player 2 up to Player 1
+        var moved = GamepadSlotEditor.MoveSlot(slots, 2, -1);
+        Assert.True(moved.IsSuccess);
+        slots = moved.Value!;
+        Assert.Equal("045e:028e", slots[0].BoundHardwareId);
+        Assert.Equal("EtherBus Player 1", slots[0].Label);
+        Assert.Equal("Couch Pad", slots[1].Label);
+        Assert.Equal(2, slots[1].SlotIndex);
+
+        // Fill to MaxSlots (4) and reject 5th
+        slots = GamepadSlotEditor.AddSlot(slots, "10.10.30.175").Value!;
+        slots = GamepadSlotEditor.AddSlot(slots, "10.10.30.175").Value!;
+        var fifth = GamepadSlotEditor.AddSlot(slots, "10.10.30.175");
+        Assert.False(fifth.IsSuccess);
+        Assert.Equal("SLOT_LIMIT", fifth.ErrorCode);
+
+        // Device lookup & likely gamepad heuristic
+        var found = GamepadSlotEditor.FindSlotForDevice(slots, "10.10.30.175", "2DC8:310B");
+        Assert.NotNull(found);
+        Assert.Equal(2, found.SlotIndex);
+        Assert.True(GamepadSlotEditor.IsLikelyGamepad("Ultimate 2", "2dc8:6013"));
+        Assert.False(GamepadSlotEditor.IsLikelyGamepad("SanDisk USB Drive", "0781:5583"));
+    }
+
     private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider
     {
         private long _timestampMs;

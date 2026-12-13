@@ -277,4 +277,34 @@ class EtherBusCoreTest {
             XInputReportParser.isStaleHeldInput(restingNoise, consecutiveReadErrors = 100),
         )
     }
+
+    @Test
+    fun pairingDisplay_formatsFingerprintsCodesAndCountdown() {
+        val fp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        assertEquals(
+            listOf(
+                "01234567 89ABCDEF 01234567 89ABCDEF",
+                "01234567 89ABCDEF 01234567 89ABCDEF",
+            ),
+            PairingDisplay.formatFingerprintRows("  $fp  "),
+        )
+        assertEquals(listOf("ABCD1234 EF"), PairingDisplay.formatFingerprintRows("abcd1234ef"))
+        assertEquals(emptyList<String>(), PairingDisplay.formatFingerprintRows("   "))
+
+        assertEquals("01234567...", PairingDisplay.shortFingerprint("  $fp "))
+        assertEquals("ABCD1234", PairingDisplay.shortFingerprint("abcd1234"))
+        assertEquals("ABCD", PairingDisplay.shortFingerprint(" abcd "))
+        assertEquals("", PairingDisplay.shortFingerprint("   "))
+
+        assertEquals("123 456", PairingDisplay.formatPairingCode("123456"))
+        assertEquals("123 456", PairingDisplay.formatPairingCode(" 123456 "))
+        assertEquals("123 45", PairingDisplay.formatPairingCode("12345"))
+        assertEquals("", PairingDisplay.formatPairingCode(" "))
+
+        assertEquals("05:00", PairingDisplay.formatCountdown(300))
+        assertEquals("04:59", PairingDisplay.formatCountdown(299))
+        assertEquals("01:00", PairingDisplay.formatCountdown(60))
+        assertEquals("00:00", PairingDisplay.formatCountdown(0))
+        assertEquals("00:00", PairingDisplay.formatCountdown(-15))
+    }
 }

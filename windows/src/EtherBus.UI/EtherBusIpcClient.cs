@@ -23,6 +23,9 @@ public sealed class EtherBusIpcClient
     public Task<Result<DiscoveredHost>> QueryHostAsync(string serverIp, CancellationToken ct = default) =>
         SendAsync<DiscoveredHost>(IpcCommands.QueryHost, new QueryHostPayload(serverIp), ct);
 
+    public Task<Result<JsonElement>> RemoveHostAsync(string serverIp, CancellationToken ct = default) =>
+        SendAsync<JsonElement>(IpcCommands.RemoveHost, new QueryHostPayload(serverIp), ct);
+
     public Task<Result<JsonElement>> AttachDeviceAsync(string serverIp, string busId, string? description = null, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.AttachDevice, new AttachDevicePayload(serverIp, busId, description), ct);
 
@@ -37,6 +40,12 @@ public sealed class EtherBusIpcClient
 
     public Task<Result<PairedHost>> PairHostAsync(PairHostPayload payload, CancellationToken ct = default) =>
         SendAsync<PairedHost>(IpcCommands.PairHost, payload, ct);
+
+    public Task<Result<IReadOnlyList<PairedHost>>> ListPairedHostsAsync(CancellationToken ct = default) =>
+        SendAsync<IReadOnlyList<PairedHost>>(IpcCommands.ListPairedHosts, null, ct);
+
+    public Task<Result<IReadOnlyList<PairedHost>>> VerifyPairedHostsAsync(CancellationToken ct = default) =>
+        SendAsync<IReadOnlyList<PairedHost>>(IpcCommands.VerifyPairedHosts, null, ct);
 
     public Task<Result<System.Text.Json.JsonElement>> ForgetHostAsync(ForgetHostPayload payload, CancellationToken ct = default) =>
         SendAsync<System.Text.Json.JsonElement>(IpcCommands.ForgetHost, payload, ct);

@@ -1,12 +1,9 @@
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using EtherBus.Core;
 using Wpf.Ui.Controls;
-using MessageBoxButton = System.Windows.MessageBoxButton;
-using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace EtherBus.UI;
 
@@ -15,6 +12,9 @@ public partial class MainWindow
     private void RenderOfflineCard()
     {
         _renderedSnapshot = null;
+        _pairedHosts = [];
+        _renderedSettingsPairedSignature = null;
+        RenderPairedHostsSettings();
         _hostLatencyLabels.Clear();
         panelCards.Children.Clear();
         panelCards.Children.Add(new Border
@@ -158,12 +158,90 @@ public partial class MainWindow
             foreach (var host in snap.DiscoveredHosts)
             {
                 var hostStack = new StackPanel();
-                var hdr = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                hdr.Children.Add(new System.Windows.Controls.TextBlock { Text = host.ServerIp, FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, VerticalAlignment = VerticalAlignment.Center });
+                var pairedHost = FindPairedHost(host.ServerIp);
+
+                var hdr = new Grid();
+                hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var hdrLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                hdrLeft.Children.Add(new System.Windows.Controls.TextBlock { Text = host.ServerIp, FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, VerticalAlignment = VerticalAlignment.Center });
                 var latencyPill = UiElementFactory.MakePill($"{host.LatencyMs:F1} ms", statusOk, "#142B22");
                 _hostLatencyLabels[host.ServerIp] = (System.Windows.Controls.TextBlock)latencyPill.Child;
-                hdr.Children.Add(latencyPill);
-                hdr.Children.Add(UiElementFactory.MakePill($"{host.Devices.Count} device{(host.Devices.Count == 1 ? "" : "s")}", fgSecondary, "#222632"));
+                hdrLeft.Children.Add(latencyPill);
+                hdrLeft.Children.Add(UiElementFactory.MakePill($"{host.Devices.Count} device{(host.Devices.Count == 1 ? "" : "s")}", fgSecondary, "#222632"));
+
+                var pairingPill = _pairedHostsError is not null
+                    ? UiElementFactory.MakePill("Status unknown", fgSecondary, "#222632")
+                    : pairedHost is not null
+                        ? UiElementFactory.MakePill("Paired", statusOk, "#142B22")
+                        : UiElementFactory.MakePill("Unpaired", statusWarn, "#332410");
+                pairingPill.ToolTip = _pairedHostsError is not null
+                    ? $"Pairing status could not be loaded: {_pairedHostsError}"
+                    : pairedHost is not null
+                        ? $"Paired for encrypted control · {PairingDisplay.ShortFingerprint(pairedHost.Fingerprint)}"
+                        : "Not paired for encrypted control yet";
+                hdrLeft.Children.Add(pairingPill);
+
+                Grid.SetColumn(hdrLeft, 0);
+                hdr.Children.Add(hdrLeft);
+
+                var hostIp = host.ServerIp;
+                var expectedFp = pairedHost?.Fingerprint;
+                var btnPairAction = _pairedHostsError is null && pairedHost is not null
+                    ? new Wpf.Ui.Controls.Button
+                    {
+                        Content = "Unpair",
+                        Icon = new SymbolIcon(SymbolRegular.LockOpen24),
+                        Appearance = ControlAppearance.Secondary,
+                        Height = 30,
+                        ToolTip = $"Revoke this PC on {hostIp} and remove local credentials"
+                    }
+                    : new Wpf.Ui.Controls.Button
+                    {
+                        Content = "Pair",
+                        Icon = new SymbolIcon(SymbolRegular.LockClosed24),
+                        Appearance = ControlAppearance.Primary,
+                        Height = 30,
+                        ToolTip = $"Verify fingerprint and pair with {hostIp} for encrypted control"
+                    };
+                btnPairAction.Click += async (_, _) =>
+                {
+                    if (_pairedHostsError is null && expectedFp is not null)
+                        await UnpairHostAsync(hostIp, expectedFp);
+                    else
+                        await PairHostAsync(hostIp);
+                };
+
+                var hdrActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                hdrActions.Children.Add(btnPairAction);
+
+                bool hasAttachedOnHost = snap.AttachedDevices.Any(a =>
+                    string.Equals(a.ServerIp, hostIp, StringComparison.OrdinalIgnoreCase));
+                if (!hasAttachedOnHost)
+                {
+                    var btnRemoveHost = new Wpf.Ui.Controls.Button
+                    {
+                        Icon = new SymbolIcon(SymbolRegular.Dismiss20),
+                        Appearance = ControlAppearance.Transparent,
+                        Foreground = fgSecondary,
+                        Height = 30,
+                        Width = 32,
+                        Padding = new Thickness(0),
+                        Margin = new Thickness(6, 0, 0, 0),
+                        ToolTip = $"Remove {hostIp} from Remote Hosts"
+                    };
+                    btnRemoveHost.Click += async (_, _) =>
+                    {
+                        await _ipc.RemoveHostAsync(hostIp);
+                        await RefreshSnapshotAsync();
+                    };
+                    hdrActions.Children.Add(btnRemoveHost);
+                }
+
+                Grid.SetColumn(hdrActions, 1);
+                hdr.Children.Add(hdrActions);
+
                 hostStack.Children.Add(hdr);
                 hostStack.Children.Add(new Separator { Background = border, Margin = new Thickness(0, 10, 0, 6) });
 
@@ -196,46 +274,86 @@ public partial class MainWindow
                     rowGrid.Children.Add(left);
 
                     var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                    var btnFav = new Wpf.Ui.Controls.Button
-                    {
-                        Icon = new SymbolIcon(SymbolRegular.Star20) { Filled = isFav },
-                        Appearance = ControlAppearance.Transparent,
-                        Foreground = isFav ? statusWarn : fgSecondary,
-                        ToolTip = isFav ? "Remove from Favorites" : "Save as Favorite (auto-attach during stream)",
-                        Height = 30,
-                        Width = 34,
-                        Padding = new Thickness(0),
-                        Margin = new Thickness(0, 0, 6, 0)
-                    };
-                    btnFav.Click += async (_, _) =>
-                    {
-                        if (isFav)
-                            await _ipc.RemoveFavoriteAsync(host.ServerIp, dev.BusId, dev.HardwareId);
-                        else
-                        {
-                            var saved = await _ipc.SaveFavoriteAsync(new SavedFavorite(host.ServerIp, dev.BusId, dev.Description, dev.HardwareId, dev.HostPolicy ?? FavoriteAttachPolicy.OnlyDuringStream));
-                            SetStatus(!saved.IsSuccess ? saved.ErrorMessage : saved.Value!.RemotePolicyError is { } error
-                                ? $"Favorite saved locally. Host policy: {error}" : "Favorite and host policy saved.");
-                        }
-                        await RefreshSnapshotAsync();
-                    };
-                    right.Children.Add(btnFav);
 
-                    var btnAttach = new Wpf.Ui.Controls.Button
+                    var boundSlot = GamepadSlotEditor.FindSlotForDevice(snap.Config?.GamepadSlots, host.ServerIp, dev.HardwareId);
+                    if (boundSlot is not null)
                     {
-                        Content = isAttached ? "Attached" : "Attach",
-                        Appearance = isAttached ? ControlAppearance.Secondary : ControlAppearance.Primary,
-                        IsEnabled = !isAttached,
-                        Height = 30,
-                        MinWidth = 76
-                    };
-                    btnAttach.Click += async (_, _) =>
+                        var btnSlot = new Wpf.Ui.Controls.Button
+                        {
+                            Content = $"Player {boundSlot.SlotIndex}",
+                            Icon = new SymbolIcon(SymbolRegular.Games20),
+                            Appearance = ControlAppearance.Secondary,
+                            Height = 30,
+                            ToolTip = $"Managed by Persistent Virtual Gamepad Player {boundSlot.SlotIndex} (excluded from raw USB/IP). Click to manage."
+                        };
+                        btnSlot.Click += (_, _) => NavGamepads_Click(navGamepads, new RoutedEventArgs());
+                        right.Children.Add(btnSlot);
+                    }
+                    else
                     {
-                        var res = await _ipc.AttachDeviceAsync(host.ServerIp, dev.BusId, dev.Description);
-                        SetStatus(res.IsSuccess ? $"Attached {dev.Description} ({dev.BusId})." : $"Attach failed: {res.ErrorMessage}");
-                        await RefreshSnapshotAsync();
-                    };
-                    right.Children.Add(btnAttach);
+                        if (pairedHost is not null && !isAttached && !string.IsNullOrEmpty(dev.HardwareId) &&
+                            GamepadSlotEditor.IsLikelyGamepad(dev.Description, dev.HardwareId))
+                        {
+                            var devHost = host.ServerIp;
+                            var devHw = dev.HardwareId;
+                            var devDesc = dev.Description;
+                            var btnOptIn = new Wpf.Ui.Controls.Button
+                            {
+                                Content = "Virtual Slot",
+                                Icon = new SymbolIcon(SymbolRegular.Games20),
+                                Appearance = ControlAppearance.Secondary,
+                                Height = 30,
+                                Margin = new Thickness(0, 0, 6, 0),
+                                ToolTip = "Use Persistent Virtual Gamepad mode: keeps Player 1-4 stable across controller sleep and wake"
+                            };
+                            btnOptIn.Click += async (_, _) => await OptInDeviceToGamepadSlotAsync(devHost, devHw, devDesc);
+                            right.Children.Add(btnOptIn);
+                        }
+
+                        var btnFav = new Wpf.Ui.Controls.Button
+                        {
+                            Icon = new SymbolIcon(SymbolRegular.Star20) { Filled = isFav },
+                            Appearance = ControlAppearance.Transparent,
+                            Foreground = isFav ? statusWarn : fgSecondary,
+                            ToolTip = isFav ? "Remove from USB/IP Favorites" : "Save as USB/IP Favorite (auto-attach raw USB device)",
+                            Height = 30,
+                            Width = 34,
+                            Padding = new Thickness(0),
+                            Margin = new Thickness(0, 0, 6, 0)
+                        };
+                        btnFav.Click += async (_, _) =>
+                        {
+                            if (isFav)
+                                await _ipc.RemoveFavoriteAsync(host.ServerIp, dev.BusId, dev.HardwareId);
+                            else
+                            {
+                                var saved = await _ipc.SaveFavoriteAsync(new SavedFavorite(host.ServerIp, dev.BusId, dev.Description, dev.HardwareId, dev.HostPolicy ?? FavoriteAttachPolicy.OnlyDuringStream));
+                                SetStatus(!saved.IsSuccess ? saved.ErrorMessage : saved.Value!.RemotePolicyError is { } error
+                                    ? $"Favorite saved locally. Host policy: {error}" : "Favorite and host policy saved.");
+                            }
+                            await RefreshSnapshotAsync();
+                        };
+                        right.Children.Add(btnFav);
+
+                        var btnAttach = new Wpf.Ui.Controls.Button
+                        {
+                            Content = isAttached ? "Attached" : "Attach",
+                            Appearance = isAttached ? ControlAppearance.Secondary : ControlAppearance.Primary,
+                            IsEnabled = !isAttached,
+                            Height = 30,
+                            MinWidth = 76,
+                            ToolTip = isAttached
+                                ? "Currently attached via raw USB/IP passthrough"
+                                : "Attach via raw USB/IP passthrough (forwards the physical USB device directly)"
+                        };
+                        btnAttach.Click += async (_, _) =>
+                        {
+                            var res = await _ipc.AttachDeviceAsync(host.ServerIp, dev.BusId, dev.Description);
+                            SetStatus(res.IsSuccess ? $"Attached {dev.Description} ({dev.BusId})." : $"Attach failed: {res.ErrorMessage}");
+                            await RefreshSnapshotAsync();
+                        };
+                        right.Children.Add(btnAttach);
+                    }
 
                     Grid.SetColumn(right, 1);
                     rowGrid.Children.Add(right);
@@ -268,7 +386,7 @@ public partial class MainWindow
         if (snap.Favorites.Count > 0)
         {
             var statusInfo = (Brush)FindResource("StatusInfo");
-            panelCards.Children.Add(UiElementFactory.MakeSectionHeader($"SAVED FAVORITES ({snap.Favorites.Count})", statusWarn));
+            panelCards.Children.Add(UiElementFactory.MakeSectionHeader($"USB/IP FAVORITES ({snap.Favorites.Count})", statusWarn));
             foreach (var fav in snap.Favorites)
             {
                 var fGrid = new Grid();
@@ -390,73 +508,124 @@ public partial class MainWindow
         await RefreshSnapshotAsync();
     }
 
-    private async void BtnPairHost_Click(object sender, RoutedEventArgs e)
+    private PairedHost? FindPairedHost(string serverIp) =>
+        _pairedHosts.FirstOrDefault(p =>
+            p.Hosts.Any(h => string.Equals(h, serverIp, StringComparison.OrdinalIgnoreCase)));
+
+    private async Task<bool> PairHostAsync(string rawHost)
     {
-        var host = txtHostIp.Text.Trim();
-        SetStatus("Reading the host's TLS fingerprint...");
-        var identity = await _ipc.InspectControlIdentityAsync(host, _windowLifetime.Token);
-        if (!identity.IsSuccess) { SetStatus(identity.ErrorMessage); return; }
-        var fingerprint = identity.Value!.Fingerprint;
-        var formatted = string.Join(" ", fingerprint.Chunk(8).Select(chars => new string(chars)));
-        if (System.Windows.MessageBox.Show(this,
-            $"On Android, open Settings > Pair a PC.\n\nCompare the ENTIRE fingerprint:\n\n{formatted}\n\nDoes it match the Android screen? Continue only on a trusted connection.",
-            "Confirm host identity", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        if (_closing || _pairingOperationActive) return false;
+        var host = rawHost.Trim();
+        var validated = DeviceLifecycleEngine.ValidateHostAddress(host);
+        if (!validated.IsSuccess)
         {
-            SetStatus("Pairing cancelled.");
-            return;
+            SetStatus($"Enter a valid host IP or hostname to pair. ({validated.ErrorMessage})");
+            return false;
         }
-        var code = PromptPairingCode();
-        if (code is null) return;
-        var paired = await _ipc.PairHostAsync(new(host, fingerprint, code), _windowLifetime.Token);
-        SetStatus(paired.IsSuccess ? "Host paired. Gamepad leases will synchronize automatically." : paired.ErrorMessage);
+        host = validated.Value!;
+
+        _pairingOperationActive = true;
+        try
+        {
+            var ct = _windowLifetime.Token;
+            SetStatus($"Reading TLS fingerprint from {host}...");
+            var identity = await _ipc.InspectControlIdentityAsync(host, ct);
+            if (_closing) return false;
+            if (!identity.IsSuccess)
+            {
+                SetStatus($"Could not read fingerprint from {host}: {identity.ErrorMessage}");
+                return false;
+            }
+
+            var fingerprint = identity.Value!.Fingerprint;
+            var dialog = new PairHostDialog(
+                this,
+                host,
+                fingerprint,
+                (code, submitCt) => _ipc.PairHostAsync(new PairHostPayload(host, fingerprint, code), submitCt));
+
+            if (dialog.ShowDialog() != true)
+            {
+                SetStatus("Pairing cancelled.");
+                await RefreshSnapshotAsync();
+                return false;
+            }
+
+            SetStatus($"Paired with {host} ({PairingDisplay.ShortFingerprint(fingerprint)}). Gamepad leases will synchronize automatically.");
+            await RefreshSnapshotAsync();
+            return true;
+        }
+        finally
+        {
+            _pairingOperationActive = false;
+        }
     }
 
-    private string? PromptPairingCode()
+    private async Task UnpairHostAsync(string rawHost, string? expectedFingerprint = null)
     {
-        var input = new System.Windows.Controls.PasswordBox { MaxLength = 6, Margin = new Thickness(0, 12, 0, 12) };
-        var error = new System.Windows.Controls.TextBlock();
-        var confirm = new System.Windows.Controls.Button { Content = "Pair", IsDefault = true, MinWidth = 90 };
-        var cancel = new System.Windows.Controls.Button { Content = "Cancel", IsCancel = true, MinWidth = 90, Margin = new Thickness(8, 0, 0, 0) };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        buttons.Children.Add(confirm);
-        buttons.Children.Add(cancel);
-        var panel = new StackPanel { Margin = new Thickness(20) };
-        panel.Children.Add(new System.Windows.Controls.TextBlock { Text = "Enter the six-digit code shown on Android." });
-        panel.Children.Add(input);
-        panel.Children.Add(error);
-        panel.Children.Add(buttons);
-        var dialog = new Window
-        {
-            Owner = this,
-            Title = "Pair host",
-            Width = 420,
-            SizeToContent = SizeToContent.Height,
-            ResizeMode = ResizeMode.NoResize,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = panel,
-            Background = (Brush)FindResource("BgPanel"),
-            Foreground = (Brush)FindResource("FgPrimary")
-        };
-        confirm.Click += (_, _) =>
-        {
-            if (Regex.IsMatch(input.Password, "^[0-9]{6}$")) dialog.DialogResult = true;
-            else error.Text = "Enter exactly six digits.";
-        };
-        dialog.Loaded += (_, _) => input.Focus();
-        return dialog.ShowDialog() == true ? input.Password : null;
-    }
+        if (_closing || _pairingOperationActive) return;
+        var host = rawHost.Trim();
+        if (string.IsNullOrWhiteSpace(host))
+            return;
 
-    private async void BtnForgetHost_Click(object sender, RoutedEventArgs e)
-    {
-        var host = txtHostIp.Text.Trim();
-        if (System.Windows.MessageBox.Show(this, "Revoke this PC on the host and remove its local pairing?",
-            "Unpair host", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-        var result = await _ipc.ForgetHostAsync(new(host), _windowLifetime.Token);
-        if (!result.IsSuccess && System.Windows.MessageBox.Show(this,
-            $"{result.ErrorMessage}\n\nRevoke this PC in Android Settings. Remove only the local credentials now?",
-            "Host could not be unpaired", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes)
-            result = await _ipc.ForgetHostAsync(new(host, LocalOnly: true), _windowLifetime.Token);
-        SetStatus(result.IsSuccess ? "Local pairing removed." : result.ErrorMessage);
+        _pairingOperationActive = true;
+        try
+        {
+            var ct = _windowLifetime.Token;
+            if (!string.IsNullOrWhiteSpace(expectedFingerprint))
+            {
+                var latest = await _ipc.ListPairedHostsAsync(ct);
+                if (_closing) return;
+                if (!latest.IsSuccess)
+                {
+                    _pairedHostsError = latest.ErrorMessage;
+                    SetStatus($"Could not verify paired hosts before unpairing: {latest.ErrorMessage}");
+                    RenderPairedHostsSettings();
+                    return;
+                }
+                _pairedHosts = latest.Value!;
+                _pairedHostsError = null;
+                var currentMatch = FindPairedHost(host);
+                if (currentMatch is null || !string.Equals(currentMatch.Fingerprint, expectedFingerprint, StringComparison.OrdinalIgnoreCase))
+                {
+                    SetStatus($"Pairing for {host} changed before unpair was confirmed. Refreshing list.");
+                    await RefreshSnapshotAsync();
+                    return;
+                }
+            }
+
+            if (!ConfirmDialog.Show(
+                this,
+                "Unpair Host",
+                $"Revoke this PC on {host} and remove its local pairing credentials?",
+                SymbolRegular.LockOpen24,
+                "Unpair",
+                ControlAppearance.Danger))
+            {
+                return;
+            }
+
+            var result = await _ipc.ForgetHostAsync(new ForgetHostPayload(host), ct);
+            if (_closing) return;
+            if (!result.IsSuccess && ConfirmDialog.Show(
+                this,
+                "Host Unreachable",
+                $"{result.ErrorMessage}\n\nRevoke this PC in Android Settings when the host is back online. Remove only the local credentials from this PC now?",
+                SymbolRegular.Warning24,
+                "Remove Locally",
+                ControlAppearance.Danger))
+            {
+                result = await _ipc.ForgetHostAsync(new ForgetHostPayload(host, LocalOnly: true), ct);
+                if (_closing) return;
+            }
+
+            SetStatus(result.IsSuccess ? $"Local pairing removed for {host}." : result.ErrorMessage);
+            await RefreshSnapshotAsync();
+        }
+        finally
+        {
+            _pairingOperationActive = false;
+        }
     }
 
     private void TxtHostIp_KeyDown(object sender, KeyEventArgs e)
@@ -464,5 +633,6 @@ public partial class MainWindow
         if (e.Key == Key.Enter) BtnQueryHost_Click(sender, e);
     }
 
-    private async void BtnRefresh_Click(object sender, RoutedEventArgs e) => await RefreshSnapshotAsync();
+    private async void BtnRefresh_Click(object sender, RoutedEventArgs e) =>
+        await RefreshSnapshotAsync(verifyPairedHosts: true);
 }
