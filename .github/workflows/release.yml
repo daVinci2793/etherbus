@@ -168,7 +168,7 @@ jobs:
           Copy-Item -Path $dllPath -Destination ".tools\hidmaestro\HIDMaestro.Core.dll" -Force
           Write-Host "Verified HIDMaestro.Core.dll SHA-256: $actualDllSha"
 
-      - name: Publish ReadyToRun Windows binaries, portable ZIP, and WiX v5 MSI
+      - name: Publish ReadyToRun Windows binaries, portable ZIP, WiX v5 MSI, and Burn Setup EXE
         shell: pwsh
         env:
           REL_VER: ${{ needs.resolve-release.outputs.version }}
@@ -184,7 +184,7 @@ jobs:
           dotnet publish windows/src/EtherBus.UI/EtherBus.UI.csproj -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true -p:DebugType=None -p:DebugSymbols=false -p:Version=$ver -o $out --nologo
 
-          foreach ($f in @("usbip.exe", "libusbip.dll", "resources.dll", "devnode.exe", "usb.ids")) {
+          foreach ($f in @("usbip.exe", "libusbip.dll", "resources.dll", "usb.ids")) {
             $src = Join-Path "windows\vendor\usbip-win2" $f
             if (-not (Test-Path $src)) { throw "Missing required runtime asset: $src" }
             Copy-Item $src $out -Force
@@ -203,12 +203,20 @@ jobs:
           if (-not (Test-Path $msiSrc)) { throw "Expected WiX v5 MSI at $msiSrc" }
           Copy-Item $msiSrc "dist\" -Force
 
+          $msiAbs = (Resolve-Path "dist\EtherBus-v$ver-win-x64.msi").Path
+          dotnet build packaging/windows-bundle/EtherBus.Bundle.wixproj -c Release `
+            -p:EtherBusVersion=$ver -p:MsiPath="$msiAbs" --nologo
+          $exeSrc = "packaging\windows-bundle\bin\Release\EtherBus-v$ver-win-x64-Setup.exe"
+          if (-not (Test-Path $exeSrc)) { throw "Expected WiX v5 Burn Setup EXE at $exeSrc" }
+          Copy-Item $exeSrc "dist\" -Force
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-artifacts
           path: |
             dist/EtherBus-v*-win-x64-portable.zip
             dist/EtherBus-v*-win-x64.msi
+            dist/EtherBus-v*-win-x64-Setup.exe
           if-no-files-found: error
 
   verify-linux:

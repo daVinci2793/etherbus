@@ -16,7 +16,7 @@ EtherBus shares physical USB peripherals across a local network using standard U
 
 | Platform | Role | Backends / Drivers | Packaging |
 | --- | --- | --- | --- |
-| **Windows 11 (x64)** | USB/IP Client + Persistent Gamepads | `usbip-win2` VHCI + `HIDMaestro` (UMDF2) | WiX v5 `.msi`, Portable `.zip` |
+| **Windows 11 (x64)** | USB/IP Client + Persistent Gamepads | `usbip-win2` VHCI + `HIDMaestro` (UMDF2) | WiX v5 `Setup.exe`, `.msi`, Portable `.zip` |
 | **Linux (x64 / arm64)** | USB/IP Client + Persistent Gamepads | Kernel `vhci_hcd` + `/dev/uinput` | Debian `.deb` (`systemd`), Docker |
 | **Android TV / Shield** | USB/IP Host + UDP XInput Producer | Native `usbfs` JNI + Direct `UsbManager` | Signed R8 Release `.apk` |
 
@@ -28,17 +28,20 @@ tracked in [Audit remediation](docs/AUDIT-REMEDIATION.md).
 ## Install
 
 ```powershell
-# Windows: silent MSI install (registers Session 0 EtherBusService, Firewall rule, and Start Menu shortcut)
-msiexec /i EtherBus-v1.2.2-win-x64.msi /qn /norestart
+# Windows (recommended): interactive or quiet bootstrapper (auto-installs VC++ x64 if missing)
+.\EtherBus-v2.0.0-win-x64-Setup.exe /install /quiet /norestart
+
+# Windows (WinGet / enterprise GPO): standalone MSI (requires VC++ 2015-2022 x64 14.40+)
+msiexec /i EtherBus-v2.0.0-win-x64.msi /qn /norestart
 ```
 
 ```bash
 # Linux (Debian, Ubuntu, Raspberry Pi OS; use the arm64 package on Pi/SBC; requires dotnet-runtime-10.0)
-sudo apt update && sudo apt install ./etherbus-service_1.2.2-1_amd64.deb usbip
+sudo apt update && sudo apt install ./etherbus-service_2.0.0-1_amd64.deb usbip
 ```
 
 - **Linux prerequisites and upgrades**: Follow the distribution-specific runtime feed and state migration guidance in [Linux operation](docs/LINUX.md).
-- **Windows prerequisites and servicing**: Requires Microsoft Visual C++ 2015-2022 Redistributable (x64) (`winget install Microsoft.VCRedist.2015+.x64`) for `usbip-win2`. MSI owns installation, repair and removal. See [Packaging](docs/PACKAGING.md) for portable-script wrappers, routed-peer firewall scope and legacy migration.
+- **Windows prerequisites and servicing**: `EtherBus-Setup.exe` automatically installs Microsoft Visual C++ 2015-2022 Redistributable (x64) when needed for `usbip-win2` and installs `EtherBus.msi`. Standalone MSI users can pre-install via `winget install Microsoft.VCRedist.2015+.x64`. See [Packaging](docs/PACKAGING.md) for routed-peer firewall scope, script wrappers, and legacy migration.
 - **NVIDIA Shield / Android TV**: Download the release APK (`com.etherbus.android`) from GitHub Releases or track releases in Obtainium.
 
 ## Architecture
@@ -57,6 +60,7 @@ sudo apt update && sudo apt install ./etherbus-service_1.2.2-1_amd64.deb usbip
 .\dev.ps1 style-fix         # Apply the repository's .NET and Kotlin formatters
 .\dev.ps1 win-publish       # Build ReadyToRun Windows release + portable ZIP
 .\dev.ps1 win-msi           # Build WinGet-compliant WiX v5 MSI installer
+.\dev.ps1 win-bundle        # Build WiX v5 Burn Setup.exe bootstrapper (auto-chains VC++ x64)
 .\dev.ps1 android-publish   # Build R8-minified Android Release APK
 .\dev.ps1 linux-docker-test # Build and smoke-test EtherBus.Service in Linux Docker
 ```

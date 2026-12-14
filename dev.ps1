@@ -5,7 +5,7 @@ Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "android-test", "android-build", "android-publish", "test-all", "style-check", "style-fix", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
+    [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "win-bundle", "android-test", "android-build", "android-publish", "test-all", "style-check", "style-fix", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
     [string]$Task = "test-all",
     [string]$ShieldIp = ""
 )
@@ -87,7 +87,7 @@ function Invoke-WinPublish {
 
     # Copy verified usbip-win2 runtime binaries and drivers
     $vendor = Join-Path $Root "windows\vendor\usbip-win2"
-    foreach ($f in @("usbip.exe", "libusbip.dll", "resources.dll", "devnode.exe", "usb.ids")) {
+    foreach ($f in @("usbip.exe", "libusbip.dll", "resources.dll", "usb.ids")) {
         Copy-Item (Join-Path $vendor $f) $distDir -Force
     }
     Copy-Item (Join-Path $vendor "drivers\*") (Join-Path $distDir "drivers") -Force
@@ -245,6 +245,25 @@ function Invoke-WinMsi {
     Write-Host "Published WiX v5 MSI : $msiDst ($sizeMb MB)" -ForegroundColor Green
 }
 
+function Invoke-WinBundle {
+    $propsXml = [xml](Get-Content (Join-Path $Root "windows\Directory.Build.props"))
+    $ver = ($propsXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
+    if (-not $ver) { throw "Missing release version in windows\Directory.Build.props" }
+    Invoke-WinMsi
+    $msiPath = Join-Path $Root "dist\EtherBus-v$ver-win-x64.msi"
+
+    Write-Host "=== [Windows] Building WiX v5 Burn Setup Bootstrapper (v$ver) ===" -ForegroundColor Cyan
+    $bundleProj = Join-Path $Root "packaging\windows-bundle\EtherBus.Bundle.wixproj"
+    dotnet build $bundleProj -c Release "-p:EtherBusVersion=$ver" "-p:MsiPath=$msiPath" --nologo
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    $exeSrc = Join-Path $Root "packaging\windows-bundle\bin\Release\EtherBus-v$ver-win-x64-Setup.exe"
+    $exeDst = Join-Path $Root "dist\EtherBus-v$ver-win-x64-Setup.exe"
+    Copy-Item $exeSrc $exeDst -Force
+    $sizeMb = [math]::Round((Get-Item $exeDst).Length / 1MB, 2)
+    Write-Host "Published WiX v5 Burn Setup : $exeDst ($sizeMb MB)" -ForegroundColor Green
+}
+
 $previousEnvironment = @{}
 foreach ($name in @("PATH", "JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ADB")) {
     $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
@@ -256,6 +275,7 @@ switch ($Task) {
     "win-build"         { Invoke-WinBuild }
     "win-publish"       { Invoke-WinPublish }
     "win-msi"           { Invoke-WinMsi }
+    "win-bundle"        { Invoke-WinBundle }
     "android-test"      { Invoke-AndroidTest }
     "android-build"     { Invoke-AndroidBuild }
     "android-publish"   { Invoke-AndroidPublish }

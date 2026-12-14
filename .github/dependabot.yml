@@ -12,6 +12,7 @@ updates:
       - /windows
       - /packaging/windows
       - /packaging/windows/CustomActions
+      - /packaging/windows-bundle
     schedule:
       interval: weekly
     groups:

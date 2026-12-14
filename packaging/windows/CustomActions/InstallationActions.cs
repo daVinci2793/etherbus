@@ -164,7 +164,6 @@ public static class InstallationActions
 
             var pinnedArtifacts = new[]
             {
-                new PinnedArtifact(Path.Combine(directory, "devnode.exe"), session.CustomActionData["DevNodeHash"], "devnode.exe"),
                 new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.inf"), session.CustomActionData["UdeInfHash"], "drivers\\usbip2_ude.inf"),
                 new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.sys"), session.CustomActionData["UdeSysHash"], "drivers\\usbip2_ude.sys"),
                 new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.cat"), session.CustomActionData["UdeCatHash"], "drivers\\usbip2_ude.cat")

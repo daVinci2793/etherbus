@@ -1,0 +1,74 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Bundle Name="EtherBus"
+          Version="$(var.ProductVersion)"
+          Manufacturer="EtherBus Contributors"
+          UpgradeCode="7A9F4D2E-8B15-4E63-9C41-3D8E6F2A9014"
+          IconSourceFile="..\..\windows\src\EtherBus.UI\Assets\etherbus.ico"
+          AboutUrl="https://github.com/daVinci2793/etherbus"
+          HelpUrl="https://github.com/daVinci2793/etherbus/issues"
+          DisableModify="yes"
+          Condition="VersionNT64 &gt;= v10.0">
+
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="rtfLargeLicense"
+                                              LicenseFile="..\windows\LICENSE.rtf"
+                                              ShowVersion="yes"
+                                              SuppressOptionsUI="yes" />
+    </BootstrapperApplication>
+
+    <Variable Name="ETHERBUS_FIREWALL_REMOTE_ADDRESSES"
+              Type="string"
+              Value=""
+              bal:Overridable="yes" />
+
+    <util:RegistrySearch Id="VcRedistX64InstalledSearch"
+                         Root="HKLM"
+                         Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+                         Value="Installed"
+                         Result="value"
+                         Bitness="always64"
+                         Variable="VcRedistX64Installed" />
+
+    <util:FileSearch Id="VcRedistAtomicWaitSearch"
+                     Path="[System64Folder]msvcp140_atomic_wait.dll"
+                     Result="version"
+                     DisableFileRedirection="yes"
+                     Variable="VcRedistAtomicWaitVersion" />
+
+    <Chain>
+      <ExePackage Id="VcRedistX64"
+                  DisplayName="Microsoft Visual C++ 2015-2022 Redistributable (x64)"
+                  PerMachine="yes"
+                  Permanent="yes"
+                  Vital="yes"
+                  DetectCondition="VcRedistX64Installed = 1 AND VcRedistAtomicWaitVersion &gt;= v14.40.0.0"
+                  InstallArguments="/install /quiet /norestart">
+        <ExePackagePayload Name="VC_redist.x64.exe"
+                           DownloadUrl="https://download.visualstudio.microsoft.com/download/pr/c1bd4f2c-3672-468e-8480-7ed419dbb641/90E48ADE404E4576D023ABFA374F323555F233982A8805EA9AC63DCA9491A16B/VC_redist.x64.exe"
+                           Hash="3DECE58F72DDCB2574C33BD4CC41FDE8B4304C5BC0A9E6A0CF9EB9E095A389F5659462475AB366A6D8A6820999FD5F03AB17F865C921C481632B236A05EE5B35"
+                           Size="18779992"
+                           Version="14.51.36231.0"
+                           ProductName="Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.51.36231"
+                           Description="Microsoft Visual C++ 2015-2022 Redistributable (x64) - 14.51.36231" />
+        <ExitCode Value="0" Behavior="success" />
+        <ExitCode Value="1638" Behavior="success" />
+        <ExitCode Value="3010" Behavior="scheduleReboot" />
+        <ExitCode Value="1641" Behavior="forceReboot" />
+      </ExePackage>
+
+      <MsiPackage Id="EtherBusMsi"
+                  DisplayName="EtherBus"
+                  SourceFile="$(var.MsiPath)"
+                  Compressed="yes"
+                  Vital="yes"
+                  ForcePerMachine="yes">
+        <MsiProperty Name="ETHERBUS_FIREWALL_REMOTE_ADDRESSES"
+                     Value="[ETHERBUS_FIREWALL_REMOTE_ADDRESSES]" />
+      </MsiPackage>
+    </Chain>
+
+  </Bundle>
+</Wix>

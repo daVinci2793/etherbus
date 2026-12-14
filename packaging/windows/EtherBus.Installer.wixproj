@@ -20,9 +20,6 @@
     <GetFileHash Files="$(PublishDir)\EtherBus.Service.exe" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="ServiceHash" />
     </GetFileHash>
-    <GetFileHash Files="$(PublishDir)\devnode.exe" Algorithm="SHA256">
-      <Output TaskParameter="Hash" PropertyName="DevNodeHash" />
-    </GetFileHash>
     <GetFileHash Files="$(PublishDir)\drivers\usbip2_ude.inf" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="UdeInfHash" />
     </GetFileHash>
@@ -33,7 +30,7 @@
       <Output TaskParameter="Hash" PropertyName="UdeCatHash" />
     </GetFileHash>
     <PropertyGroup>
-      <DefineConstants>$(DefineConstants);ServiceHash=$(ServiceHash);DevNodeHash=$(DevNodeHash);UdeInfHash=$(UdeInfHash);UdeSysHash=$(UdeSysHash);UdeCatHash=$(UdeCatHash)</DefineConstants>
+      <DefineConstants>$(DefineConstants);ServiceHash=$(ServiceHash);UdeInfHash=$(UdeInfHash);UdeSysHash=$(UdeSysHash);UdeCatHash=$(UdeCatHash)</DefineConstants>
     </PropertyGroup>
   </Target>
 </Project>
