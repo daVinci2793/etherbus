@@ -11,8 +11,6 @@ public class WindowsInstallationTests
     [InlineData(DriverSetupTool.PnpUtil, 259, "", true, false)]
     [InlineData(DriverSetupTool.PnpUtil, 3010, "", true, true)]
     [InlineData(DriverSetupTool.PnpUtil, 5, "", false, false)]
-    [InlineData(DriverSetupTool.Devnode, 0, "Reboot is required to finish setup.", true, true)]
-    [InlineData(DriverSetupTool.Devnode, 1, "", false, false)]
     public void DriverResults_DistinguishStagingRebootAndFailure(
         DriverSetupTool tool, int exitCode, string output, bool success, bool reboot)
     {
@@ -20,6 +18,38 @@ public class WindowsInstallationTests
         Assert.Equal(success, result.IsSuccess);
         if (success) Assert.Equal(reboot, result.Value);
         else Assert.Contains("tool diagnostic", result.ErrorMessage);
+    }
+
+    [Fact]
+    public void BuildHardwareIdMultiSzBytes_EncodesDoubleNullTerminatedUtf16AndRejectsInvalidInputs()
+    {
+        var valid = WindowsInstallationPolicy.BuildHardwareIdMultiSzBytes(@"ROOT\USBIP_WIN2\UDE");
+        Assert.True(valid.IsSuccess);
+        var bytes = valid.Value!;
+        Assert.Equal((@"ROOT\USBIP_WIN2\UDE".Length + 2) * 2, bytes.Length);
+        // Must end with two UTF-16LE null code units (00 00 00 00).
+        Assert.Equal(0, bytes[^1]);
+        Assert.Equal(0, bytes[^2]);
+        Assert.Equal(0, bytes[^3]);
+        Assert.Equal(0, bytes[^4]);
+
+        Assert.False(WindowsInstallationPolicy.BuildHardwareIdMultiSzBytes(null).IsSuccess);
+        Assert.False(WindowsInstallationPolicy.BuildHardwareIdMultiSzBytes("   ").IsSuccess);
+        Assert.False(WindowsInstallationPolicy.BuildHardwareIdMultiSzBytes("ROOT\\BAD\0ID").IsSuccess);
+        Assert.False(WindowsInstallationPolicy.BuildHardwareIdMultiSzBytes(new string('A', WindowsInstallationPolicy.MaxDeviceIdLength)).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData(true, 0, false, true, false)]
+    [InlineData(true, 0, true, true, true)]
+    [InlineData(false, 5, false, false, false)]
+    public void SetupApiDriverResult_MapsSuccessRebootAndWin32Failure(
+        bool succeeded, int win32Error, bool rebootRequired, bool expectSuccess, bool expectReboot)
+    {
+        var result = WindowsInstallationPolicy.InterpretSetupApiDriverResult(succeeded, win32Error, rebootRequired);
+        Assert.Equal(expectSuccess, result.IsSuccess);
+        if (expectSuccess) Assert.Equal(expectReboot, result.Value);
+        else Assert.Contains("0x00000005", result.ErrorMessage);
     }
 
     [Theory]

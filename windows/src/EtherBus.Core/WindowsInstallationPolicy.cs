@@ -1,6 +1,8 @@
+using System.Text;
+
 namespace EtherBus.Core;
 
-public enum DriverSetupTool { PnpUtil, Devnode }
+public enum DriverSetupTool { PnpUtil }
 
 public sealed record DirectoryAccessEntry(string Sid, bool IsAllow, uint AccessMask, bool IsInheritOnly);
 
@@ -17,21 +19,46 @@ public static class WindowsInstallationPolicy
     // | DELETE | WRITE_DAC | WRITE_OWNER | MAXIMUM_ALLOWED | GENERIC_ALL | GENERIC_WRITE
     public const uint NonAdminForbiddenWriteMask = 0x520D0156u;
 
+    // MAX_DEVICE_ID_LEN (cfgmgr32.h) = 200 UTF-16 code units including null terminator.
+    public const int MaxDeviceIdLength = 200;
+
     public static Result<bool> InterpretDriverResult(DriverSetupTool tool, int exitCode, string output, string error)
     {
         var success = tool switch
         {
             DriverSetupTool.PnpUtil => exitCode is 0 or 259 or 3010,
-            DriverSetupTool.Devnode => exitCode == 0,
             _ => false
         };
         if (!success)
             return Result<bool>.Fail("DRIVER_INSTALL_ERROR",
                 $"{tool} exited with {exitCode}: {(string.IsNullOrWhiteSpace(error) ? output : error)}");
 
-        // Bundled devnode 0.9.8.1 reports reboot through this message, not its exit code.
-        return Result<bool>.Ok(exitCode == 3010 ||
-            (tool == DriverSetupTool.Devnode && output.Contains("Reboot is required to finish setup.", StringComparison.Ordinal)));
+        return Result<bool>.Ok(exitCode == 3010);
+    }
+
+    public static Result<byte[]> BuildHardwareIdMultiSzBytes(string? hardwareId)
+    {
+        if (string.IsNullOrWhiteSpace(hardwareId))
+            return Result<byte[]>.Fail("INVALID_HARDWARE_ID", "Hardware ID must be non-empty.");
+
+        if (hardwareId.Contains('\0', StringComparison.Ordinal))
+            return Result<byte[]>.Fail("INVALID_HARDWARE_ID", "Hardware ID must not contain null characters.");
+
+        if (hardwareId.Length >= MaxDeviceIdLength)
+            return Result<byte[]>.Fail("INVALID_HARDWARE_ID",
+                $"Hardware ID length ({hardwareId.Length}) must be less than {MaxDeviceIdLength} characters.");
+
+        // REG_MULTI_SZ requires UTF-16LE with a double null terminator (\0\0).
+        return Result<byte[]>.Ok(Encoding.Unicode.GetBytes(hardwareId + "\0\0"));
+    }
+
+    public static Result<bool> InterpretSetupApiDriverResult(bool succeeded, int win32Error, bool rebootRequired)
+    {
+        if (succeeded)
+            return Result<bool>.Ok(rebootRequired);
+
+        return Result<bool>.Fail("DRIVER_INSTALL_ERROR",
+            $"UpdateDriverForPlugAndPlayDevices failed with Win32 error {win32Error} (0x{unchecked((uint)win32Error):X8}).");
     }
 
     public static Result<int> SelectServiceStartType(int? requested, int? existing)

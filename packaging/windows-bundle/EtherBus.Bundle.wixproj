@@ -1,0 +1,16 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <Import Project="..\..\windows\Directory.Build.props" />
+  <PropertyGroup>
+    <OutputType>Bundle</OutputType>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <EtherBusVersion Condition="'$(EtherBusVersion)' == ''">$(Version)</EtherBusVersion>
+    <MsiPath Condition="'$(MsiPath)' == ''">$(MSBuildThisFileDirectory)..\..\dist\EtherBus-v$(EtherBusVersion)-win-x64.msi</MsiPath>
+    <OutputName>EtherBus-v$(EtherBusVersion)-win-x64-Setup</OutputName>
+    <DefineConstants>MsiPath=$(MsiPath);ProductVersion=$(EtherBusVersion)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Bal.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.Util.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

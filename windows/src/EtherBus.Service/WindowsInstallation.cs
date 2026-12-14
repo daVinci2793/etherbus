@@ -204,13 +204,11 @@ internal static class WindowsInstallation
         var driversDirectory = Path.Combine(directory, "drivers");
         ValidateProtectedDirectory(driversDirectory);
 
-        var devnodePath = Path.Combine(directory, "devnode.exe");
         var infPath = Path.Combine(driversDirectory, "usbip2_ude.inf");
         var sysPath = Path.Combine(driversDirectory, "usbip2_ude.sys");
         var catPath = Path.Combine(driversDirectory, "usbip2_ude.cat");
 
-        // Hold read-only handles across hash verification and execution to close TOCTOU.
-        using var devnodeHandle = OpenVerifiedArtifact(devnodePath, "devnode.exe", expectedHashes);
+        // Hold read-only handles across hash verification and installation to close TOCTOU.
         using var infHandle = OpenVerifiedArtifact(infPath, "usbip2_ude.inf", expectedHashes);
         using var sysHandle = OpenVerifiedArtifact(sysPath, "usbip2_ude.sys", expectedHashes);
         using var catHandle = OpenVerifiedArtifact(catPath, "usbip2_ude.cat", expectedHashes);
@@ -221,13 +219,88 @@ internal static class WindowsInstallation
         var reboot = staged.Value;
         if (!HubExists())
         {
-            var installed = await RunDriverToolAsync(DriverSetupTool.Devnode,
-                devnodePath, ["install", infPath, HubHardwareId], directory, ct).ConfigureAwait(false);
-            if (!installed.IsSuccess) throw new InvalidOperationException(installed.ErrorMessage);
-            reboot |= installed.Value;
+            reboot |= InstallRootHubDevice(infPath, HubHardwareId);
             if (!HubExists()) throw new InvalidOperationException("The USB/IP root device was not created.");
         }
         return reboot ? 3010 : 0;
+    }
+
+    internal static unsafe bool InstallRootHubDevice(string infPath, string hardwareId)
+    {
+        var hwIdBytes = WindowsInstallationPolicy.BuildHardwareIdMultiSzBytes(hardwareId);
+        if (!hwIdBytes.IsSuccess)
+            throw new ArgumentException(hwIdBytes.ErrorMessage, nameof(hardwareId));
+
+        Guid classGuid = default;
+        Span<char> className = stackalloc char[(int)PInvoke.MAX_CLASS_NAME_LEN];
+        Check(PInvoke.SetupDiGetINFClass(infPath, out classGuid, className, out _));
+        var classNameEnd = className.IndexOf('\0');
+        var resolvedClassName = (classNameEnd >= 0 ? className[..classNameEnd] : className).ToString();
+
+        using var devInfoSet = PInvoke.SetupDiCreateDeviceInfoList(classGuid, HWND.Null);
+        if (devInfoSet.IsInvalid) throw new Win32Exception(Marshal.GetLastPInvokeError());
+
+        var devInfoData = new SP_DEVINFO_DATA { cbSize = (uint)sizeof(SP_DEVINFO_DATA) };
+        Check(PInvoke.SetupDiCreateDeviceInfo(
+            devInfoSet,
+            resolvedClassName,
+            classGuid,
+            null,
+            HWND.Null,
+            SETUP_DI_DEVICE_CREATION_FLAGS.DICD_GENERATE_ID,
+            ref devInfoData));
+
+        Check(PInvoke.SetupDiSetDeviceRegistryProperty(
+            devInfoSet,
+            ref devInfoData,
+            SETUP_DI_REGISTRY_PROPERTY.SPDRP_HARDWAREID,
+            hwIdBytes.Value!));
+
+        Check(PInvoke.SetupDiCallClassInstaller(DI_FUNCTION.DIF_REGISTERDEVICE, devInfoSet, devInfoData));
+
+        var registered = true;
+        try
+        {
+            var rebootRequired = QueryDeviceInstallRebootRequired(devInfoSet, devInfoData);
+
+            var updated = PInvoke.UpdateDriverForPlugAndPlayDevices(
+                HWND.Null,
+                hardwareId,
+                infPath,
+                UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS.INSTALLFLAG_FORCE |
+                UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS.INSTALLFLAG_NONINTERACTIVE,
+                out var driverReboot);
+            var updateError = updated ? 0 : Marshal.GetLastPInvokeError();
+
+            var interpreted = WindowsInstallationPolicy.InterpretSetupApiDriverResult(updated, updateError, driverReboot);
+            if (!interpreted.IsSuccess)
+                throw new InvalidOperationException(interpreted.ErrorMessage);
+
+            registered = false;
+            return rebootRequired || interpreted.Value;
+        }
+        catch
+        {
+            if (registered)
+            {
+                // Clean up the newly registered phantom devnode so failed driver binding never leaves an Unknown Device.
+                _ = PInvoke.SetupDiCallClassInstaller(DI_FUNCTION.DIF_REMOVE, devInfoSet, devInfoData);
+            }
+            throw;
+        }
+    }
+
+    private static bool QueryDeviceInstallRebootRequired(
+        SetupDiDestroyDeviceInfoListSafeHandle devInfoSet,
+        in SP_DEVINFO_DATA devInfoData)
+    {
+        var installParams = new SP_DEVINSTALL_PARAMS_W { cbSize = (uint)Marshal.SizeOf<SP_DEVINSTALL_PARAMS_W>() };
+        if (!PInvoke.SetupDiGetDeviceInstallParams(devInfoSet, devInfoData, ref installParams))
+            return false;
+
+        const SETUP_DI_DEVICE_INSTALL_FLAGS rebootMask =
+            SETUP_DI_DEVICE_INSTALL_FLAGS.DI_NEEDREBOOT | SETUP_DI_DEVICE_INSTALL_FLAGS.DI_NEEDRESTART;
+        return (installParams.Flags & rebootMask) != 0;
     }
 
     private static FileStream OpenVerifiedArtifact(

@@ -4,19 +4,23 @@ MSI owns Windows installation and servicing. Debian packages own Linux service
 integration. Build checks and target-machine acceptance are tracked separately in
 [Audit remediation](AUDIT-REMEDIATION.md).
 
-## 1. Windows Installer (WiX v5 `.msi`, WinGet-Ready)
+## 1. Windows Installer (WiX v5 Burn `Setup.exe` + `.msi`, WinGet-Ready)
 
-- **Project**: `packaging/windows/EtherBus.Installer.wixproj` + `Package.wxs` (`WixToolset.Sdk` 5.0.2, `WixToolset.Firewall.wixext`, `WixToolset.UI.wixext`).
+- **Projects**:
+  - Standalone MSI: `packaging/windows/EtherBus.Installer.wixproj` + `Package.wxs` (`WixToolset.Sdk` 5.0.2, `WixToolset.Firewall.wixext`, `WixToolset.UI.wixext`, `WixToolset.Util.wixext`).
+  - Interactive Burn Bootstrapper: `packaging/windows-bundle/EtherBus.Bundle.wixproj` + `Bundle.wxs` (`WixToolset.Bal.wixext`, `WixToolset.Util.wixext`, native x64).
 - **Build locally**:
 
   ```powershell
   .\dev.ps1 win-publish
   .\dev.ps1 win-msi
+  .\dev.ps1 win-bundle
   ```
 
-- **WinGet / MSI Compliance**:
-  - `Scope="perMachine"` into `%ProgramFiles%\EtherBus` with stable `UpgradeCode` (`{E7B4C910-6A22-4F58-B8D3-2F49E1C0A111}`) and `<MajorUpgrade>` (clean in-place upgrades, downgrades blocked).
-  - Prerequisite launch checks verify `.NET Framework 4.8+` (for the installer custom-action shim) and `Microsoft Visual C++ 2015-2022 Redistributable (x64)` (`msvcp140_atomic_wait.dll`, required by `usbip-win2` `usbip.exe`/`devnode.exe`/`libusbip.dll`; install via `winget install Microsoft.VCRedist.2015+.x64` or `https://aka.ms/vs/17/release/vc_redist.x64.exe`).
+- **Interactive vs. Enterprise / WinGet Delivery**:
+  - **`EtherBus-vX.Y.Z-win-x64-Setup.exe` (recommended for desktop users)**: Detects `Microsoft Visual C++ 2015-2022 Redistributable (x64)` (`msvcp140_atomic_wait.dll >= 14.40.0.0`), downloads and SHA-512 verifies Microsoft's official `VC_redist.x64.exe` (`14.51.36231.0`, central deployment serviced by Windows Update) when absent, then installs the embedded `EtherBus.msi` under a single Add/Remove Programs entry. Supports quiet automation (`/install /quiet /norestart`, `/uninstall /quiet /norestart`) and forwards `ETHERBUS_FIREWALL_REMOTE_ADDRESSES="..."`.
+  - **`EtherBus-vX.Y.Z-win-x64.msi` (WinGet, GPO, Intune, offline installs)**: `Scope="perMachine"` into `%ProgramFiles%\EtherBus` with stable `UpgradeCode` (`{E7B4C910-6A22-4F58-B8D3-2F49E1C0A111}`) and `<MajorUpgrade>` (clean in-place upgrades, downgrades blocked). Prerequisite launch checks verify `.NET Framework 4.8+` (for the installer custom-action shim) and `Microsoft Visual C++ 2015-2022 Redistributable (x64)` `14.40+` (`msvcp140_atomic_wait.dll`, required by `usbip-win2` `usbip.exe` and `libusbip.dll`; install via `EtherBus-Setup.exe`, `winget install Microsoft.VCRedist.2015+.x64`, or `https://aka.ms/vs/17/release/vc_redist.x64.exe`).
+  - **Lifecycle guidance**: Stick to either `EtherBus-Setup.exe` or standalone `.msi` (WinGet/GPO) for upgrades on a given machine. Upgrading a standalone `.msi` with a newer `Setup.exe` transitions cleanly into Burn management; upgrading a Burn-installed machine directly with a standalone `.msi` leaves the older Burn entry in Add/Remove Programs until uninstalled.
   - Full Add/Remove Programs metadata (`Publisher`, `ARPURLINFOABOUT`, `ARPHELPLINK`, `ARPCOMMENTS`).
   - Native `ServiceInstall` + `ServiceControl` for Session 0 `EtherBusService`
     (`LocalSystem`). The installed maintenance helper configures delayed automatic
@@ -96,11 +100,14 @@ next run.
 Maintenance validates `%ProgramFiles%\EtherBus` and its `drivers` subdirectory for
 trusted ownership, absence of reparse points, and non-admin write denial, and
 hardens both `%ProgramData%\EtherBus` and pre-existing sensitive state files to
-`SYSTEM` + `Administrators` only. Driver setup verifies pinned SHA-256 digests
-and holds read-only handles on `EtherBus.Service.exe`, `devnode.exe`, and the
-`usbip2_ude.{inf,sys,cat}` files through execution. Pending driver reboot state
-lives in a volatile HKLM registry key so pre-reboot repairs preserve exit `3010`
-and Windows clears the marker automatically after restart. A locked or
+`SYSTEM` + `Administrators` only. Driver setup verifies pinned SHA-256 digests,
+holds read-only handles on `EtherBus.Service.exe` and `usbip2_ude.{inf,sys,cat}`
+through execution, stages the package via `pnputil.exe`, and registers the
+`ROOT\USBIP_WIN2\UDE` root hub directly through SetupAPI (`SetupDiCallClassInstaller`
++ `UpdateDriverForPlugAndPlayDevices` with `INSTALLFLAG_FORCE | INSTALLFLAG_NONINTERACTIVE`),
+cleaning up the newly created devnode via `DIF_REMOVE` if binding fails. Pending
+driver reboot state lives in a volatile HKLM registry key so pre-reboot repairs
+preserve exit `3010` and Windows clears the marker automatically after restart. A locked or
 same-version stale binary fails setup rather than running an older installer
 protocol. First-party executable versions must increase with each published
 release.
@@ -165,35 +172,28 @@ Reproduce the alternatives with `dotnet publish` for each project using
 set `--self-contained` and `-p:PublishSingleFile` for the corresponding row.
 Use separate output directories and compare hashes before merging equal paths.
 
-### Windows prerequisite roadmap (v2.1)
+### Windows runtime prerequisite design
 
-Only `usbip-win2`'s three user-mode C++ binaries (`devnode.exe`, `usbip.exe`,
-and `libusbip.dll`) require the Visual C++ 2015-2022 Redistributable (x64),
-specifically `msvcp140_atomic_wait.dll` (`>= 14.28`). `EtherBus.Service.exe`,
+Only `usbip-win2`'s two user-mode C++ runtime binaries (`usbip.exe` and
+`libusbip.dll`) require the Visual C++ 2015-2022 Redistributable (x64),
+specifically `msvcp140_atomic_wait.dll` (`>= 14.40.0.0`). `EtherBus.Service.exe`,
 `EtherBus.UI.exe`, `usbip2_ude.sys`, and the bundled `HIDMaestro.Core.dll`
 (which installs its own self-signed UMDF2 driver on first virtual gamepad mount)
-have zero user-mode VC++ runtime dependencies. Because Windows Installer blocks
-nested `msiexec` calls (`ERROR_INSTALL_ALREADY_RUNNING`), `v2.0.0` guards the
-standalone `.msi` with a `<Launch>` check and declares
-`Microsoft.VCRedist.2015+.x64` in the WinGet manifest procedure.
+have zero user-mode VC++ runtime dependencies.
 
-For `v2.1`, the planned permanent upgrade combines three pieces:
+Windows installation uses Microsoft's recommended central-deployment model:
 
-1. **WiX v5 Burn bootstrapper (`EtherBus-Setup.exe`)**: Wrap `EtherBus.msi` in a
-   `<Bundle>` that detects `msvcp140_atomic_wait.dll` and chains the official
-   Microsoft `vc_redist.x64.exe` (`ExePackage Permanent="yes"`) silently before
-   running the MSI. This follows Microsoft's recommended central-deployment
-   model so Windows Update services MSVC CRT security patches automatically,
-   rather than freezing CRT code via static `/MT` linking or app-local DLLs.
-2. **Retain standalone `EtherBus.msi` for WinGet and enterprise rollout**: Keep
-   the `.msi` as a first-class release artifact so WinGet satisfies
-   `Microsoft.VCRedist.2015+.x64` via `PackageDependencies` cleanly under
-   unattended installation rules and administrators can deploy via GPO/Intune.
-3. **Replace `devnode.exe` in `EtherBus.Service` with SetupAPI P/Invoke**: Move
-   root-hub node creation and driver binding (`SetupDiCreateDeviceInfo` +
-   `UpdateDriverForPlugAndPlayDevices`) directly into `WindowsInstallation.cs`
-   (matching HIDMaestro's zero-CRT install path) while keeping `HIDMaestro.Core.dll`
-   bundled inside the service with zero extra setup prompts.
+1. **WiX v5 Burn bootstrapper (`EtherBus-Setup.exe`)** checks `Installed = 1`
+   and `msvcp140_atomic_wait.dll >= 14.40.0.0`, fetches and SHA-512 verifies
+   Microsoft's official `VC_redist.x64.exe` (`14.51.36231.0`) when absent, and
+   installs the embedded `EtherBus.msi` so Windows Update services MSVC CRT
+   security patches automatically.
+2. **Standalone `EtherBus.msi`** remains available for WinGet
+   (`Microsoft.VCRedist.2015+.x64` in `PackageDependencies`), GPO/Intune, and
+   offline environments where the redistributable is pre-staged.
+3. **Native SetupAPI root-hub setup** in `WindowsInstallation.cs` eliminates the
+   external `devnode.exe` helper during driver installation while keeping
+   `HIDMaestro.Core.dll` bundled inside the service.
 
 References: [Restart Manager integration](https://learn.microsoft.com/windows/win32/msi/using-windows-installer-with-restart-manager),
 [MSI command-line and reboot behavior](https://learn.microsoft.com/windows/win32/msi/standard-installer-command-line-options),

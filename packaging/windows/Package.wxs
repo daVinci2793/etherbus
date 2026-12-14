@@ -42,11 +42,11 @@
     </Property>
     <Property Id="VCREDIST_X64_ATOMIC_WAIT">
       <DirectorySearch Id="System64VcRedistSearch" Path="[System64Folder]" Depth="0">
-        <FileSearch Id="VcRedistAtomicWaitDll" Name="msvcp140_atomic_wait.dll" />
+        <FileSearch Id="VcRedistAtomicWaitDll" Name="msvcp140_atomic_wait.dll" MinVersion="14.39.65535.65535" />
       </DirectorySearch>
     </Property>
     <Launch Condition="Installed OR (VCREDIST_X64_INSTALLED = &quot;#1&quot; AND VCREDIST_X64_ATOMIC_WAIT)"
-            Message="EtherBus requires Microsoft Visual C++ 2015-2022 Redistributable (x64). Install it with 'winget install Microsoft.VCRedist.2015+.x64' or from https://aka.ms/vs/17/release/vc_redist.x64.exe before running setup." />
+            Message="EtherBus requires Visual C++ 2015-2022 Redistributable (x64) 14.40+. Use EtherBus-Setup.exe, run 'winget install Microsoft.VCRedist.2015+.x64', or install https://aka.ms/vs/17/release/vc_redist.x64.exe." />
     <Property Id="ETHERBUS_EXISTING_START" Secure="yes">
       <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\EtherBusService"
                       Name="Start" Type="raw" Bitness="always64" />
@@ -90,12 +90,11 @@
                   DllEntry="RollbackServiceConfiguration" Execute="rollback" Impersonate="no"
                   Return="check" HideTarget="yes" />
     <Property Id="eb_svc_sha256" Value="$(var.ServiceHash)" />
-    <Property Id="eb_devnode_sha256" Value="$(var.DevNodeHash)" />
     <Property Id="eb_ude_inf_sha256" Value="$(var.UdeInfHash)" />
     <Property Id="eb_ude_sys_sha256" Value="$(var.UdeSysHash)" />
     <Property Id="eb_ude_cat_sha256" Value="$(var.UdeCatHash)" />
     <SetProperty Id="InstallUsbIpDriver"
-                 Value="ProductCode=[ProductCode];ExpectedHash=[eb_svc_sha256];DevNodeHash=[eb_devnode_sha256];UdeInfHash=[eb_ude_inf_sha256];UdeSysHash=[eb_ude_sys_sha256];UdeCatHash=[eb_ude_cat_sha256]"
+                 Value="ProductCode=[ProductCode];ExpectedHash=[eb_svc_sha256];UdeInfHash=[eb_ude_inf_sha256];UdeSysHash=[eb_ude_sys_sha256];UdeCatHash=[eb_ude_cat_sha256]"
                  Before="InstallUsbIpDriver" Sequence="execute" />
     <CustomAction Id="InstallUsbIpDriver"
                   BinaryRef="InstallationActions"
@@ -220,6 +219,7 @@
                        Type="string" Value="[ETHERBUS_FIREWALL_REMOTE_ADDRESSES]" />
         <RemoveFile Id="RemoveLegacyUninstaller" Name="Uninstall-EtherBus.ps1" On="install" />
         <RemoveFile Id="RemoveLegacyInstaller" Name="Install-EtherBus.ps1" On="install" />
+        <RemoveFile Id="RemoveLegacyDevNode" Name="devnode.exe" On="install" />
       </Component>
       <Component Id="HidMaestroDllComp" Guid="B8194E02-52D4-47B3-91D9-5A18C4D30103">
         <File Id="HidMaestroCoreDll" Source="$(var.PublishDir)\HIDMaestro.Core.dll" KeyPath="yes" />
@@ -228,7 +228,6 @@
         <File Id="UsbIpExe" Source="$(var.PublishDir)\usbip.exe" KeyPath="yes" />
         <File Id="LibUsbIpDll" Source="$(var.PublishDir)\libusbip.dll" />
         <File Id="ResourcesDll" Source="$(var.PublishDir)\resources.dll" />
-        <File Id="DevNodeExe" Source="$(var.PublishDir)\devnode.exe" />
         <File Id="UsbIdsFile" Source="$(var.PublishDir)\usb.ids" />
         <File Id="LicenseFile" Source="$(var.PublishDir)\LICENSE" />
       </Component>
