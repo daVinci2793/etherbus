@@ -5,23 +5,14 @@ Write-Host "=== Limpieza de Drivers USB/IP ===" -ForegroundColor Cyan
 
 # [0] Eliminar nodos de dispositivo virtuales USB/IP (UDE / VHCI)
 Write-Host "`n[0] Removiendo nodos de dispositivo virtuales USB/IP..." -ForegroundColor Yellow
-$devnodeExe = Join-Path $PSScriptRoot "devnode.exe"
-if (Test-Path $devnodeExe) {
-    & $devnodeExe remove "ROOT\USBIP_WIN2\UDE" root 2>&1 | Out-Null
-    Write-Host "  Ejecutado devnode.exe remove ROOT\USBIP_WIN2\UDE root" -ForegroundColor Gray
-}
-
-$deviceOutput = pnputil /enum-devices /class USB 2>&1
-$deviceBlocks = ($deviceOutput -join "`n") -split "(\r?\n){2,}"
-
-# Buscar exclusivamente instancias ROOT\USBIP_WIN2\UDE o ROOT\USBIP que pertenezcan a USBip (ignorando Parsec u otros adaptadores virtuales)
+# Buscar instancias en clase USB por Hardware ID (independiente del idioma de Windows, incluyendo ROOT\USB\xxxx creados via SetupAPI)
 $usbipDevices = @()
-foreach ($block in $deviceBlocks) {
-    if ($block -match "ROOT\\USBIP_WIN2\\UDE|ROOT\\USBIP" -and $block -match '(ROOT\\USBIP_WIN2\\UDE\S*|ROOT\\USBIP_WIN2\\\S+|ROOT\\USBIP\S*)') {
-        $deviceId = $matches[1]
-        if ($deviceId -notin $usbipDevices) {
-            $usbipDevices += $deviceId
-        }
+foreach ($dev in (Get-PnpDevice -Class USB -ErrorAction SilentlyContinue)) {
+    $hwIds = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName 'DEVPKEY_Device_HardwareIds' -ErrorAction SilentlyContinue).Data
+    $matched = ($dev.InstanceId -match 'ROOT\\USBIP_WIN2\\UDE|ROOT\\USBIP') -or
+               ($hwIds | Where-Object { $_ -match 'ROOT\\USBIP_WIN2\\UDE|ROOT\\USBIP' })
+    if ($matched -and $dev.InstanceId -notin $usbipDevices) {
+        $usbipDevices += $dev.InstanceId
     }
 }
 
