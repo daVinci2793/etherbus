@@ -18,7 +18,7 @@ recovery and hosted release gates remain separate.
 | Item | Priority | Finding | Status | Acceptance criteria / evidence |
 |---|---|---|---|---|
 | 1 | P1 | Durable, validated slot configuration | Verified | Validated load/update Results, visible configuration health, stale-caller protection and save-before-mount behavior. Corrupt state leaves mounted slots and the rejected source intact. |
-| 2 | P1 | CI-owned signed releases | External | Exact tag/SHA gates and mandatory artifact attestations implemented. Hosted execution, attestation entitlement, Windows signing and authorized publication remain external. |
+| 2 | P1 | CI-owned signed releases | External | Exact tag/SHA gates and visibility-scoped artifact attestations (`github.event.repository.private == false \|\| vars.ENABLE_ATTESTATIONS == 'true'`) implemented. Public-repo attestation entitlement, Windows Authenticode signing and APT signing remain external. |
 | 3 | P1 | Silent-host reconnect isolation | Verified | Internal timeout fallback, explicit failed snapshots, and per-favorite error boundaries implemented. |
 | 4 | P1 | Android USB descriptor ownership | External | Worker-coordinated unshare/detach, shared raw/gamepad ownership, and deferred cleanup retain handles until users stop; physical-device teardown remains external. |
 | 5 | P1 | Protected service state | Verified | Upgrade and both startup-mode repairs preserve private machine state. The protected root is SYSTEM-owned, existing files retain trusted Administrators ownership, and non-elevated reads of state and key are denied. |
