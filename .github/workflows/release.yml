@@ -365,6 +365,7 @@ jobs:
           ls -lh
 
       - name: Attest release artifact provenance
+        if: github.event.repository.private == false || vars.ENABLE_ATTESTATIONS == 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-checksums: release-assets/SHA256SUMS.txt

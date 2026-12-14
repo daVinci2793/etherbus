@@ -59,11 +59,14 @@ Verify a downloaded asset with:
 gh attestation verify .\EtherBus-v1.3.0-win-x64.msi --repo daVinci2793/etherbus
 ```
 
-The repository must support GitHub artifact attestations. A failed attestation
-leaves the release unpublished; it is never silently skipped. Private-repository
-availability depends on the GitHub plan and must be confirmed before publication.
-Attestations establish build provenance; Windows Authenticode and APT signing are
-separate work tracked in Spec 003.
+The repository enforces GitHub artifact attestations automatically when public
+(`github.event.repository.private == false`), and on private repositories with
+GitHub Enterprise Cloud when repository variable `ENABLE_ATTESTATIONS=true` is
+set (mirroring `ENABLE_CODEQL=true`). When enabled, a failed attestation leaves
+the release unpublished as a draft. User-owned private repositories on Free,
+Pro, or Team plans skip the attestation API step and publish verified
+`SHA256SUMS.txt` digests. Attestations establish build provenance; Windows
+Authenticode and APT signing are separate work tracked in Spec 003.
 
 Release publication runs the Windows formatting and custom-action checks, Linux
 portable tests and Debian package/IPC checks, and Android Spotless and lint gates

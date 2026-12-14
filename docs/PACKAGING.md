@@ -165,11 +165,43 @@ Reproduce the alternatives with `dotnet publish` for each project using
 set `--self-contained` and `-p:PublishSingleFile` for the corresponding row.
 Use separate output directories and compare hashes before merging equal paths.
 
+### Windows prerequisite roadmap (v2.1)
+
+Only `usbip-win2`'s three user-mode C++ binaries (`devnode.exe`, `usbip.exe`,
+and `libusbip.dll`) require the Visual C++ 2015-2022 Redistributable (x64),
+specifically `msvcp140_atomic_wait.dll` (`>= 14.28`). `EtherBus.Service.exe`,
+`EtherBus.UI.exe`, `usbip2_ude.sys`, and the bundled `HIDMaestro.Core.dll`
+(which installs its own self-signed UMDF2 driver on first virtual gamepad mount)
+have zero user-mode VC++ runtime dependencies. Because Windows Installer blocks
+nested `msiexec` calls (`ERROR_INSTALL_ALREADY_RUNNING`), `v2.0.0` guards the
+standalone `.msi` with a `<Launch>` check and declares
+`Microsoft.VCRedist.2015+.x64` in the WinGet manifest procedure.
+
+For `v2.1`, the planned permanent upgrade combines three pieces:
+
+1. **WiX v5 Burn bootstrapper (`EtherBus-Setup.exe`)**: Wrap `EtherBus.msi` in a
+   `<Bundle>` that detects `msvcp140_atomic_wait.dll` and chains the official
+   Microsoft `vc_redist.x64.exe` (`ExePackage Permanent="yes"`) silently before
+   running the MSI. This follows Microsoft's recommended central-deployment
+   model so Windows Update services MSVC CRT security patches automatically,
+   rather than freezing CRT code via static `/MT` linking or app-local DLLs.
+2. **Retain standalone `EtherBus.msi` for WinGet and enterprise rollout**: Keep
+   the `.msi` as a first-class release artifact so WinGet satisfies
+   `Microsoft.VCRedist.2015+.x64` via `PackageDependencies` cleanly under
+   unattended installation rules and administrators can deploy via GPO/Intune.
+3. **Replace `devnode.exe` in `EtherBus.Service` with SetupAPI P/Invoke**: Move
+   root-hub node creation and driver binding (`SetupDiCreateDeviceInfo` +
+   `UpdateDriverForPlugAndPlayDevices`) directly into `WindowsInstallation.cs`
+   (matching HIDMaestro's zero-CRT install path) while keeping `HIDMaestro.Core.dll`
+   bundled inside the service with zero extra setup prompts.
+
 References: [Restart Manager integration](https://learn.microsoft.com/windows/win32/msi/using-windows-installer-with-restart-manager),
 [MSI command-line and reboot behavior](https://learn.microsoft.com/windows/win32/msi/standard-installer-command-line-options),
 [major-upgrade sequencing](https://docs.firegiant.com/wix/schema/wxs/majorupgrade/),
 [ICE63 constraints](https://learn.microsoft.com/windows/win32/msi/ice63),
-[single-file deployment](https://learn.microsoft.com/dotnet/core/deploying/single-file/overview).
+[single-file deployment](https://learn.microsoft.com/dotnet/core/deploying/single-file/overview),
+[Microsoft C++ central deployment](https://learn.microsoft.com/cpp/windows/choosing-a-deployment-method),
+[WiX v5 Burn bundles](https://docs.firegiant.com/wix/tools/burn/).
 
 ## 2. Linux Debian Package (`.deb`, Debian Policy & FHS 3.0)
 
