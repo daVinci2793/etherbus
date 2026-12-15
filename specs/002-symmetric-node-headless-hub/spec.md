@@ -15,8 +15,19 @@ The goal of Spec 002 is to evolve EtherBus into a **Symmetric Node Architecture*
 ### Phase A: Headless Linux / Raspberry Pi / SBC as USB Host (`IUsbHostExporter`)
 
 - Wrap mainline Linux kernel `usbip_host` (`usbip bind/unbind`) + `udev`/`sysfs` inside `EtherBus.Service` (`linux-x64` and `linux-arm64`) with zero custom kernel drivers.
-- Enforce storage-safety isolation (opt-in local sharing for Mass Storage), `VID:PID` handoff policies, mDNS discovery, and our `SET_GAMEPAD_SLOTS` lease receiver (streaming local Linux USB/evdev gamepads over `UDP 3245`).
+- Enforce storage-safety isolation (opt-in local sharing for Mass Storage), `VID:PID` handoff policies, mDNS discovery plus an explicit saved peer registry for routed/WireGuard/Tailscale networks where broadcast discovery does not cross subnets, and our `SET_GAMEPAD_SLOTS` lease receiver (streaming local Linux USB/evdev gamepads over `UDP 3245`).
+- **Export-recursion loop prevention (Mandatory Invariant)**: `IUsbHostExporter` MUST exclude any USB device whose `sysfs` ancestry includes `vhci_hcd` (so a symmetric node never re-exports a device it just imported from another peer), and local `evdev` gamepad capture MUST exclude `EtherBus Virtual Pad` `/dev/uinput` nodes.
 - Provide `etherbus-cli` (talking to `/run/etherbus/control.sock`) and optional remote management from `EtherBus.UI`.
+
+### Hardware-in-the-Loop (HIL) & Reference Hardware Strategy
+
+- **In-kernel virtual-USB loopback testing**: Exercise real Linux `usbip_host` -> `TCP 3240` -> `vhci_hcd` attach/detach/storage-exclusion flows inside a Linux VM or SBC using kernel `dummy_hcd` + `configfs` (or `usbip-vudc`) before physical hardware runs, eliminating physical loopback cable dependencies in automated tests.
+- **Reference `arm64` HIL target**: Raspberry Pi 4B (4 GB) or Raspberry Pi 5 (4 GB) running Raspberry Pi OS 64-bit (`arm64`) / Debian with native USB-A host ports, upstream-aligned `usbip_host`/`vhci_hcd`/`uinput` modules, and optional `uhubctl`-compatible powered USB hub for automated physical plug/unplug stress testing. Avoid vendor-BSP-only boards (e.g., RK3566/Allwinner images lacking standard Debian `usbip` kernels) and 512 MB boards.
+
+### Explicit Non-Goals / Deferred Scope
+
+- **Hardware USB OTG Gadget ("driverless dongle") mode**: Out of scope for Phases A–C. Modern Xbox/PS5 consoles reject unauthenticated USB gadgets, Linux lacks an in-kernel XInput gadget function (`f_hid` speaks standard HID only), and network-proxied raw USB enumeration is fragile under USB 2.0 timing budgets. Revisit only as a separate dedicated spec if driverless PC/Switch hardware receivers become a core goal.
+- **`.NET 10` Native AOT for 512 MB SBCs**: Out of scope; `EtherBus.Service` targets standard 2 GB+ Debian/Ubuntu/Raspberry Pi OS `arm64`/`x64` nodes via framework-dependent `.deb` packages.
 
 ### Phase B: Authenticated, Typed Node-to-Node Control Plane
 
