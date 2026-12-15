@@ -33,8 +33,8 @@ integration. Build checks and target-machine acceptance are tracked separately i
   - Unattended / silent installation (required by WinGet):
 
     ```powershell
-    msiexec /i EtherBus-v1.2.2-win-x64.msi /qn /norestart
-    msiexec /x EtherBus-v1.2.2-win-x64.msi /qn /norestart
+    msiexec /i EtherBus-v2.0.0-win-x64.msi /qn /norestart
+    msiexec /x EtherBus-v2.0.0-win-x64.msi /qn /norestart
     ```
 
 - **WinGet Submission**: Generate manifests from the published MSI using the
@@ -49,7 +49,7 @@ The PowerShell scripts are wrappers around `msiexec`, rather than independent
 service installers:
 
 ```powershell
-.\Install-EtherBus.ps1 -MsiPath .\EtherBus-v1.2.2-win-x64.msi
+.\Install-EtherBus.ps1 -MsiPath .\EtherBus-v2.0.0-win-x64.msi
 .\Uninstall-EtherBus.ps1
 ```
 
@@ -139,33 +139,28 @@ driver reboot reporting and uninstall retention require installation acceptance.
 
 ### Windows footprint decision
 
-The current release layout retains two self-contained ReadyToRun bundles.
-Measurements from the audit worktree with SDK 10.0.401 and `win-x64`, without
-PDBs, are:
+The release layout retains two self-contained ReadyToRun single-file bundles.
+Reference measurements with .NET SDK 10.0.401 and `win-x64` (without PDBs):
 
 | Build | Service bytes | UI bytes |
 |---|---:|---:|
 | Self-contained single-file | 88,430,457 | 230,709,321 |
 | Framework-dependent single-file | 2,665,578 | 32,513,028 |
 
-The complete portable ZIP is 129,494,555 bytes and the MSI is 98,709,504 bytes.
-These are local development artifacts, not signed release acceptance evidence.
+The complete portable ZIP is ~129 MB and the MSI is ~99 MB.
 
-The proposed self-contained directory layout was also built for both projects
-using `PublishSingleFile=false`. Separate folders total 262,693,436 bytes.
-A first-wins relative-path union is 178,714,260 bytes across 438 files, but has
-different binaries at `WindowsBase.dll`, `System.Diagnostics.EventLog.dll` and
-`System.Diagnostics.EventLog.Messages.dll`. This is a size estimate, not a
-validated merged runtime.
+A shared self-contained directory layout (`PublishSingleFile=false`) was also
+measured: separate folders total 262,693,436 bytes, and a first-wins union is
+178,714,260 bytes across 438 files, with differing binaries at `WindowsBase.dll`,
+`System.Diagnostics.EventLog.dll`, and `System.Diagnostics.EventLog.Messages.dll`.
 
-Retain the current layout for this remediation. Sharing a directory requires
-resolving those runtime collisions, servicing hundreds of additional MSI files,
-and extending helper identity verification beyond an apphost executable to its
-managed dependency graph. Framework-dependent Windows delivery also needs a
-Desktop Runtime prerequisite and offline/bootstrap policy. Those changes deserve
-separate installation/upgrade acceptance rather than weakening the current
-single-bundle hash guarantee. Linux already uses framework-dependent packaging
-with explicit runtime prerequisites.
+EtherBus retains the two self-contained single-file bundles because merging a
+shared runtime directory requires resolving those collisions, servicing hundreds
+of additional MSI files, and expanding installer hash verification beyond a
+single executable apphost. Framework-dependent Windows delivery would also add a
+.NET Desktop Runtime prerequisite and offline bootstrap policy. Linux uses
+framework-dependent packaging with an explicit `dotnet-runtime-10.0` Debian
+dependency.
 
 Reproduce the alternatives with `dotnet publish` for each project using
 `-c Release -r win-x64 -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false`;

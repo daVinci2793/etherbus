@@ -99,7 +99,7 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 - [x] T025 [P] Update `docs/ARCHITECTURE.md` and `docs/SECURITY-MODEL.md` with Persistent Virtual Gamepad Slots, UDP port `3245` HMAC authentication, and Sunshine/Moonlight coexistence notes
 - [x] T026 Run applicable local validation (`.\dev.ps1 test-all`, `.\dev.ps1 win-build`, `.\dev.ps1 linux-docker-test`).
-- [ ] T027 Run the current paired-control build through `quickstart.md` on authorized Windows/Linux/Android hardware, including sleep/wake and physical rumble acceptance.
+- [ ] T027 Run the current paired-control build through `quickstart.md` on authorized Windows/Linux/Android hardware, including sleep/wake and physical rumble acceptance. (Windows 11 + physical NVIDIA Shield 2-player 3.5+ hour session with sleep/wake and rumble passed on v2.0.0, and Debian 12 `/dev/uinput` creation passed; full Linux-to-Shield paired streaming remains open, and Linux `EV_FF` rumble remains deferred in T022.)
 
 ---
 

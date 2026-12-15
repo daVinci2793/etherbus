@@ -1,5 +1,5 @@
 # ==============================================================================
-# USBAnywhere Android — Production ProGuard & R8 Hardening Rules
+# EtherBus Android: Production ProGuard and R8 Hardening Rules
 # ==============================================================================
 
 # Line numbers and source files for clean crash traces
