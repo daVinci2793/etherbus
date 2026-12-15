@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.1.0](https://github.com/daVinci2793/etherbus/compare/v2.0.0...v2.1.0) (2026-12-15)
+
+
+### Features
+
+* **installer:** add WiX v5 Burn bootstrapper for VC++ x64 prerequisite ([b799d31](https://github.com/daVinci2793/etherbus/commit/b799d3137cd088fdc9b18ec6f7ca2d1cdba419eb)), closes [#14](https://github.com/daVinci2793/etherbus/issues/14)
+* **installer:** WiX v5 Burn bootstrapper and native SetupAPI root-hub registration ([e24a859](https://github.com/daVinci2793/etherbus/commit/e24a859186a0009d9d7022c0fc62f228e0d7a826))
+* **ui:** clarify virtual gamepad slot vs raw USB/IP modes and profile hints ([7ec2b1b](https://github.com/daVinci2793/etherbus/commit/7ec2b1bb502f071581c8db5f62ed974e04c31569))
+* **ui:** clarify virtual slot vs raw USB/IP modes and pre-public doc scrub ([6698390](https://github.com/daVinci2793/etherbus/commit/669839055c5d73e73c66392b6370909c23bbcd3c))
+
+
+### Code Refactoring
+
+* **service:** replace devnode.exe with native SetupAPI root-hub registration ([6854e7c](https://github.com/daVinci2793/etherbus/commit/6854e7c26b47ab250bc559f3156d8dbe63746513))
+
+
+### Documentation
+
+* **scrub:** replace personal LAN IPs in tests, remove em dashes, and update docs ([768cc64](https://github.com/daVinci2793/etherbus/commit/768cc642909dd68201ed0159f80dced8d2a87dca))
+
 ## [2.0.0](https://github.com/daVinci2793/etherbus/compare/v1.2.2...v2.0.0) (2026-12-13)
 
 
