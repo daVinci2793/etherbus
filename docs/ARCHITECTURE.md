@@ -37,8 +37,11 @@ EtherBus separates **pure domain logic**, **privileged OS daemon execution**, an
 ## Persistent Virtual Gamepad Slots (`EtherBus.Service.Gamepads`)
 
 - Optional 0–4 persistent virtual slots managed inside `EtherBus.Service` via the pluggable `IVirtualGamepadBackend` interface:
-  - **Windows primary**: `HIDMaestro` (MIT, UMDF2 user-mode minidriver), verified against its pinned release hash before loading. Report adapters are compiled when a slot mounts.
-  - **Linux primary**: Native `/dev/uinput` (`BUS_USB` `045e:028e`, `UI_ABS_SETUP` ranges, D-pad hats, and `EV_KEY` buttons) in pure `.NET 10` C#.
+  - **Windows primary**: `HIDMaestro` (MIT, UMDF2 user-mode minidriver), verified against its pinned release hash before loading. Report adapters are compiled when a slot mounts, and rumble output decoding covers all four emulated profiles (`Xbox360` XUSB/HID, `XboxOne` XUSB/BT HID `0x03`, `DualSense` and `SwitchPro` via HIDMaestro `OutputDecoded`).
+  - **Linux primary**: Native `/dev/uinput` (`BUS_USB` `045e:028e`, `UI_ABS_SETUP` ranges, D-pad hats, `EV_KEY` buttons, and `EV_FF` `FF_RUMBLE` upload/erase/play handling) in pure `.NET 10` C#.
+- **Two-lane peripheral guide**:
+  - **Persistent Virtual Gamepad Slots (`UDP 3245`)**: Recommended for wireless couch controllers (8BitDo, Xbox, DualSense, Switch Pro) so sleep/wake cycles never scramble OS player slots.
+  - **Raw USB/IP Passthrough (`TCP 3240`)**: Recommended for wired force-feedback steering wheels, HOTAS/flight sticks, pedals, cameras, audio interfaces, and peripherals that rely on native vendor software or DirectInput HID PID 1.0 loops. Android's USB/IP worker and native `usbfs` reaper run at low-latency audio/input priority with `TCP_NODELAY`, `IPTOS_LOWDELAY`, zero-alloc URB reply headers, and cached JNI array classes.
 - Coexists cleanly with generic USB/IP (`usbip-win2` / `vhci_hcd`): any controller bound to a persistent slot is automatically excluded from raw USB/IP auto-attach.
 - When using Persistent Virtual Gamepad Slots alongside Sunshine/Moonlight, disable Moonlight's built-in USB driver and Sunshine's virtual gamepad creation to prevent duplicate Player 1 input.
 

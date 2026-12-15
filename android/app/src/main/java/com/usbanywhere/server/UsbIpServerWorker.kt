@@ -35,8 +35,14 @@ class UsbIpServerWorker(
 
     override fun run() {
         try {
-            // Low-latency esports tuning: disable Nagle's algorithm & expand socket buffers
+            runCatching {
+                android.os.Process.setThreadPriority(
+                    android.os.Process.THREAD_PRIORITY_URGENT_AUDIO,
+                )
+            }
+            // Low-latency FFB/input tuning: disable Nagle, request IPTOS_LOWDELAY, expand buffers.
             socket.tcpNoDelay = true
+            runCatching { socket.trafficClass = 0x10 }
             socket.receiveBufferSize = 65536
             socket.sendBufferSize = 65536
 

@@ -412,6 +412,9 @@ class UrbSession(
     // ---------------------------------------------------------------- completion
 
     private fun reapLoop() {
+        runCatching {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        }
         val handle = nativeHandle
         if (handle != 0L) {
             reapNativeLoop(handle)

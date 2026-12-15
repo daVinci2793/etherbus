@@ -26,6 +26,8 @@
 #define RESULT_CANCELED (-2)
 #define RESULT_ENODEV (-19)
 
+static jclass g_byte_array_class = NULL;
+
 typedef struct NativeUrbNode {
     int32_t seq_num;
     int is_in;
@@ -579,7 +581,12 @@ static jobjectArray JNICALL nativeReapUrb(
         return NULL;
     }
 
-    jclass byte_arr_cls = (*env)->FindClass(env, "[B");
+    jclass byte_arr_cls = g_byte_array_class;
+    int release_local_cls = 0;
+    if (!byte_arr_cls) {
+        byte_arr_cls = (*env)->FindClass(env, "[B");
+        release_local_cls = 1;
+    }
     if (!byte_arr_cls) {
         free_urb_node(node);
         meta[0] = RESULT_TIMEOUT;
@@ -587,7 +594,9 @@ static jobjectArray JNICALL nativeReapUrb(
         return NULL;
     }
     jobjectArray result_pair = (*env)->NewObjectArray(env, 2, byte_arr_cls, NULL);
-    (*env)->DeleteLocalRef(env, byte_arr_cls);
+    if (release_local_cls) {
+        (*env)->DeleteLocalRef(env, byte_arr_cls);
+    }
     if (!result_pair) {
         free_urb_node(node);
         meta[0] = RESULT_TIMEOUT;
@@ -794,5 +803,11 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         return JNI_ERR;
     }
     (*env)->DeleteLocalRef(env, cls);
+
+    jclass local_byte_arr = (*env)->FindClass(env, "[B");
+    if (local_byte_arr) {
+        g_byte_array_class = (jclass)(*env)->NewGlobalRef(env, local_byte_arr);
+        (*env)->DeleteLocalRef(env, local_byte_arr);
+    }
     return JNI_VERSION_1_6;
 }
