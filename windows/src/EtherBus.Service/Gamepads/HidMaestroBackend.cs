@@ -16,7 +16,7 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
 {
     public bool SupportsRumble => true;
     public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) =>
-        profile == VirtualGamepadProfile.Xbox360;
+        Enum.IsDefined(profile);
     private Result<string>? _availability;
     private long _availabilityCheckedAt;
     private readonly ILogger<HidMaestroBackend> _logger;
@@ -59,31 +59,19 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         _logger = logger;
     }
 
-    private const byte HidOutputSource = 0;
-    private const byte XInputOutputSource = 2;
-    private const byte XusbVibrationFlag = 0x02;
+    public static bool TryParseRumble(byte source, ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor) =>
+        HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.Xbox360, source, 0, data, 0, 0, out largeMotor, out smallMotor);
 
-    /// <summary>
-    /// Decodes rumble from a HIDMaestro output packet. Windows IOCTL_XUSB_SET_STATE arrives as the
-    /// 5-byte XUSB_SET_STATE packet ([userIndex, led, leftMotor, rightMotor, flags]) where bit 0x02
-    /// in flags indicates vibration (0x01 is LED-only and is ignored). HID output uses the
-    /// 8-byte Xbox 360 USB report ([0x00, 0x08, 0x00, large, small, ...]).
-    /// </summary>
-    public static bool TryParseRumble(byte source, ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor)
-    {
-        (largeMotor, smallMotor) = (0, 0);
-        switch (source)
-        {
-            case XInputOutputSource when data.Length >= 5 && (data[4] & XusbVibrationFlag) != 0:
-                (largeMotor, smallMotor) = (data[2], data[3]);
-                return true;
-            case HidOutputSource when data.Length >= 5 && data[0] == 0x00 && data[1] == 0x08:
-                (largeMotor, smallMotor) = (data[3], data[4]);
-                return true;
-            default:
-                return false;
-        }
-    }
+    public static bool TryParseRumble(
+        VirtualGamepadProfile profile,
+        byte source,
+        byte reportId,
+        ReadOnlySpan<byte> data,
+        byte currentLarge,
+        byte currentSmall,
+        out byte largeMotor,
+        out byte smallMotor) =>
+        HidMaestroRumbleDecoder.TryDecodeOutputPacket(profile, source, reportId, data, currentLarge, currentSmall, out largeMotor, out smallMotor);
 
     /// <summary>
     /// Probes Windows XInput user indices 0..3 to identify already-occupied OS player slots (FR-005).
@@ -223,7 +211,7 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
                 _assembly.GetType("HIDMaestro.HMHat", throwOnError: true)!);
             submit(GamepadInputState.Neutral);
             if (SupportsRumbleForProfile(slot.Profile))
-                AttachRumbleCallback(controller, slot.SlotIndex);
+                AttachRumbleCallback(controller, slot.SlotIndex, slot.Profile);
             RegisterMountedController(slot.SlotIndex, controller, submit);
             createdController = null;
 
@@ -310,10 +298,31 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
         ctxType.GetMethod("LoadDefaultProfiles")?.Invoke(_context, null);
     }
 
-    private void AttachRumbleCallback(object controller, int slotIndex)
+    private void AttachRumbleCallback(object controller, int slotIndex, VirtualGamepadProfile profile)
     {
         try
         {
+            if (HidMaestroRumbleDecoder.UsesDecodedOutputEvent(profile))
+            {
+                var decodedEv = controller.GetType().GetEvent("OutputDecoded");
+                if (decodedEv?.EventHandlerType is not null)
+                {
+                    var decodedArgs = decodedEv.EventHandlerType.GetGenericArguments();
+                    if (decodedArgs.Length == 1)
+                    {
+                        var decodedHelper = typeof(HidMaestroBackend)
+                            .GetMethod(nameof(CreateTypedDecodedOutputHandler), BindingFlags.NonPublic | BindingFlags.Instance)!
+                            .MakeGenericMethod(decodedArgs[0]);
+                        var decodedHandler = decodedHelper.Invoke(this, [slotIndex]);
+                        if (decodedHandler is not null)
+                        {
+                            decodedEv.AddEventHandler(controller, (Delegate)decodedHandler);
+                            return;
+                        }
+                    }
+                }
+            }
+
             var ev = controller.GetType().GetEvent("OutputReceived");
             if (ev?.EventHandlerType is null) return;
             var args = ev.EventHandlerType.GetGenericArguments();
@@ -322,31 +331,56 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
             var helper = typeof(HidMaestroBackend)
                 .GetMethod(nameof(CreateTypedOutputHandler), BindingFlags.NonPublic | BindingFlags.Instance)!
                 .MakeGenericMethod(args[0], args[1]);
-            var handler = helper.Invoke(this, [slotIndex]);
+            var handler = helper.Invoke(this, [slotIndex, profile]);
             if (handler is not null)
                 ev.AddEventHandler(controller, (Delegate)handler);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not subscribe to HIDMaestro OutputReceived rumble event for slot {Slot}.", slotIndex);
+            _logger.LogDebug(ex, "Could not subscribe to HIDMaestro rumble event for slot {Slot} ({Profile}).", slotIndex, profile);
         }
     }
 
-    private Action<TCtrl, TPkt> CreateTypedOutputHandler<TCtrl, TPkt>(int slotIndex)
+    private EventHandler<TArgs> CreateTypedDecodedOutputHandler<TArgs>(int slotIndex)
+    {
+        var fieldsProp = typeof(TArgs).GetProperty("Fields");
+        var crcValidProp = typeof(TArgs).GetProperty("CrcValid");
+        return (_, eventArgs) =>
+        {
+            if (crcValidProp?.GetValue(eventArgs) is false)
+                return;
+            if (fieldsProp?.GetValue(eventArgs) is not IReadOnlyDictionary<string, object> fields)
+                return;
+            if (HidMaestroRumbleDecoder.TryDecodeNamedFields(fields, out var large, out var small))
+                RaiseRumble(new GamepadRumbleState(slotIndex, large, small, DateTimeOffset.UtcNow));
+        };
+    }
+
+    private Action<TCtrl, TPkt> CreateTypedOutputHandler<TCtrl, TPkt>(int slotIndex, VirtualGamepadProfile profile)
     {
         var dataField = typeof(TPkt).GetField("Data");
         var sourceField = typeof(TPkt).GetField("Source");
+        var reportIdField = typeof(TPkt).GetField("ReportId");
         var reportedUnknown = 0;
+        byte lastLarge = 0;
+        byte lastSmall = 0;
         return (_, packet) =>
         {
             if (dataField?.GetValue(packet) is not ReadOnlyMemory<byte> mem || sourceField?.GetValue(packet) is not { } sourceValue)
                 return;
             var source = Convert.ToByte(sourceValue);
-            if (TryParseRumble(source, mem.Span, out var large, out var small))
+            var reportId = reportIdField?.GetValue(packet) is { } rid ? Convert.ToByte(rid) : (byte)0;
+            if (TryParseRumble(profile, source, reportId, mem.Span, lastLarge, lastSmall, out var large, out var small))
+            {
+                lastLarge = large;
+                lastSmall = small;
                 RaiseRumble(new GamepadRumbleState(slotIndex, large, small, DateTimeOffset.UtcNow));
+            }
             else if (Interlocked.Exchange(ref reportedUnknown, 1) == 0)
-                _logger.LogInformation("Ignoring unrecognized HIDMaestro output for slot {Slot}: source {Source}, {Length} bytes.",
-                    slotIndex, source, mem.Length);
+            {
+                _logger.LogInformation("Ignoring unrecognized HIDMaestro output for slot {Slot} ({Profile}): source {Source}, reportId 0x{ReportId:X2}, {Length} bytes.",
+                    slotIndex, profile, source, reportId, mem.Length);
+            }
         };
     }
 

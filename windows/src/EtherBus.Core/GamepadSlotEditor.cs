@@ -186,18 +186,24 @@ public static class GamepadSlotEditor
             VirtualGamepadProfile.XboxOne => new VirtualGamepadProfileInfo(
                 profile,
                 "Xbox One / Series",
-                "Input only; use the Xbox 360 (XInput) profile for rumble.",
-                false),
+                backendSupportsRumble
+                    ? "Rumble supported via XInput and Bluetooth HID report 0x03."
+                    : "Input only on this OS.",
+                backendSupportsRumble),
             VirtualGamepadProfile.DualSense => new VirtualGamepadProfileInfo(
                 profile,
                 "DualSense (PS5)",
-                "Input only; exposes a distinct controller name in SDL and DirectInput games.",
-                false),
+                backendSupportsRumble
+                    ? "Rumble supported; exposes a distinct controller name in SDL and DirectInput games."
+                    : "Input only on this OS; exposes a distinct controller name in SDL and DirectInput games.",
+                backendSupportsRumble),
             VirtualGamepadProfile.SwitchPro => new VirtualGamepadProfileInfo(
                 profile,
                 "Switch Pro",
-                "Input only; exposes a distinct controller name in SDL and DirectInput games.",
-                false),
+                backendSupportsRumble
+                    ? "Rumble supported; exposes a distinct controller name in SDL and DirectInput games."
+                    : "Input only on this OS; exposes a distinct controller name in SDL and DirectInput games.",
+                backendSupportsRumble),
             _ => new VirtualGamepadProfileInfo(
                 profile,
                 profile.ToString(),
