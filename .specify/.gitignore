@@ -1,4 +1,4 @@
-# Machine-local Spec Kit state — not meant to be shared.
+# Machine-local Spec Kit state, kept out of version control.
 # Managed by the Specify CLI; safe to edit (your changes are preserved on refresh).
 
 # Local pointer to the current feature directory. Rewritten every time you

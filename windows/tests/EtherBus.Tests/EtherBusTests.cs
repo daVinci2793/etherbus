@@ -205,9 +205,9 @@ public class EtherBusTests
     }
 
     [Theory]
-    [InlineData("10.10.30.175", true)]
+    [InlineData("192.0.2.10", true)]
     [InlineData("shield-tv.local", true)]
-    [InlineData("10.10.30.175 && whoami", false)]
+    [InlineData("192.0.2.10 && whoami", false)]
     [InlineData("", false)]
     public void ValidateHostAddress_EnforcesStrictFormat(string host, bool expectedOk)
     {
@@ -217,12 +217,12 @@ public class EtherBusTests
     [Fact]
     public void ResolveFavoriteTarget_SurvivesAndroidBusIdIncrement_AndFailsClosedOnRecycledBusId()
     {
-        var fav = new SavedFavorite("10.10.30.175", "1-47", "8BitDo Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
+        var fav = new SavedFavorite("192.0.2.10", "1-47", "8BitDo Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
 
         var bumpedList = new[]
         {
-            new RemoteUsbDevice("10.10.30.175", "1-64", "Ultimate Wireless", "2dc8", "3109"),
-            new RemoteUsbDevice("10.10.30.175", "1-65", "Ultimate 2", "2dc8", "310b")
+            new RemoteUsbDevice("192.0.2.10", "1-64", "Ultimate Wireless", "2dc8", "3109"),
+            new RemoteUsbDevice("192.0.2.10", "1-65", "Ultimate 2", "2dc8", "310b")
         };
         var resolved = DeviceLifecycleEngine.ResolveFavoriteTarget(fav, bumpedList);
         Assert.True(resolved.IsSuccess);
@@ -230,7 +230,7 @@ public class EtherBusTests
 
         var recycledList = new[]
         {
-            new RemoteUsbDevice("10.10.30.175", "1-47", "Portable SSD T5", "04e8", "61f5")
+            new RemoteUsbDevice("192.0.2.10", "1-47", "Portable SSD T5", "04e8", "61f5")
         };
         var failClosed = DeviceLifecycleEngine.ResolveFavoriteTarget(fav, recycledList);
         Assert.False(failClosed.IsSuccess);
@@ -240,9 +240,9 @@ public class EtherBusTests
     [Fact]
     public void Reconcile_HandlesStreamTransitionsAndPowerSuspend()
     {
-        var favStream = new SavedFavorite("10.10.30.175", "1-65", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
-        var favAlways = new SavedFavorite("10.10.30.175", "1-64", "Ultimate Wireless", "2dc8:3109", FavoriteAttachPolicy.Always);
-        var favManual = new SavedFavorite("10.10.30.175", "1-66", "Manual Pad", "045e:028e", FavoriteAttachPolicy.Manual);
+        var favStream = new SavedFavorite("192.0.2.10", "1-65", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
+        var favAlways = new SavedFavorite("192.0.2.10", "1-64", "Ultimate Wireless", "2dc8:3109", FavoriteAttachPolicy.Always);
+        var favManual = new SavedFavorite("192.0.2.10", "1-66", "Manual Pad", "045e:028e", FavoriteAttachPolicy.Manual);
         var favs = new[] { favStream, favAlways, favManual };
 
         var onStart = DeviceLifecycleEngine.Reconcile(Array.Empty<AttachedUsbDevice>(), favs, isStreamActive: true, isPowerSuspended: false);
@@ -251,8 +251,8 @@ public class EtherBusTests
 
         var attached = new[]
         {
-            new AttachedUsbDevice(0, "10.10.30.175", "1-64", "Ultimate Wireless", "2dc8:3109", DateTimeOffset.UtcNow),
-            new AttachedUsbDevice(1, "10.10.30.175", "1-65", "Ultimate 2", "2dc8:310b", DateTimeOffset.UtcNow)
+            new AttachedUsbDevice(0, "192.0.2.10", "1-64", "Ultimate Wireless", "2dc8:3109", DateTimeOffset.UtcNow),
+            new AttachedUsbDevice(1, "192.0.2.10", "1-65", "Ultimate 2", "2dc8:310b", DateTimeOffset.UtcNow)
         };
         var onStop = DeviceLifecycleEngine.Reconcile(attached, favs, isStreamActive: false, isPowerSuspended: false);
         Assert.Equal(new[] { 1 }, onStop.PortsToDetach);
@@ -315,14 +315,14 @@ public class EtherBusTests
             ====================
             Port 00: <Port in Use> at Full Speed(12Mbps)
                    8BitDo : Ultimate 2 (2dc8:310b)
-                   1-1 -> usbip://10.10.30.175:3240/1-65
+                   1-1 -> usbip://192.0.2.10:3240/1-65
                        -> remote bus/dev 001/065
             """;
 
         var parsed = DeviceLifecycleEngine.ParseAttachedPorts(sample, DateTimeOffset.UtcNow);
         Assert.Single(parsed);
         Assert.Equal(0, parsed[0].Port);
-        Assert.Equal("10.10.30.175", parsed[0].ServerIp);
+        Assert.Equal("192.0.2.10", parsed[0].ServerIp);
         Assert.Equal("1-65", parsed[0].BusId);
         Assert.Equal("2dc8:310b", parsed[0].HardwareId);
     }
@@ -374,8 +374,8 @@ public class EtherBusTests
         try
         {
             var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, tempPath);
-            var fav = new SavedFavorite("10.10.30.175", "1-65", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
-            var cfg = new ServiceConfig(AutoScanOnStart: false, AutoConnectFavorites: true, SunshineHandoff: true, AutoDetachOnSleep: true, DefaultHostIp: "10.10.30.175", SunshinePort: 47990);
+            var fav = new SavedFavorite("192.0.2.10", "1-65", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.OnlyDuringStream);
+            var cfg = new ServiceConfig(AutoScanOnStart: false, AutoConnectFavorites: true, SunshineHandoff: true, AutoDetachOnSleep: true, DefaultHostIp: "192.0.2.10", SunshinePort: 47990);
 
             Assert.True(store.Update(_ => new PersistedServiceState([fav], cfg)).IsSuccess);
             var loaded = store.Load();
@@ -508,8 +508,8 @@ public class EtherBusTests
             Assert.True(configured.Ok);
             Assert.Contains(1, backend.LastStates.Keys);
 
-            var firstFavorite = new SavedFavorite("10.10.30.175", "1-1", "First", "1234:5678", FavoriteAttachPolicy.Manual);
-            var secondFavorite = new SavedFavorite("10.10.30.176", "1-2", "Second", "1234:5679", FavoriteAttachPolicy.Manual);
+            var firstFavorite = new SavedFavorite("192.0.2.10", "1-1", "First", "1234:5678", FavoriteAttachPolicy.Manual);
+            var secondFavorite = new SavedFavorite("192.0.2.11", "1-2", "Second", "1234:5679", FavoriteAttachPolicy.Manual);
             var replacementFavorite = firstFavorite with { Description = "First updated" };
             foreach (var favorite in new[] { firstFavorite, secondFavorite, replacementFavorite })
             {
@@ -605,7 +605,7 @@ public class EtherBusTests
     [InlineData("1234:zzzz")]
     public void ServiceConfigurationValidation_RejectsNullOrMalformedHardwareId(string? hardwareId)
     {
-        var fav = new SavedFavorite("10.10.30.175", "1-1", "Pad", hardwareId!, FavoriteAttachPolicy.Manual);
+        var fav = new SavedFavorite("192.0.2.10", "1-1", "Pad", hardwareId!, FavoriteAttachPolicy.Manual);
         var result = ServiceConfigurationValidation.Validate(new PersistedServiceState([fav]));
 
         Assert.False(result.IsSuccess);
@@ -615,7 +615,7 @@ public class EtherBusTests
     [Fact]
     public void ServiceConfigurationValidation_AllowsLegacyEmptyHardwareId()
     {
-        var fav = new SavedFavorite("10.10.30.175", "1-1", "Legacy Pad", "", FavoriteAttachPolicy.Manual);
+        var fav = new SavedFavorite("192.0.2.10", "1-1", "Legacy Pad", "", FavoriteAttachPolicy.Manual);
         var result = ServiceConfigurationValidation.Validate(new PersistedServiceState([fav]));
 
         Assert.True(result.IsSuccess);
@@ -678,8 +678,8 @@ public class EtherBusTests
 
             var rawSlots = new[]
             {
-                new GamepadSlotConfig(2, "  Player Two  ", VirtualGamepadProfile.Xbox360, BoundHostIp: " 10.10.30.175 ", BoundHardwareId: " 2DC8:3106 ", BoundSerial: "  SER-2  "),
-                new GamepadSlotConfig(1, "  Player One  ", VirtualGamepadProfile.Xbox360, BoundHostIp: " 10.10.30.175 ", BoundHardwareId: " 2DC8:310B ", BoundSerial: "   ")
+                new GamepadSlotConfig(2, "  Player Two  ", VirtualGamepadProfile.Xbox360, BoundHostIp: " 192.0.2.10 ", BoundHardwareId: " 2DC8:3106 ", BoundSerial: "  SER-2  "),
+                new GamepadSlotConfig(1, "  Player One  ", VirtualGamepadProfile.Xbox360, BoundHostIp: " 192.0.2.10 ", BoundHardwareId: " 2DC8:310B ", BoundSerial: "   ")
             };
 
             var configured = await server.DispatchAsync(
@@ -692,7 +692,7 @@ public class EtherBusTests
             Assert.Equal(2, snapshotSlots.Count);
             Assert.Equal(1, snapshotSlots[0].SlotIndex);
             Assert.Equal("Player One", snapshotSlots[0].Label);
-            Assert.Equal("10.10.30.175", snapshotSlots[0].BoundHostIp);
+            Assert.Equal("192.0.2.10", snapshotSlots[0].BoundHostIp);
             Assert.Equal("2dc8:310b", snapshotSlots[0].BoundHardwareId);
             Assert.Null(snapshotSlots[0].BoundSerial);
             Assert.Equal(2, snapshotSlots[1].SlotIndex);

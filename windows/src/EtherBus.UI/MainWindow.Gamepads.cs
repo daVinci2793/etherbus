@@ -258,8 +258,9 @@ public partial class MainWindow
             var cfg = _editableSlots[idx];
             var slotNumber = cfg.SlotIndex;
             var st = statuses.FirstOrDefault(s => s.Config.SlotIndex == slotNumber);
-            var rumbleNote = _gamepadBackendSupportsRumble && st?.SupportsRumble == false
-                ? "Rumble is not decoded for this profile yet (Xbox 360 profile supports rumble)"
+            var profileInfo = GamepadSlotEditor.DescribeProfile(cfg.Profile, _gamepadBackendSupportsRumble);
+            var rumbleNote = _gamepadBackendSupportsRumble && !profileInfo.SupportsRumble
+                ? profileInfo.CapabilitySummary
                 : null;
 
             var hdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
@@ -284,20 +285,25 @@ public partial class MainWindow
                 _slotStatusPills[slotNumber] = (statePill, pillLabel);
             hdrLeft.Children.Add(statePill);
 
-            if (st?.ConflictReason is not null || rumbleNote is not null)
+            var hdrNoteBlock = new System.Windows.Controls.TextBlock
             {
-                var note = string.Join(" · ", new[] { st?.ConflictReason, rumbleNote }.Where(static s => !string.IsNullOrWhiteSpace(s)));
-                hdrLeft.Children.Add(new System.Windows.Controls.TextBlock
-                {
-                    Text = note,
-                    FontSize = 11,
-                    Foreground = st?.ConflictReason is not null ? statusWarn : fgSecondary,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 0, 0),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    ToolTip = note
-                });
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            void UpdateSlotHeaderNote(VirtualGamepadProfileInfo info)
+            {
+                var pNote = _gamepadBackendSupportsRumble && !info.SupportsRumble ? info.CapabilitySummary : null;
+                var combined = string.Join(" · ", new[] { st?.ConflictReason, pNote }.Where(static s => !string.IsNullOrWhiteSpace(s)));
+                hdrNoteBlock.Text = combined;
+                hdrNoteBlock.ToolTip = string.IsNullOrEmpty(combined) ? null : combined;
+                hdrNoteBlock.Foreground = st?.ConflictReason is not null ? statusWarn : fgSecondary;
+                hdrNoteBlock.Visibility = string.IsNullOrEmpty(combined) ? Visibility.Collapsed : Visibility.Visible;
+                statePill.ToolTip = pNote;
             }
+            UpdateSlotHeaderNote(profileInfo);
+            hdrLeft.Children.Add(hdrNoteBlock);
 
             Grid.SetColumn(hdrLeft, 0);
             hdr.Children.Add(hdrLeft);
@@ -352,8 +358,8 @@ public partial class MainWindow
 
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(135) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(175) });
 
             var nameCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
             nameCol.Children.Add(new System.Windows.Controls.TextBlock { Text = "Display Label", FontSize = 11, Foreground = fgSecondary, Margin = new Thickness(0, 0, 0, 4) });
@@ -363,7 +369,7 @@ public partial class MainWindow
                 PlaceholderText = $"EtherBus Player {slotNumber}",
                 Height = 36,
                 VerticalContentAlignment = VerticalAlignment.Center,
-                ToolTip = "Friendly label shown in EtherBus (and exposed as the device name on Linux / HID-aware apps; Windows XInput games see standard Xbox 360 Controller)"
+                ToolTip = "Friendly label shown in EtherBus and Linux uinput. Windows XInput games identify Xbox 360 slots as standard Xbox 360 Controllers."
             };
             lblBox.TextChanged += (_, _) =>
             {
@@ -437,15 +443,29 @@ public partial class MainWindow
             {
                 Height = 36,
                 VerticalContentAlignment = VerticalAlignment.Center,
-                ToolTip = rumbleNote ?? "Select the virtual controller profile to emulate"
+                ToolTip = profileInfo.CapabilitySummary
             };
-            foreach (var p in Enum.GetValues<VirtualGamepadProfile>()) profBox.Items.Add(p);
-            profBox.SelectedItem = cfg.Profile;
+            foreach (var p in Enum.GetValues<VirtualGamepadProfile>())
+            {
+                var info = GamepadSlotEditor.DescribeProfile(p, _gamepadBackendSupportsRumble);
+                var item = new ComboBoxItem
+                {
+                    Content = info.DisplayName,
+                    Tag = p,
+                    ToolTip = info.CapabilitySummary
+                };
+                profBox.Items.Add(item);
+                if (p == cfg.Profile)
+                    profBox.SelectedItem = item;
+            }
             profBox.SelectionChanged += (_, _) =>
             {
-                if (profBox.SelectedItem is VirtualGamepadProfile p)
+                if (profBox.SelectedItem is ComboBoxItem { Tag: VirtualGamepadProfile p })
                 {
                     _editableSlots[idx] = _editableSlots[idx] with { Profile = p };
+                    var selectedInfo = GamepadSlotEditor.DescribeProfile(p, _gamepadBackendSupportsRumble);
+                    profBox.ToolTip = selectedInfo.CapabilitySummary;
+                    UpdateSlotHeaderNote(selectedInfo);
                     UpdateGamepadEditorButtons();
                 }
             };

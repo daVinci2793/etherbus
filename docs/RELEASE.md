@@ -10,9 +10,9 @@ failed CI build.
 
 1. Create a feature or fix branch from `main` (for example, `feat/linux-host` or `fix/tray-icon`).
 2. Commit using **Conventional Commits**:
-   - `fix: ...` -> bumps patch (`1.2.2` -> `1.2.3`)
-   - `feat: ...` -> bumps minor (`1.2.2` -> `1.3.0`)
-   - `feat!: ...` or `BREAKING CHANGE:` footer -> bumps major (`1.2.2` -> `2.0.0`)
+   - `fix: ...` -> bumps patch (`2.0.0` -> `2.0.1`)
+   - `feat: ...` -> bumps minor (`2.0.0` -> `2.1.0`)
+   - `feat!: ...` or `BREAKING CHANGE:` footer -> bumps major (`2.0.0` -> `3.0.0`)
    - `chore:`, `docs:`, `ci:`, `refactor:` -> no release bump on their own (grouped cleanly into the next release changelog)
 3. Open a Pull Request targeting `main`.
    - `.github/workflows/ci.yml` runs Windows `.NET 10` tests and Release build, portable Linux tests, live IPC authorization, Debian lint/shell/unit checks, and Android tests, native Debug APK and lint.
@@ -42,7 +42,7 @@ To rebuild an existing draft after a transient failure, dispatch the workflow on
 the release tag itself:
 
 ```powershell
-gh workflow run release.yml --ref v1.3.0 -f tag=v1.3.0
+gh workflow run release.yml --ref v2.1.0 -f tag=v2.1.0
 ```
 
 The dispatch ref and input tag must identify the same commit so attestation
@@ -52,11 +52,10 @@ the workflow refuses to replace their assets.
 ## Provenance and repository prerequisites
 
 The release target is **SLSA Build L2**, with signed hosted-build provenance.
-This is an acceptance target, not a claim about previously published binaries.
-Verify a downloaded asset with:
+Verify a downloaded asset on a public release with:
 
 ```powershell
-gh attestation verify .\EtherBus-v1.3.0-win-x64.msi --repo daVinci2793/etherbus
+gh attestation verify .\EtherBus-v2.1.0-win-x64.msi --repo daVinci2793/etherbus
 ```
 
 The repository enforces GitHub artifact attestations automatically when public

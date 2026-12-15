@@ -1,5 +1,24 @@
 namespace EtherBus.Core;
 
+public enum DeviceRoutingMode
+{
+    VirtualGamepadSlot,
+    RawUsbIpAttached,
+    AvailableGamepad,
+    AvailableGenericUsb
+}
+
+public sealed record DeviceRoutingSummary(
+    DeviceRoutingMode Mode,
+    int? SlotIndex,
+    bool RawAutoAttachPaused);
+
+public sealed record VirtualGamepadProfileInfo(
+    VirtualGamepadProfile Profile,
+    string DisplayName,
+    string CapabilitySummary,
+    bool SupportsRumble);
+
 /// <summary>
 /// Pure functional operations for managing the ordered list of persistent virtual gamepad slots
 /// (1..MaxSlots) with explicit add, targeted remove, reorder, and device opt-in helpers.
@@ -150,6 +169,77 @@ public static class GamepadSlotEditor
             string.Equals(s.BoundHardwareId, hardwareId.Trim(), StringComparison.OrdinalIgnoreCase) &&
             (string.IsNullOrWhiteSpace(s.BoundHostIp) ||
              string.Equals(s.BoundHostIp, serverIp.Trim(), StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public static VirtualGamepadProfileInfo DescribeProfile(
+        VirtualGamepadProfile profile,
+        bool backendSupportsRumble) =>
+        profile switch
+        {
+            VirtualGamepadProfile.Xbox360 => new VirtualGamepadProfileInfo(
+                profile,
+                "Xbox 360 (XInput)",
+                backendSupportsRumble
+                    ? "Rumble supported; Windows XInput games identify this slot as an Xbox 360 Controller."
+                    : "Input only on this OS; Windows XInput games identify this slot as an Xbox 360 Controller.",
+                backendSupportsRumble),
+            VirtualGamepadProfile.XboxOne => new VirtualGamepadProfileInfo(
+                profile,
+                "Xbox One / Series",
+                "Input only; use the Xbox 360 (XInput) profile for rumble.",
+                false),
+            VirtualGamepadProfile.DualSense => new VirtualGamepadProfileInfo(
+                profile,
+                "DualSense (PS5)",
+                "Input only; exposes a distinct controller name in SDL and DirectInput games.",
+                false),
+            VirtualGamepadProfile.SwitchPro => new VirtualGamepadProfileInfo(
+                profile,
+                "Switch Pro",
+                "Input only; exposes a distinct controller name in SDL and DirectInput games.",
+                false),
+            _ => new VirtualGamepadProfileInfo(
+                profile,
+                profile.ToString(),
+                "Input only.",
+                false)
+        };
+
+    public static DeviceRoutingSummary ClassifyDeviceRouting(
+        bool isAttachedRaw,
+        bool isFavorite,
+        GamepadSlotConfig? boundSlot,
+        bool isLikelyGamepad,
+        bool hostPaired)
+    {
+        if (boundSlot is not null)
+        {
+            return new DeviceRoutingSummary(
+                DeviceRoutingMode.VirtualGamepadSlot,
+                boundSlot.SlotIndex,
+                RawAutoAttachPaused: isFavorite);
+        }
+
+        if (isAttachedRaw)
+        {
+            return new DeviceRoutingSummary(
+                DeviceRoutingMode.RawUsbIpAttached,
+                SlotIndex: null,
+                RawAutoAttachPaused: false);
+        }
+
+        if (hostPaired && isLikelyGamepad)
+        {
+            return new DeviceRoutingSummary(
+                DeviceRoutingMode.AvailableGamepad,
+                SlotIndex: null,
+                RawAutoAttachPaused: false);
+        }
+
+        return new DeviceRoutingSummary(
+            DeviceRoutingMode.AvailableGenericUsb,
+            SlotIndex: null,
+            RawAutoAttachPaused: false);
     }
 
     public static bool IsLikelyGamepad(string? description, string? hardwareId)
