@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.2.0](https://github.com/daVinci2793/etherbus/compare/v2.1.0...v2.2.0) (2026-12-15)
+
+
+### Features
+
+* **gamepads:** Linux uinput EV_FF rumble, 4-profile Windows rumble, and USB/IP FFB tuning ([#10](https://github.com/daVinci2793/etherbus/issues/10)) ([9e52df6](https://github.com/daVinci2793/etherbus/commit/9e52df6228f49a2b830e17558a81c28358452a3b))
+
+
+### Documentation
+
+* **release:** document repository rulesets, public v2.1.0 attestation evidence, and WinGet deferral ([#9](https://github.com/daVinci2793/etherbus/issues/9)) ([a361d2b](https://github.com/daVinci2793/etherbus/commit/a361d2b02dbf082fe47bb6a74fd2c041425f41bb))
+* **specs:** finalize lean Spec 002 symmetric node and Linux USB/IP host plan ([#12](https://github.com/daVinci2793/etherbus/issues/12)) ([9c446c5](https://github.com/daVinci2793/etherbus/commit/9c446c5f763d3ae414349412dc715f2ae22569c6))
+* **specs:** update spec 002 HIL scope and pause planned spec 003 ([#11](https://github.com/daVinci2793/etherbus/issues/11)) ([c38c31e](https://github.com/daVinci2793/etherbus/commit/c38c31eff4e1ff652415289020c5e963216fc238))
+
+
+### CI/CD
+
+* **codeql:** pin Kotlin to 2.4.21 for CodeQL extractor compatibility and tighten Dependabot ignores ([#5](https://github.com/daVinci2793/etherbus/issues/5)) ([e49b32b](https://github.com/daVinci2793/etherbus/commit/e49b32b4e23efce555948f5b268f0ed5f3fc9436))
+
 ## [2.1.0](https://github.com/daVinci2793/etherbus/compare/v2.0.0...v2.1.0) (2026-12-15)
 
 
