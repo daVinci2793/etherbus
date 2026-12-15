@@ -114,11 +114,11 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Run Windows xUnit tests
-        run: dotnet test windows/EtherBus.slnx -c Release --nologo
-
       - name: Build Windows solution
         run: dotnet build windows/EtherBus.slnx -c Release --nologo
+
+      - name: Run Windows xUnit tests
+        run: dotnet test windows/EtherBus.slnx -c Release --no-build --nologo
 
       - name: Build MSI custom actions
         run: dotnet build packaging/windows/CustomActions/EtherBus.CustomActions.csproj -c Release --nologo
@@ -148,7 +148,16 @@ jobs:
           $stageDir = Join-Path $env:RUNNER_TEMP "hidmaestro"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
           $zipPath = Join-Path $stageDir "HIDMaestro-v2.4.2.zip"
-          Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -MaximumRetryCount 3 -RetryIntervalSec 5
+              break
+            } catch {
+              if ($attempt -eq 3) { throw }
+              Write-Warning "HIDMaestro download attempt $attempt failed ($($_.Exception.Message)); retrying..."
+              Start-Sleep -Seconds ($attempt * 5)
+            }
+          }
 
           $actualZipSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actualZipSha -ne $expectedZipSha) {
@@ -297,10 +306,26 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          cache: 'gradle'
+          cache-read-only: true
+          cache-dependency-path: |
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/**/*.gradle*
+
+      - name: Warm Gradle wrapper and plugin resolution
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            ./gradlew help --no-daemon --console=plain && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
 
       - name: Check Kotlin style, run Android unit tests and lint
         working-directory: android
-        run: chmod +x gradlew && ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:lintDebug --no-daemon --console=plain
+        run: ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:lintDebug --no-daemon --no-build-cache --console=plain
 
       - name: Assemble and verify signed Android Release APK
         working-directory: android

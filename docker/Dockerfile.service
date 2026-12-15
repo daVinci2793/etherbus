@@ -4,11 +4,15 @@ WORKDIR /src
 
 COPY global.json ./
 COPY windows/Directory.Build.props windows/Directory.Packages.props ./windows/
+COPY windows/src/EtherBus.Core/EtherBus.Core.csproj ./windows/src/EtherBus.Core/
+COPY windows/src/EtherBus.Service/EtherBus.Service.csproj ./windows/src/EtherBus.Service/
+RUN dotnet restore windows/src/EtherBus.Service/EtherBus.Service.csproj -r linux-x64 --nologo
+
 COPY windows/src/EtherBus.Core/ ./windows/src/EtherBus.Core/
 COPY windows/src/EtherBus.Service/ ./windows/src/EtherBus.Service/
 
 RUN dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj \
-    -c Release -r linux-x64 --self-contained false -o /app/publish --nologo
+    -c Release -r linux-x64 --self-contained false --no-restore -o /app/publish --nologo
 
 FROM build AS tests
 COPY windows/tests/EtherBus.Tests/ ./windows/tests/EtherBus.Tests/
