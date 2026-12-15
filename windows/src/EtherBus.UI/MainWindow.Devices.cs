@@ -261,12 +261,34 @@ public partial class MainWindow
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                    var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                    left.Children.Add(new System.Windows.Controls.TextBlock { Text = dev.Description, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary });
-                    var meta = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+                    var boundSlot = GamepadSlotEditor.FindSlotForDevice(snap.Config?.GamepadSlots, host.ServerIp, dev.HardwareId);
+                    var routing = GamepadSlotEditor.ClassifyDeviceRouting(
+                        isAttachedRaw: isAttached,
+                        isFavorite: isFav,
+                        boundSlot: boundSlot,
+                        isLikelyGamepad: GamepadSlotEditor.IsLikelyGamepad(dev.Description, dev.HardwareId),
+                        hostPaired: pairedHost is not null);
+
+                    var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+                    left.Children.Add(new System.Windows.Controls.TextBlock { Text = dev.Description, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, TextTrimming = TextTrimming.CharacterEllipsis });
+                    var meta = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
                     var busPill = UiElementFactory.MakePill($"BUS {dev.BusId}", fgSecondary, "#222632");
                     busPill.Margin = new Thickness(0, 0, 6, 0);
                     meta.Children.Add(busPill);
+                    if (routing.Mode == DeviceRoutingMode.VirtualGamepadSlot)
+                    {
+                        var modePill = UiElementFactory.MakePill("VIRTUAL SLOT", (Brush)FindResource("StatusInfo"), "#1B2A44");
+                        modePill.Margin = new Thickness(0, 0, 6, 0);
+                        modePill.ToolTip = $"Streams into Persistent Virtual Gamepad Player {routing.SlotIndex}; raw USB/IP passthrough is bypassed";
+                        meta.Children.Add(modePill);
+                    }
+                    else if (routing.Mode == DeviceRoutingMode.RawUsbIpAttached)
+                    {
+                        var modePill = UiElementFactory.MakePill("RAW USB/IP", statusOk, "#142B22");
+                        modePill.Margin = new Thickness(0, 0, 6, 0);
+                        modePill.ToolTip = "Forwarded directly over raw USB/IP passthrough";
+                        meta.Children.Add(modePill);
+                    }
                     if (!string.IsNullOrEmpty(dev.HardwareId))
                         meta.Children.Add(new System.Windows.Controls.TextBlock { Text = dev.HardwareId, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = fgSecondary, VerticalAlignment = VerticalAlignment.Center });
                     left.Children.Add(meta);
@@ -275,24 +297,22 @@ public partial class MainWindow
 
                     var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-                    var boundSlot = GamepadSlotEditor.FindSlotForDevice(snap.Config?.GamepadSlots, host.ServerIp, dev.HardwareId);
-                    if (boundSlot is not null)
+                    if (routing.Mode == DeviceRoutingMode.VirtualGamepadSlot)
                     {
                         var btnSlot = new Wpf.Ui.Controls.Button
                         {
-                            Content = $"Player {boundSlot.SlotIndex}",
+                            Content = $"Player {routing.SlotIndex}",
                             Icon = new SymbolIcon(SymbolRegular.Games20),
                             Appearance = ControlAppearance.Secondary,
                             Height = 30,
-                            ToolTip = $"Managed by Persistent Virtual Gamepad Player {boundSlot.SlotIndex} (excluded from raw USB/IP). Click to manage."
+                            ToolTip = $"Managed by Persistent Virtual Gamepad Player {routing.SlotIndex} (stays mounted across sleep and wake). Click to open Gamepads."
                         };
                         btnSlot.Click += (_, _) => NavGamepads_Click(navGamepads, new RoutedEventArgs());
                         right.Children.Add(btnSlot);
                     }
                     else
                     {
-                        if (pairedHost is not null && !isAttached && !string.IsNullOrEmpty(dev.HardwareId) &&
-                            GamepadSlotEditor.IsLikelyGamepad(dev.Description, dev.HardwareId))
+                        if (routing.Mode == DeviceRoutingMode.AvailableGamepad && !string.IsNullOrEmpty(dev.HardwareId))
                         {
                             var devHost = host.ServerIp;
                             var devHw = dev.HardwareId;
@@ -304,7 +324,7 @@ public partial class MainWindow
                                 Appearance = ControlAppearance.Secondary,
                                 Height = 30,
                                 Margin = new Thickness(0, 0, 6, 0),
-                                ToolTip = "Use Persistent Virtual Gamepad mode: keeps Player 1-4 stable across controller sleep and wake"
+                                ToolTip = "Recommended for XInput controllers: keeps Player 1-4 mounted across sleep and wake instead of raw USB/IP hotplugs"
                             };
                             btnOptIn.Click += async (_, _) => await OptInDeviceToGamepadSlotAsync(devHost, devHw, devDesc);
                             right.Children.Add(btnOptIn);
@@ -315,7 +335,7 @@ public partial class MainWindow
                             Icon = new SymbolIcon(SymbolRegular.Star20) { Filled = isFav },
                             Appearance = ControlAppearance.Transparent,
                             Foreground = isFav ? statusWarn : fgSecondary,
-                            ToolTip = isFav ? "Remove from USB/IP Favorites" : "Save as USB/IP Favorite (auto-attach raw USB device)",
+                            ToolTip = isFav ? "Remove from Raw USB/IP Favorites" : "Save as Raw USB/IP Favorite (auto-attach physical USB device for peripherals or non-XInput pads)",
                             Height = 30,
                             Width = 34,
                             Padding = new Thickness(0),
@@ -344,7 +364,7 @@ public partial class MainWindow
                             MinWidth = 76,
                             ToolTip = isAttached
                                 ? "Currently attached via raw USB/IP passthrough"
-                                : "Attach via raw USB/IP passthrough (forwards the physical USB device directly)"
+                                : "Attach via raw USB/IP passthrough (forwards the physical USB device directly; disconnects when a wireless controller sleeps)"
                         };
                         btnAttach.Click += async (_, _) =>
                         {
@@ -393,22 +413,20 @@ public partial class MainWindow
                 fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 fGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var fLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                fLeft.Children.Add(new System.Windows.Controls.TextBlock { Text = fav.Description, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary });
-                var fMeta = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+                var fLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+                fLeft.Children.Add(new System.Windows.Controls.TextBlock { Text = fav.Description, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, TextTrimming = TextTrimming.CharacterEllipsis });
+                var fMeta = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
                 var addrPill = UiElementFactory.MakePill($"{fav.ServerIp} · {fav.BusId}", fgSecondary, "#222632");
                 addrPill.Margin = new Thickness(0, 0, 6, 0);
                 fMeta.Children.Add(addrPill);
                 if (!string.IsNullOrEmpty(fav.HardwareId))
                     fMeta.Children.Add(new System.Windows.Controls.TextBlock { Text = fav.HardwareId, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = fgSecondary, VerticalAlignment = VerticalAlignment.Center });
-                var boundSlot = snap.Config?.GamepadSlots?.FirstOrDefault(s =>
-                    !string.IsNullOrEmpty(s.BoundHardwareId) &&
-                    string.Equals(s.BoundHardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase) &&
-                    (string.IsNullOrEmpty(s.BoundHostIp) || string.Equals(s.BoundHostIp, fav.ServerIp, StringComparison.OrdinalIgnoreCase)));
+                var boundSlot = GamepadSlotEditor.FindSlotForDevice(snap.Config?.GamepadSlots, fav.ServerIp, fav.HardwareId);
                 if (boundSlot is not null)
                 {
-                    var slotPill = UiElementFactory.MakePill($"Virtual Slot {boundSlot.SlotIndex}", statusInfo, "#1B2A44");
+                    var slotPill = UiElementFactory.MakePill($"Paused · Virtual Slot {boundSlot.SlotIndex}", statusWarn, "#332410");
                     slotPill.Margin = new Thickness(8, 0, 0, 0);
+                    slotPill.ToolTip = $"Virtual Slot {boundSlot.SlotIndex} owns this controller, so raw USB/IP auto-attach is paused. Remove this favorite if you only use Virtual Slot mode.";
                     fMeta.Children.Add(slotPill);
                 }
                 fLeft.Children.Add(fMeta);
@@ -426,12 +444,16 @@ public partial class MainWindow
                 {
                     Content = policyLabel,
                     Appearance = ControlAppearance.Secondary,
-                    Foreground = statusInfo,
+                    Foreground = boundSlot is not null ? fgSecondary : statusInfo,
+                    IsEnabled = boundSlot is null,
                     Height = 30,
                     Padding = new Thickness(10, 0, 10, 0),
                     Margin = new Thickness(0, 0, 6, 0),
-                    ToolTip = "Click to cycle attach policy: Stream Only -> Always -> Manual"
+                    ToolTip = boundSlot is not null
+                        ? $"Paused while Virtual Slot {boundSlot.SlotIndex} owns this controller"
+                        : "Click to cycle raw USB/IP attach policy: Stream Only -> Always -> Manual"
                 };
+                ToolTipService.SetShowOnDisabled(btnPolicy, true);
                 var capturedFav = fav;
                 btnPolicy.Click += async (_, _) =>
                 {

@@ -188,16 +188,16 @@ public class GamepadSlotTests
     public void GamepadSlotRouter_ValidatesConstraintsAndRejectsDuplicateBindings()
     {
         var valid = GamepadSlotRouter.ValidateSlotSet([
-            new GamepadSlotConfig(1, "Player 1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2DC8:310B"),
-            new GamepadSlotConfig(2, "Player 2", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2DC8:3106")
+            new GamepadSlotConfig(1, "Player 1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2DC8:310B"),
+            new GamepadSlotConfig(2, "Player 2", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2DC8:3106")
         ]);
         Assert.True(valid.IsSuccess);
         Assert.Equal("2dc8:310b", valid.Value![0].BoundHardwareId);
 
         // Duplicate binding across two slots must fail
         var dupBinding = GamepadSlotRouter.ValidateSlotSet([
-            new GamepadSlotConfig(1, "P1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b"),
-            new GamepadSlotConfig(2, "P2", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b")
+            new GamepadSlotConfig(1, "P1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:310b"),
+            new GamepadSlotConfig(2, "P2", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:310b")
         ]);
         Assert.False(dupBinding.IsSuccess);
         Assert.Equal("DUPLICATE_BINDING", dupBinding.ErrorCode);
@@ -302,9 +302,9 @@ public class GamepadSlotTests
     [Fact]
     public void Reconcile_ExcludesAndDetaches_BoundPersistentGamepad_FR006()
     {
-        var fav = new SavedFavorite("10.10.30.175", "1-5", "8BitDo Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.Always);
-        var live = new[] { new AttachedUsbDevice(1, "10.10.30.175", "1-5", "8BitDo Ultimate 2", "2dc8:310b", DateTimeOffset.UtcNow) };
-        var slots = new[] { new GamepadSlotConfig(1, "Purple P1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b") };
+        var fav = new SavedFavorite("192.0.2.10", "1-5", "8BitDo Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.Always);
+        var live = new[] { new AttachedUsbDevice(1, "192.0.2.10", "1-5", "8BitDo Ultimate 2", "2dc8:310b", DateTimeOffset.UtcNow) };
+        var slots = new[] { new GamepadSlotConfig(1, "Purple P1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:310b") };
 
         // Already attached raw port must be detached and NOT re-attached
         var plan = DeviceLifecycleEngine.Reconcile(live, new[] { fav }, isStreamActive: true, isPowerSuspended: false, persistentGamepadSlots: slots);
@@ -369,8 +369,8 @@ public class GamepadSlotTests
     public void ComputeSlotSyncHash_IsDeterministic_AndChangesOnAnyMeaningfulMutation()
     {
         var key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
-        var s1 = new GamepadSlotConfig(1, "Purple P1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b");
-        var s2 = new GamepadSlotConfig(2, "White P2", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:3106");
+        var s1 = new GamepadSlotConfig(1, "Purple P1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:310b");
+        var s2 = new GamepadSlotConfig(2, "White P2", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:3106");
 
         var hA = GamepadSlotRouter.ComputeSlotSyncHash("10.10.10.50", 3245, key, new[] { s1, s2 });
         var hB = GamepadSlotRouter.ComputeSlotSyncHash("10.10.10.50", 3245, key, new[] { s2, s1 }); // order-independent
@@ -385,8 +385,8 @@ public class GamepadSlotTests
     [Fact]
     public void DeviceLifecycleEngine_ExcludesPersistentSlotDevicesFromRawUsbIpAttach()
     {
-        var fav = new SavedFavorite("10.10.30.175", "1-96", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.Always);
-        var slots = new[] { new GamepadSlotConfig(1, "Player 1", VirtualGamepadProfile.Xbox360, "10.10.30.175", "2dc8:310b") };
+        var fav = new SavedFavorite("192.0.2.10", "1-96", "Ultimate 2", "2dc8:310b", FavoriteAttachPolicy.Always);
+        var slots = new[] { new GamepadSlotConfig(1, "Player 1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:310b") };
 
         var plan = DeviceLifecycleEngine.Reconcile(
             Array.Empty<AttachedUsbDevice>(),
@@ -604,22 +604,22 @@ public class GamepadSlotTests
     {
         IReadOnlyList<GamepadSlotConfig> slots = [];
 
-        var r1 = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "2DC8:3106");
+        var r1 = GamepadSlotEditor.AddSlot(slots, "192.0.2.10", "2DC8:3106");
         Assert.True(r1.IsSuccess);
         slots = r1.Value!;
         Assert.Equal("EtherBus Player 1", slots[0].Label);
         Assert.Equal("2dc8:3106", slots[0].BoundHardwareId);
 
         // Duplicate controller rejected
-        var dup = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "2dc8:3106");
+        var dup = GamepadSlotEditor.AddSlot(slots, "192.0.2.10", "2dc8:3106");
         Assert.False(dup.IsSuccess);
         Assert.Equal("DUPLICATE_BINDING", dup.ErrorCode);
 
-        var r2 = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "2dc8:310b", "Couch Pad");
+        var r2 = GamepadSlotEditor.AddSlot(slots, "192.0.2.10", "2dc8:310b", "Couch Pad");
         Assert.True(r2.IsSuccess);
         slots = r2.Value!;
 
-        var r3 = GamepadSlotEditor.AddSlot(slots, "10.10.30.175", "045e:028e");
+        var r3 = GamepadSlotEditor.AddSlot(slots, "192.0.2.10", "045e:028e");
         Assert.True(r3.IsSuccess);
         slots = r3.Value!;
 
@@ -645,18 +645,62 @@ public class GamepadSlotTests
         Assert.Equal(2, slots[1].SlotIndex);
 
         // Fill to MaxSlots (4) and reject 5th
-        slots = GamepadSlotEditor.AddSlot(slots, "10.10.30.175").Value!;
-        slots = GamepadSlotEditor.AddSlot(slots, "10.10.30.175").Value!;
-        var fifth = GamepadSlotEditor.AddSlot(slots, "10.10.30.175");
+        slots = GamepadSlotEditor.AddSlot(slots, "192.0.2.10").Value!;
+        slots = GamepadSlotEditor.AddSlot(slots, "192.0.2.10").Value!;
+        var fifth = GamepadSlotEditor.AddSlot(slots, "192.0.2.10");
         Assert.False(fifth.IsSuccess);
         Assert.Equal("SLOT_LIMIT", fifth.ErrorCode);
 
         // Device lookup & likely gamepad heuristic
-        var found = GamepadSlotEditor.FindSlotForDevice(slots, "10.10.30.175", "2DC8:310B");
+        var found = GamepadSlotEditor.FindSlotForDevice(slots, "192.0.2.10", "2DC8:310B");
         Assert.NotNull(found);
         Assert.Equal(2, found.SlotIndex);
         Assert.True(GamepadSlotEditor.IsLikelyGamepad("Ultimate 2", "2dc8:6013"));
         Assert.False(GamepadSlotEditor.IsLikelyGamepad("SanDisk USB Drive", "0781:5583"));
+    }
+
+    [Fact]
+    public void GamepadSlotEditor_DescribeProfile_MatchesBackendRumbleSupportAndHumanLabels()
+    {
+        var x360WithRumble = GamepadSlotEditor.DescribeProfile(VirtualGamepadProfile.Xbox360, backendSupportsRumble: true);
+        Assert.Equal("Xbox 360 (XInput)", x360WithRumble.DisplayName);
+        Assert.True(x360WithRumble.SupportsRumble);
+
+        var x360NoRumble = GamepadSlotEditor.DescribeProfile(VirtualGamepadProfile.Xbox360, backendSupportsRumble: false);
+        Assert.False(x360NoRumble.SupportsRumble);
+
+        var dualSense = GamepadSlotEditor.DescribeProfile(VirtualGamepadProfile.DualSense, backendSupportsRumble: true);
+        Assert.Equal("DualSense (PS5)", dualSense.DisplayName);
+        Assert.False(dualSense.SupportsRumble);
+
+        var switchPro = GamepadSlotEditor.DescribeProfile(VirtualGamepadProfile.SwitchPro, backendSupportsRumble: true);
+        Assert.Equal("Switch Pro", switchPro.DisplayName);
+        Assert.False(switchPro.SupportsRumble);
+    }
+
+    [Fact]
+    public void GamepadSlotEditor_ClassifyDeviceRouting_DistinguishesVirtualSlotPausedFavoriteAndRawModes()
+    {
+        var slot1 = new GamepadSlotConfig(1, "EtherBus Player 1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:3106");
+
+        var slotWithStaleFav = GamepadSlotEditor.ClassifyDeviceRouting(
+            isAttachedRaw: false, isFavorite: true, boundSlot: slot1, isLikelyGamepad: true, hostPaired: true);
+        Assert.Equal(DeviceRoutingMode.VirtualGamepadSlot, slotWithStaleFav.Mode);
+        Assert.Equal(1, slotWithStaleFav.SlotIndex);
+        Assert.True(slotWithStaleFav.RawAutoAttachPaused);
+
+        var rawAttached = GamepadSlotEditor.ClassifyDeviceRouting(
+            isAttachedRaw: true, isFavorite: true, boundSlot: null, isLikelyGamepad: true, hostPaired: true);
+        Assert.Equal(DeviceRoutingMode.RawUsbIpAttached, rawAttached.Mode);
+        Assert.False(rawAttached.RawAutoAttachPaused);
+
+        var availablePad = GamepadSlotEditor.ClassifyDeviceRouting(
+            isAttachedRaw: false, isFavorite: false, boundSlot: null, isLikelyGamepad: true, hostPaired: true);
+        Assert.Equal(DeviceRoutingMode.AvailableGamepad, availablePad.Mode);
+
+        var unpairedPad = GamepadSlotEditor.ClassifyDeviceRouting(
+            isAttachedRaw: false, isFavorite: false, boundSlot: null, isLikelyGamepad: true, hostPaired: false);
+        Assert.Equal(DeviceRoutingMode.AvailableGenericUsb, unpairedPad.Mode);
     }
 
     private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider

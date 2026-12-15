@@ -77,15 +77,12 @@ public sealed class GamepadSlotWorker : BackgroundService
     {
         var probe = _backend.ProbeAvailability();
         var statuses = _router.GetStatuses();
-        var supportsRumble = statuses.Count > 0
-            ? statuses.Any(s => _backend.SupportsRumbleForProfile(s.Config.Profile))
-            : _backend.SupportsRumble;
         return new GamepadSlotsResponse(
             BackendName: _backend.BackendName,
             BackendReady: probe.IsSuccess,
             BackendStatus: probe.IsSuccess ? probe.Value! : probe.ErrorMessage,
             Slots: statuses,
-            SupportsRumble: supportsRumble,
+            SupportsRumble: _backend.SupportsRumble,
             Hosts: _hostStatuses.Values.OrderBy(s => s.Host, StringComparer.OrdinalIgnoreCase).ToArray());
     }
 
