@@ -7,8 +7,8 @@ EtherBus shares physical USB peripherals across a local network using standard U
 
 ## How it works
 
-1. **Generic USB over IP (`TCP 3240`)**: Forwards USB Control, Bulk, Interrupt, and (through the Android `usbfs` JNI bridge) Isochronous transfers straight into native OS drivers (`usbip-win2` on Windows, `vhci_hcd` on Linux). Works with cameras, 3D printers, audio interfaces, DualSense and Switch Pro controllers, steering wheels, and opt-in storage.
-2. **Persistent Virtual Gamepad Slots (`UDP 3245`, optional)**: Mounts 1 to 4 virtual Xbox 360 controllers in Session 0 on Windows (**HIDMaestro** UMDF2, MIT) or `/dev/uinput` on Linux (axes, buttons, and D-pad). Physical USB XInput controllers stream HMAC-SHA256 authenticated input at their native polling rate while the virtual pads stay mounted across dock, sleep, and wake cycles.
+1. **Generic USB over IP (`TCP 3240`)**: Forwards USB Control, Bulk, Interrupt, and (through the Android `usbfs` JNI bridge) Isochronous transfers straight into native OS drivers (`usbip-win2` on Windows, `vhci_hcd` on Linux) with low-latency socket and reaper-thread scheduling. Recommended for wired force-feedback steering wheels, flight sticks/HOTAS, cameras, 3D printers, audio interfaces, and opt-in storage.
+2. **Persistent Virtual Gamepad Slots (`UDP 3245`, optional)**: Mounts 1 to 4 virtual controllers in Session 0 on Windows (**HIDMaestro** UMDF2, MIT, with rumble across Xbox 360, Xbox One/Series, DualSense, and Switch Pro profiles) or `/dev/uinput` on Linux (axes, buttons, D-pad, and `EV_FF` rumble). Physical USB XInput controllers stream HMAC-SHA256 authenticated input at their native polling rate while the virtual pads stay mounted across dock, sleep, and wake cycles.
 
 > **Network scope**: Standard USB/IP (`TCP 3240`) and read-only discovery (`TCP 3241`) run in plaintext. Configuration uses paired, certificate-pinned TLS (`TCP 3246`). Use a trusted private LAN or WireGuard/Tailscale for USB data and gamepad-payload confidentiality. See [Control pairing](docs/CONTROL-PAIRING.md).
 

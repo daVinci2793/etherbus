@@ -56,7 +56,7 @@ function Invoke-Style {
     Set-AndroidEnv
     Push-Location $AndroidDir
     try {
-        $gradleTasks = if ($Fix) { @("spotlessApply") } else { @("spotlessCheck", ":app:lintDebug") }
+        [string[]]$gradleTasks = if ($Fix) { @("spotlessApply") } else { @("spotlessCheck", ":app:lintDebug") }
         & .\gradlew.bat @gradleTasks --no-daemon --console=plain
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     } finally {

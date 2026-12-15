@@ -32,6 +32,14 @@ data class UsbIpCmdSubmit(
 }
 
 object UsbIpUrb {
+    private val headerBuffer = ThreadLocal.withInitial { ByteArray(48) }
+
+    private fun putBe32(buf: ByteArray, offset: Int, value: Int) {
+        buf[offset] = (value ushr 24).toByte()
+        buf[offset + 1] = (value ushr 16).toByte()
+        buf[offset + 2] = (value ushr 8).toByte()
+        buf[offset + 3] = value.toByte()
+    }
 
     /** Reads a 48-byte USBIP_CMD_SUBMIT header. */
     fun readCmdSubmit(input: DataInputStream): UsbIpCmdSubmit {
@@ -76,18 +84,16 @@ object UsbIpUrb {
         data: ByteArray?,
         isoDescriptors: ByteArray? = null,
     ) {
-        output.writeInt(UsbIpConstants.USBIP_RET_SUBMIT)
-        output.writeInt(seqNum)
-        output.writeInt(0)
-        output.writeInt(0)
-        output.writeInt(0)
-        output.writeInt(status)
-        output.writeInt(actualLength)
-        output.writeInt(startFrame)
-        output.writeInt(numberOfPackets)
-        output.writeInt(errorCount)
-
-        output.write(ByteArray(8))
+        val header = headerBuffer.get()!!
+        header.fill(0)
+        putBe32(header, 0, UsbIpConstants.USBIP_RET_SUBMIT)
+        putBe32(header, 4, seqNum)
+        putBe32(header, 20, status)
+        putBe32(header, 24, actualLength)
+        putBe32(header, 28, startFrame)
+        putBe32(header, 32, numberOfPackets)
+        putBe32(header, 36, errorCount)
+        output.write(header, 0, 48)
 
         // If Device -> Host transfer (IN) and length > 0, write received payload
         if (direction == UsbIpConstants.USBIP_DIR_IN && actualLength > 0 && data != null) {
@@ -106,13 +112,12 @@ object UsbIpUrb {
         seqNum: Int,
         status: Int,
     ) {
-        output.writeInt(UsbIpConstants.USBIP_RET_UNLINK)
-        output.writeInt(seqNum)
-        output.writeInt(0)
-        output.writeInt(0)
-        output.writeInt(0)
-        output.writeInt(status)
-        output.write(ByteArray(24)) // 24 bytes padding
+        val header = headerBuffer.get()!!
+        header.fill(0)
+        putBe32(header, 0, UsbIpConstants.USBIP_RET_UNLINK)
+        putBe32(header, 4, seqNum)
+        putBe32(header, 20, status)
+        output.write(header, 0, 48)
         output.flush()
     }
 }

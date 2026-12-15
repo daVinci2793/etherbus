@@ -13,22 +13,35 @@ namespace EtherBus.Service.Gamepads;
 /// </summary>
 public sealed class LinuxUinputBackend : IVirtualGamepadBackend
 {
-    private const int O_WRONLY = 1;
+    private const int O_RDWR = 2;
     private const int O_NONBLOCK = 0x800;
     private const int O_CLOEXEC = 0x80000;
 
     private const uint UI_SET_EVBIT = 0x40045564;
     private const uint UI_SET_KEYBIT = 0x40045565;
     private const uint UI_SET_ABSBIT = 0x40045567;
+    private const uint UI_SET_FFBIT = 0x4004556b;
     private const uint UI_DEV_SETUP = 0x405c5503;
     private const uint UI_ABS_SETUP = 0x401c5504;
     private const uint UI_DEV_CREATE = 0x5501;
     private const uint UI_DEV_DESTROY = 0x5502;
+    private const uint UI_BEGIN_FF_UPLOAD = 0xc06855c8;
+    private const uint UI_END_FF_UPLOAD = 0x406855c9;
+    private const uint UI_BEGIN_FF_ERASE = 0xc00c55ca;
+    private const uint UI_END_FF_ERASE = 0x400c55cb;
 
     private const int EV_SYN = 0x00;
     private const int EV_KEY = 0x01;
     private const int EV_ABS = 0x03;
+    private const int EV_FF = 0x15;
+    private const ushort EV_UINPUT = 0x0101;
+    private const ushort UI_FF_UPLOAD = 1;
+    private const ushort UI_FF_ERASE = 2;
+    private const int FF_RUMBLE = 0x50;
     private const ushort BUS_USB = 0x03;
+    private const short POLLIN = 0x0001;
+    private const int EAGAIN = 11;
+    private const int EINTR = 4;
 
     private const ushort ABS_X = 0x00;
     private const ushort ABS_Y = 0x01;
@@ -59,16 +72,22 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     private const uint DPAD_LEFT = 0x4000;
     private const uint DPAD_RIGHT = 0x8000;
 
+    private sealed record MountedSlot(
+        UinputDeviceHandle Fd,
+        CancellationTokenSource? FfCts,
+        Thread? FfThread,
+        UinputForceFeedbackState FfState);
+
     private readonly ILogger<LinuxUinputBackend> _logger;
-    private readonly Dictionary<int, UinputDeviceHandle> _slotFds = new();
+    private readonly Dictionary<int, MountedSlot> _slots = new();
     private readonly Action<UinputDeviceHandle, ushort, ushort, int> _emit;
     private readonly Lock _gate = new();
     private bool _disposed;
     private long? _lastSubmitWarning;
 
     public string BackendName => "Linux uinput (/dev/uinput)";
-    public bool SupportsRumble => false;
-    public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) => false;
+    public bool SupportsRumble => true;
+    public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) => true;
     public event Action<GamepadRumbleState>? RumbleReceived;
 
     public LinuxUinputBackend(ILogger<LinuxUinputBackend> logger) : this(logger, Emit)
@@ -146,6 +165,39 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
         public int Value;
     }
 
+    // Verified against Linux UAPI <linux/uinput.h> and <linux/input.h> on 64-bit x86_64 and aarch64:
+    // sizeof(struct ff_effect) = 48 (type@0, id@2, replay.length@10, replay.delay@12, u.rumble.strong@16, u.rumble.weak@18),
+    // sizeof(struct uinput_ff_upload) = 104 (request_id@0, retval@4, effect@8, old@56).
+    [StructLayout(LayoutKind.Explicit, Size = 104)]
+    private struct UinputFfUpload
+    {
+        [FieldOffset(0)] public uint RequestId;
+        [FieldOffset(4)] public int RetVal;
+        [FieldOffset(8)] public ushort EffectType;
+        [FieldOffset(10)] public short EffectId;
+        [FieldOffset(18)] public ushort ReplayLengthMs;
+        [FieldOffset(20)] public ushort ReplayDelayMs;
+        [FieldOffset(24)] public ushort StrongMagnitude;
+        [FieldOffset(26)] public ushort WeakMagnitude;
+    }
+
+    // Verified sizeof(struct uinput_ff_erase) = 12 (request_id@0, retval@4, effect_id@8).
+    [StructLayout(LayoutKind.Explicit, Size = 12)]
+    private struct UinputFfErase
+    {
+        [FieldOffset(0)] public uint RequestId;
+        [FieldOffset(4)] public int RetVal;
+        [FieldOffset(8)] public uint EffectId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
+    }
+
     [DllImport("libc", SetLastError = true)]
     private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string pathname, int flags);
 
@@ -162,6 +214,12 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     private static extern int ioctl(UinputDeviceHandle fd, nuint request, ref UinputAbsSetup setup);
 
     [DllImport("libc", SetLastError = true)]
+    private static extern int ioctl(UinputDeviceHandle fd, nuint request, ref UinputFfUpload upload);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int ioctl(UinputDeviceHandle fd, nuint request, ref UinputFfErase erase);
+
+    [DllImport("libc", SetLastError = true)]
     private static extern int ioctl(UinputDeviceHandle fd, nuint request);
 
     [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
@@ -170,13 +228,19 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     [DllImport("libc", SetLastError = true)]
     private static extern nint write(UinputDeviceHandle fd, ref InputEvent ev, nuint count);
 
+    [DllImport("libc", SetLastError = true)]
+    private static extern nint read(UinputDeviceHandle fd, out InputEvent ev, nuint count);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int poll(ref PollFd fds, nuint nfds, int timeout);
+
     public Result<string> ProbeAvailability()
     {
         if (!OperatingSystem.IsLinux())
             return Result<string>.Fail("UNSUPPORTED_OS", "Linux uinput is Linux-only.");
 
         return File.Exists("/dev/uinput")
-            ? Result<string>.Ok("/dev/uinput input available; force feedback is unsupported.")
+            ? Result<string>.Ok("/dev/uinput ready (input and EV_FF rumble supported).")
             : Result<string>.Fail("UINPUT_MISSING", "/dev/uinput not found (run: modprobe uinput).");
     }
 
@@ -186,12 +250,12 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
         ct.ThrowIfCancellationRequested();
         if (_disposed)
             return Task.FromResult(Result<int?>.Fail("BACKEND_DISPOSED", "The gamepad backend is closed."));
-        if (_slotFds.ContainsKey(slot.SlotIndex))
+        if (_slots.ContainsKey(slot.SlotIndex))
             return Task.FromResult(Result<int?>.Fail("SLOT_ALREADY_MOUNTED", "The gamepad slot is already mounted."));
         if (!OperatingSystem.IsLinux())
             return Task.FromResult(Result<int?>.Fail("UNSUPPORTED_OS", "Linux uinput is Linux-only."));
 
-        int rawFd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        int rawFd = open("/dev/uinput", O_RDWR | O_NONBLOCK | O_CLOEXEC);
         if (rawFd < 0)
             return Task.FromResult(Result<int?>.Fail("UINPUT_OPEN_FAILED", $"Failed to open /dev/uinput (errno {Marshal.GetLastPInvokeError()})."));
 
@@ -200,6 +264,8 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
         {
             CheckIoctl(ioctl(fd, UI_SET_EVBIT, EV_KEY));
             CheckIoctl(ioctl(fd, UI_SET_EVBIT, EV_ABS));
+            CheckIoctl(ioctl(fd, UI_SET_EVBIT, EV_FF));
+            CheckIoctl(ioctl(fd, UI_SET_FFBIT, FF_RUMBLE));
             foreach (var (_, btn) in XboxButtonMap)
                 CheckIoctl(ioctl(fd, UI_SET_KEYBIT, btn));
 
@@ -215,7 +281,7 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
             var setup = new UinputSetup
             {
                 Id = new InputId { BusType = BUS_USB, Vendor = 0x045E, Product = 0x028E, Version = 0x0110 },
-                FfEffectsMax = 0
+                FfEffectsMax = 16
             };
             var nameBytes = Encoding.UTF8.GetBytes($"EtherBus Virtual Pad {slot.SlotIndex}");
             for (int i = 0; i < Math.Min(nameBytes.Length, 79); i++)
@@ -228,14 +294,133 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
                 return Task.FromResult(Result<int?>.Fail("UINPUT_CREATE_FAILED", $"Failed to create uinput virtual gamepad (errno {err})."));
             }
 
-            RegisterMountedDevice(slot.SlotIndex, fd);
-            _logger.LogInformation("Mounted Linux uinput virtual gamepad for slot {Slot} ({Label}).", slot.SlotIndex, slot.Label);
+            var ffState = new UinputForceFeedbackState();
+            var ffCts = new CancellationTokenSource();
+            var ffToken = ffCts.Token;
+            var ffThread = new Thread(() => RunForceFeedbackLoop(slot.SlotIndex, fd, ffState, ffToken))
+            {
+                IsBackground = true,
+                Name = $"uinput-ff-slot-{slot.SlotIndex}"
+            };
+            _slots.Add(slot.SlotIndex, new MountedSlot(fd, ffCts, ffThread, ffState));
+            ffThread.Start();
+
+            _logger.LogInformation("Mounted Linux uinput virtual gamepad with EV_FF rumble for slot {Slot} ({Label}).", slot.SlotIndex, slot.Label);
             return Task.FromResult(Result<int?>.Ok(slot.SlotIndex - 1));
         }
         catch (Exception ex)
         {
             fd.Dispose();
             return Task.FromResult(Result<int?>.Fail("UINPUT_ERROR", ex.Message));
+        }
+    }
+
+    private void RunForceFeedbackLoop(int slotIndex, UinputDeviceHandle fd, UinputForceFeedbackState ffState, CancellationToken ct)
+    {
+        var addedRef = false;
+        try
+        {
+            fd.DangerousAddRef(ref addedRef);
+            var evSize = (nuint)Marshal.SizeOf<InputEvent>();
+            var rawFd = (int)fd.DangerousGetHandle();
+            var startedAt = TimeProvider.System.GetTimestamp();
+
+            while (!ct.IsCancellationRequested)
+            {
+                var nowBeforePoll = TimeProvider.System.GetElapsedTime(startedAt);
+                var pollTimeoutMs = ffState.GetNextPollTimeoutMs(nowBeforePoll, maxWaitMs: 50);
+                var pfd = new PollFd { Fd = rawFd, Events = POLLIN };
+                var ready = poll(ref pfd, 1, pollTimeoutMs);
+                var now = TimeProvider.System.GetElapsedTime(startedAt);
+
+                if (ready < 0)
+                {
+                    var err = Marshal.GetLastPInvokeError();
+                    if (err == EINTR) continue;
+                    if (!ct.IsCancellationRequested)
+                        _logger.LogDebug("uinput FF poll exited for slot {Slot} (errno {Errno}).", slotIndex, err);
+                    break;
+                }
+
+                if (ready > 0 && (pfd.Revents & POLLIN) != 0)
+                {
+                    while (!ct.IsCancellationRequested)
+                    {
+                        var n = read(fd, out var ev, evSize);
+                        if (n != (nint)evSize)
+                        {
+                            if (n < 0)
+                            {
+                                var err = Marshal.GetLastPInvokeError();
+                                if (err is EAGAIN or EINTR) break;
+                            }
+                            return;
+                        }
+
+                        now = TimeProvider.System.GetElapsedTime(startedAt);
+                        RumbleLevels? delta = null;
+                        if (ev.Type == EV_UINPUT && ev.Code == UI_FF_UPLOAD)
+                        {
+                            var upload = new UinputFfUpload { RequestId = unchecked((uint)ev.Value) };
+                            if (ioctl(fd, UI_BEGIN_FF_UPLOAD, ref upload) == 0)
+                            {
+                                try
+                                {
+                                    delta = ffState.UploadEffect(
+                                        upload.EffectId,
+                                        upload.EffectType,
+                                        upload.StrongMagnitude,
+                                        upload.WeakMagnitude,
+                                        upload.ReplayLengthMs,
+                                        upload.ReplayDelayMs,
+                                        now);
+                                    upload.RetVal = 0;
+                                }
+                                finally
+                                {
+                                    _ = ioctl(fd, UI_END_FF_UPLOAD, ref upload);
+                                }
+                            }
+                        }
+                        else if (ev.Type == EV_UINPUT && ev.Code == UI_FF_ERASE)
+                        {
+                            var erase = new UinputFfErase { RequestId = unchecked((uint)ev.Value) };
+                            if (ioctl(fd, UI_BEGIN_FF_ERASE, ref erase) == 0)
+                            {
+                                try
+                                {
+                                    delta = ffState.EraseEffect((int)erase.EffectId, now);
+                                    erase.RetVal = 0;
+                                }
+                                finally
+                                {
+                                    _ = ioctl(fd, UI_END_FF_ERASE, ref erase);
+                                }
+                            }
+                        }
+                        else if (ev.Type == EV_FF)
+                        {
+                            delta = ffState.HandlePlay(ev.Code, ev.Value, now);
+                        }
+
+                        if (delta is { } levels)
+                            RaiseRumble(new GamepadRumbleState(slotIndex, levels.LargeMotor, levels.SmallMotor, DateTimeOffset.UtcNow));
+                    }
+                }
+
+                if (ffState.Tick(now) is { } tickLevels)
+                    RaiseRumble(new GamepadRumbleState(slotIndex, tickLevels.LargeMotor, tickLevels.SmallMotor, DateTimeOffset.UtcNow));
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Expected if handle closed before the FF thread acquired its ref.
+        }
+        finally
+        {
+            ffState.Reset();
+            if (addedRef)
+                fd.DangerousRelease();
         }
     }
 
@@ -257,10 +442,14 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
 
     public Task<Result<bool>> UnmountSlotAsync(int slotIndex, CancellationToken ct)
     {
-        using var operation = _gate.EnterScope();
         ct.ThrowIfCancellationRequested();
-        if (_slotFds.Remove(slotIndex, out var fd))
-            fd.Dispose();
+        MountedSlot? removed;
+        using (_gate.EnterScope())
+        {
+            _slots.Remove(slotIndex, out removed);
+        }
+        if (removed is not null)
+            ReleaseMountedSlot(removed);
         return Task.FromResult(Result<bool>.Ok(true));
     }
 
@@ -268,8 +457,9 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     {
         using var operation = _gate.EnterScope();
         ct.ThrowIfCancellationRequested();
-        if (_disposed || !_slotFds.TryGetValue(slotIndex, out var fd))
+        if (_disposed || !_slots.TryGetValue(slotIndex, out var slot))
             return ValueTask.CompletedTask;
+        var fd = slot.Fd;
 
         try
         {
@@ -306,7 +496,16 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
     {
         using var operation = _gate.EnterScope();
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _slotFds.Add(slotIndex, fd);
+        _slots.Add(slotIndex, new MountedSlot(fd, null, null, new UinputForceFeedbackState()));
+    }
+
+    private static void ReleaseMountedSlot(MountedSlot slot)
+    {
+        try { slot.FfCts?.Cancel(); } catch { }
+        try { slot.FfThread?.Join(TimeSpan.FromMilliseconds(500)); } catch { }
+        slot.FfCts?.Dispose();
+        // SafeHandle reference counting keeps fd open until FfThread exits its finally block.
+        slot.Fd.Dispose();
     }
 
     private static void Emit(UinputDeviceHandle fd, ushort type, ushort code, int value)
@@ -321,12 +520,16 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
 
     public ValueTask DisposeAsync()
     {
-        using var operation = _gate.EnterScope();
-        if (_disposed) return ValueTask.CompletedTask;
-        _disposed = true;
-        foreach (var fd in _slotFds.Values)
-            fd.Dispose();
-        _slotFds.Clear();
+        List<MountedSlot> toRelease;
+        using (_gate.EnterScope())
+        {
+            if (_disposed) return ValueTask.CompletedTask;
+            _disposed = true;
+            toRelease = _slots.Values.ToList();
+            _slots.Clear();
+        }
+        foreach (var slot in toRelease)
+            ReleaseMountedSlot(slot);
         return ValueTask.CompletedTask;
     }
 }

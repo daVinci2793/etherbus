@@ -353,16 +353,107 @@ public class GamepadSlotTests
     public async Task Backends_ReportProfileAwareRumbleSupportAccurately()
     {
         await using var hidMaestro = new HidMaestroBackend(NullLogger<HidMaestroBackend>.Instance);
+        Assert.True(hidMaestro.SupportsRumble);
         Assert.True(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.Xbox360));
-        Assert.False(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.XboxOne));
-        Assert.False(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.DualSense));
-        Assert.False(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.SwitchPro));
+        Assert.True(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.XboxOne));
+        Assert.True(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.DualSense));
+        Assert.True(hidMaestro.SupportsRumbleForProfile(VirtualGamepadProfile.SwitchPro));
 
         await using var linux = new LinuxUinputBackend(NullLogger<LinuxUinputBackend>.Instance);
-        Assert.False(linux.SupportsRumble);
-        Assert.False(linux.SupportsRumbleForProfile(VirtualGamepadProfile.Xbox360));
-        Assert.False(linux.SupportsRumbleForProfile(VirtualGamepadProfile.DualSense));
-        Assert.False(linux.SupportsRumbleForProfile(VirtualGamepadProfile.SwitchPro));
+        Assert.True(linux.SupportsRumble);
+        Assert.True(linux.SupportsRumbleForProfile(VirtualGamepadProfile.Xbox360));
+        Assert.True(linux.SupportsRumbleForProfile(VirtualGamepadProfile.XboxOne));
+        Assert.True(linux.SupportsRumbleForProfile(VirtualGamepadProfile.DualSense));
+        Assert.True(linux.SupportsRumbleForProfile(VirtualGamepadProfile.SwitchPro));
+    }
+
+    [Fact]
+    public void HidMaestroRumbleDecoder_DecodesXboxOneBtDualSenseAndNamedFields()
+    {
+        // Xbox One/Series UMDF2 (ReportId=0x00) and BT HID (ReportId=0x03):
+        // Data is bytes AFTER ReportId: [0]=enableMask (0x02=leftMain, 0x01=rightMain), [1..2]=triggers, [3]=leftMain, [4]=rightMain, [5]=duration
+        byte[] xboxOneBoth = [0x03, 0x00, 0x00, 50, 100, 10, 0, 0];
+        Assert.True(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.XboxOne, 0, 0x00, xboxOneBoth, 0, 0, out var large, out var small));
+        Assert.Equal((byte)128, large);
+        Assert.Equal((byte)255, small);
+
+        // Partial mask (0x02 = leftMain only) preserves existing rightMain motor level
+        byte[] xboxOneLeftOnly = [0x02, 0x00, 0x00, 100, 0, 10, 0, 0];
+        Assert.True(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.XboxOne, 0, 0x03, xboxOneLeftOnly, 128, 255, out large, out small));
+        Assert.Equal((byte)255, large);
+        Assert.Equal((byte)255, small);
+
+        // Trigger-only updates (0x0C) are ignored regardless of duration so main motors stay intact
+        byte[] xboxOneTriggersOnly = [0x0C, 80, 80, 0, 0, 10, 0, 0];
+        Assert.False(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.XboxOne, 0, 0x03, xboxOneTriggersOnly, 255, 255, out _, out _));
+        byte[] xboxOneTriggersZero = [0x0C, 0, 0, 0, 0, 0, 0, 0];
+        Assert.False(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.XboxOne, 0, 0x03, xboxOneTriggersZero, 255, 255, out _, out _));
+
+        // Duration=0 stops selected main motors cleanly
+        byte[] xboxOneStop = [0x03, 0x00, 0x00, 100, 100, 0, 0, 0];
+        Assert.True(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.XboxOne, 0, 0x03, xboxOneStop, 255, 255, out large, out small));
+        Assert.Equal((byte)0, large);
+        Assert.Equal((byte)0, small);
+
+        // DualSense USB ReportId=0x02: Data[0]=validFlag0=0x03, Data[2]=rightMotor=0x40, Data[3]=leftMotor=0xC0
+        byte[] dsUsb = [0x03, 0x00, 0x40, 0xC0, 0x00];
+        Assert.True(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.DualSense, 0, 0x02, dsUsb, 0, 0, out large, out small));
+        Assert.Equal((byte)0xC0, large);
+        Assert.Equal((byte)0x40, small);
+
+        // DualSense USB LED-only packet (validFlag0=0x00) must be ignored
+        byte[] dsLedOnly = [0x00, 0x04, 0x00, 0x00, 0x00];
+        Assert.False(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.DualSense, 0, 0x02, dsLedOnly, 0, 0, out _, out _));
+
+        // DualSense BT ReportId=0x31: Data[1]=validFlag0=0x01, Data[3]=rightMotor=0x22, Data[4]=leftMotor=0x88
+        byte[] dsBt = [0x02, 0x01, 0x00, 0x22, 0x88];
+        Assert.True(HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.DualSense, 0, 0x31, dsBt, 0, 0, out large, out small));
+        Assert.Equal((byte)0x88, large);
+        Assert.Equal((byte)0x22, small);
+
+        // Named fields from HIDMaestro OutputDecoded (DualSense & Switch Pro)
+        var switchFields = new Dictionary<string, object> { ["leftMotor"] = (byte)200, ["rightMotor"] = (byte)90 };
+        Assert.True(HidMaestroRumbleDecoder.TryDecodeNamedFields(switchFields, out large, out small));
+        Assert.Equal((byte)200, large);
+        Assert.Equal((byte)90, small);
+
+        var dsDecodedLedOnly = new Dictionary<string, object> { ["validFlag0"] = (byte)0x00, ["leftMotor"] = (byte)0, ["rightMotor"] = (byte)0 };
+        Assert.False(HidMaestroRumbleDecoder.TryDecodeNamedFields(dsDecodedLedOnly, out _, out _));
+
+        Assert.True(HidMaestroRumbleDecoder.UsesDecodedOutputEvent(VirtualGamepadProfile.DualSense));
+        Assert.True(HidMaestroRumbleDecoder.UsesDecodedOutputEvent(VirtualGamepadProfile.SwitchPro));
+        Assert.False(HidMaestroRumbleDecoder.UsesDecodedOutputEvent(VirtualGamepadProfile.Xbox360));
+        Assert.False(HidMaestroRumbleDecoder.UsesDecodedOutputEvent(VirtualGamepadProfile.XboxOne));
+    }
+
+    [Fact]
+    public void UinputForceFeedbackState_HandlesTimingWatchdogRefreshMultiEffectMaxAndEraseStop()
+    {
+        var ff = new UinputForceFeedbackState();
+
+        // Non-FF_RUMBLE effect types are ignored
+        Assert.Null(ff.UploadEffect(0, effectType: 0x51, strongMagnitude: 0xFFFF, weakMagnitude: 0xFFFF));
+        Assert.Equal(0, ff.EffectCount);
+
+        // Sustained infinite effect (lengthMs=0) starts immediately and refreshes every 250 ms for Android watchdog
+        Assert.Null(ff.UploadEffect(0, UinputForceFeedbackState.FfRumbleType, strongMagnitude: 0x8000, weakMagnitude: 0x4000, lengthMs: 0, delayMs: 0));
+        Assert.Equal(new RumbleLevels(0x80, 0x40), ff.HandlePlay(0, repeatCount: 1, now: TimeSpan.Zero));
+        Assert.Null(ff.Tick(TimeSpan.FromMilliseconds(200)));
+        Assert.Equal(new RumbleLevels(0x80, 0x40), ff.Tick(TimeSpan.FromMilliseconds(250)));
+
+        // Delayed finite effect (delay=50ms, length=100ms, repeat=2 -> active [300ms, 500ms))
+        Assert.Null(ff.UploadEffect(1, UinputForceFeedbackState.FfRumbleType, strongMagnitude: 0x2000, weakMagnitude: 0xFF00, lengthMs: 100, delayMs: 50, now: TimeSpan.FromMilliseconds(250)));
+        Assert.Null(ff.HandlePlay(1, repeatCount: 2, now: TimeSpan.FromMilliseconds(250)));
+        Assert.Equal(20, ff.GetNextPollTimeoutMs(TimeSpan.FromMilliseconds(280), maxWaitMs: 50));
+        Assert.Equal(new RumbleLevels(0x80, 0xFF), ff.Tick(TimeSpan.FromMilliseconds(300)));
+
+        // Stopping effect 0 leaves finite effect 1 active until 500ms, then expires cleanly to (0, 0)
+        Assert.Equal(new RumbleLevels(0x20, 0xFF), ff.HandlePlay(0, repeatCount: 0, now: TimeSpan.FromMilliseconds(350)));
+        Assert.Equal(new RumbleLevels(0, 0), ff.Tick(TimeSpan.FromMilliseconds(500)));
+
+        // Erasing an active effect emits immediate (0, 0) shutoff
+        Assert.Equal(new RumbleLevels(0x80, 0x40), ff.HandlePlay(0, repeatCount: 1, now: TimeSpan.FromMilliseconds(600)));
+        Assert.Equal(new RumbleLevels(0, 0), ff.EraseEffect(0, now: TimeSpan.FromMilliseconds(610)));
     }
 
     [Fact]
@@ -671,11 +762,13 @@ public class GamepadSlotTests
 
         var dualSense = GamepadSlotEditor.DescribeProfile(VirtualGamepadProfile.DualSense, backendSupportsRumble: true);
         Assert.Equal("DualSense (PS5)", dualSense.DisplayName);
-        Assert.False(dualSense.SupportsRumble);
+        Assert.True(dualSense.SupportsRumble);
 
         var switchPro = GamepadSlotEditor.DescribeProfile(VirtualGamepadProfile.SwitchPro, backendSupportsRumble: true);
         Assert.Equal("Switch Pro", switchPro.DisplayName);
-        Assert.False(switchPro.SupportsRumble);
+        Assert.True(switchPro.SupportsRumble);
+
+        Assert.False(GamepadSlotEditor.DescribeProfile(VirtualGamepadProfile.DualSense, backendSupportsRumble: false).SupportsRumble);
     }
 
     [Fact]
