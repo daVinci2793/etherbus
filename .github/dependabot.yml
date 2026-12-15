@@ -27,10 +27,21 @@ updates:
     directory: /android
     schedule:
       interval: weekly
+    ignore:
+      # CodeQL java-kotlin extractor currently requires Kotlin < 2.4.30.
+      - dependency-name: "kotlin"
+        versions: [">= 2.4.30"]
+      - dependency-name: "org.jetbrains.kotlin*"
+        versions: [">= 2.4.30"]
+      # compose-bom 2026.12.00 breaks current Android TV Compose dependencies.
+      - dependency-name: "androidx.compose:compose-bom"
+        versions: [">= 2026.12.00"]
   - package-ecosystem: docker
     directory: /docker
     schedule:
       interval: weekly
     ignore:
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "mcr.microsoft.com/dotnet/*"
         update-types: ["version-update:semver-major"]
