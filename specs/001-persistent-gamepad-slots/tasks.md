@@ -85,7 +85,7 @@ description: "Actionable, dependency-ordered task list for 001-persistent-gamepa
 
 - [x] T020 [US3] Implement dead-man neutralizer ticker (configurable `GamepadSlotConfig.DeadManTimeoutMs` per `data-model.md`, default 500 ms, immediate neutralize on explicit `Disconnect` frame) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
 - [x] T021 [US3] Wire reverse authenticated 36-byte rumble forwarding (`IVirtualGamepadBackend.RumbleReceived` -> 30 Hz rate-limiter -> zero-motor shutoff on disconnect/timeout) in `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
-- [ ] T022 [P] [US3] **Deferred capability**: implement Linux `EV_FF` effect upload/erase/playback handling in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs`. The current backend is input-only and reports rumble as unsupported.
+- [x] T022 [P] [US3] Implement Linux `EV_FF` effect upload/erase/playback handling in `windows/src/EtherBus.Service/Gamepads/LinuxUinputBackend.cs` backed by pure `UinputForceFeedbackState` in `EtherBus.Core` (Clang-verified 64-bit `x86_64`/`aarch64` Linux UAPI structs and ioctls).
 - [x] T023 [P] [US3] Receive authenticated rumble frames and write 8-byte XInput interrupt-OUT rumble packets (with automatic motor-zero expiry) in `android/app/src/main/java/com/usbanywhere/server/GamepadUdpBridge.kt`
 - [x] T024 [P] [US3] Add dead-man timeout neutralization and rumble rate-limit / disconnect shutoff unit tests in `windows/tests/EtherBus.Tests/GamepadSlotTests.cs`
 
