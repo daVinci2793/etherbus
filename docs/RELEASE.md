@@ -81,8 +81,37 @@ workflow so SARIF uploads do not collide. Private repositories also enable the
 required Code Security capability and set `ENABLE_CODEQL=true`; public
 repositories run it automatically.
 
-References: [GitHub attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
-and [compiled-language CodeQL](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/codeql-for-compiled-languages).
+References: [GitHub attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations),
+[compiled-language CodeQL](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/codeql-for-compiled-languages),
+[GitHub rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets),
+and [immutable releases](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases).
+
+## Repository governance and merge protection
+
+The public repository enforces two active GitHub Repository Rulesets plus
+release and disclosure controls:
+
+- **Branch ruleset (`Protect main`, target `~DEFAULT_BRANCH`)**:
+  - Blocks branch deletion and force pushes.
+  - Requires changes to arrive through Pull Requests (`required_approving_review_count: 0` while solo-maintained, dismissing stale approvals on new pushes and requiring review-thread resolution).
+  - Requires all six GitHub Actions checks (`integration_id: 15368`) to pass:
+    `windows-dotnet10`, `linux-systemd-daemon`, `android-tv`,
+    `analyze (csharp, windows-latest)`, `analyze (java-kotlin, ubuntu-latest)`,
+    and `analyze (c-cpp, ubuntu-latest)`.
+  - Enforces a native `code_scanning` merge gate for `CodeQL` blocking
+    `high_or_higher` security alerts and analysis errors.
+  - Grants `Repository Admin` `pull_request`-scoped bypass so direct pushes to
+    `main` remain blocked while Release Please PRs can be merged cleanly.
+- **Tag ruleset (`Protect release tags`, target `refs/tags/v*`)**:
+  - Blocks deletion and updates on all `v*` release tags with no bypass actors.
+  - Leaves tag creation unrestricted so `release-please` can create new
+    `vX.Y.Z` tags with `GITHUB_TOKEN`.
+- **Immutable releases**: Enabled so every newly published release (after
+  `publish-release` flips `--draft=false`) permanently locks its tag and assets
+  and emits a GitHub release attestation.
+- **Security & merge ergonomics**: Secret Scanning, Push Protection, Private
+  Vulnerability Reporting, Vulnerability Alerts, Auto-Merge, and the Update
+  Branch button are enabled.
 
 ## Required GitHub Secrets
 
