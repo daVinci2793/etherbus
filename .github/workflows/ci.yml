@@ -23,10 +23,10 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '10.0.x'
-      - name: Test EtherBus.slnx (.NET 10 LTS)
-        run: dotnet test windows/EtherBus.slnx --configuration Release --nologo
       - name: Build EtherBus.slnx Release
         run: dotnet build windows/EtherBus.slnx --configuration Release --nologo
+      - name: Test EtherBus.slnx (.NET 10 LTS)
+        run: dotnet test windows/EtherBus.slnx --configuration Release --no-build --nologo
       - name: Build MSI custom actions
         run: dotnet build packaging/windows/CustomActions/EtherBus.CustomActions.csproj --configuration Release --nologo
       - name: Check read-only gamepad monitor
@@ -67,6 +67,20 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          cache: 'gradle'
+          cache-dependency-path: |
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/**/*.gradle*
+      - name: Warm Gradle wrapper and plugin resolution
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            ./gradlew help --no-daemon --console=plain && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
       - name: Check Kotlin style, run tests, build native Debug APK and check lint
         working-directory: android
-        run: chmod +x gradlew && ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon --console=plain
+        run: ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon --no-build-cache --console=plain

@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
     if: github.event.repository.private == false || vars.ENABLE_CODEQL == 'true'
@@ -42,6 +46,22 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
+          cache-read-only: true
+          cache-dependency-path: |
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
+            android/**/*.gradle*
+      - name: Warm Gradle wrapper and plugin resolution
+        if: matrix.language != 'csharp'
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          for attempt in 1 2 3; do
+            ./gradlew help --no-daemon --console=plain && break
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 5))
+          done
       - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           languages: ${{ matrix.language }}
@@ -57,11 +77,11 @@ jobs:
       - name: Build Kotlin
         if: matrix.language == 'java-kotlin'
         working-directory: android
-        run: chmod +x gradlew && ./gradlew :core:classes :app:compileDebugKotlin --no-daemon --console=plain
+        run: ./gradlew :core:classes :app:compileDebugKotlin --no-daemon --no-build-cache --console=plain
       - name: Build native USB bridge
         if: matrix.language == 'c-cpp'
         working-directory: android
-        run: chmod +x gradlew && ./gradlew :app:externalNativeBuildDebug --no-daemon --console=plain
+        run: ./gradlew :app:externalNativeBuildDebug --no-daemon --no-build-cache --console=plain
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: /language:${{ matrix.language }}
