@@ -20,6 +20,7 @@ using Xunit;
 
 namespace EtherBus.Tests;
 
+[Collection("ProcessGlobalObservability")]
 public sealed class OtlpExportAndRemoteMetricsTests
 {
     [Fact]

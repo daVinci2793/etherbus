@@ -12,6 +12,10 @@ using Xunit;
 
 namespace EtherBus.Tests;
 
+[CollectionDefinition("ProcessGlobalObservability", DisableParallelization = true)]
+public sealed class ProcessGlobalObservabilityCollection;
+
+[Collection("ProcessGlobalObservability")]
 public sealed class ObservabilityInstrumentationTests
 {
     private sealed class TestMeterFactory : IMeterFactory
@@ -32,20 +36,17 @@ public sealed class ObservabilityInstrumentationTests
         }
     }
 
-    private sealed class CapturingEventListener : EventListener
+    private sealed class CapturingEventListener(EventSource target) : EventListener
     {
         public List<EventWrittenEventArgs> Events { get; } = [];
 
-        protected override void OnEventSourceCreated(EventSource eventSource)
-        {
-            if (string.Equals(eventSource.Name, TelemetryConstants.EventSourceName, StringComparison.Ordinal))
-            {
-                EnableEvents(eventSource, EventLevel.Verbose);
-            }
-        }
-
         protected override void OnEventWritten(EventWrittenEventArgs eventData)
         {
+            if (!ReferenceEquals(eventData.EventSource, target))
+            {
+                return;
+            }
+
             lock (Events)
             {
                 Events.Add(eventData);
@@ -132,7 +133,7 @@ public sealed class ObservabilityInstrumentationTests
         using var strictSource = new EtherBusEventSource(EventSourceSettings.ThrowOnEventWriteErrors);
         Assert.Null(strictSource.ConstructionException);
 
-        using var listener = new CapturingEventListener();
+        using var listener = new CapturingEventListener(strictSource);
         listener.EnableEvents(strictSource, EventLevel.Verbose);
 
         strictSource.ServiceLifecycle("started", "daemon");
