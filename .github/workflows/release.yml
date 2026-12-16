@@ -302,7 +302,8 @@ jobs:
         with:
           ref: ${{ needs.resolve-release.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      - id: setup-java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -314,6 +315,7 @@ jobs:
             android/**/*.gradle*
 
       - name: Warm Gradle wrapper and plugin resolution
+        if: steps.setup-java.outputs.cache-hit != 'true'
         working-directory: android
         run: |
           chmod +x gradlew
@@ -325,7 +327,7 @@ jobs:
 
       - name: Check Kotlin style, run Android unit tests and lint
         working-directory: android
-        run: ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:lintDebug --no-daemon --no-build-cache --console=plain
+        run: chmod +x gradlew && ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:lintDebug --no-daemon --no-build-cache --console=plain
 
       - name: Assemble and verify signed Android Release APK
         working-directory: android
