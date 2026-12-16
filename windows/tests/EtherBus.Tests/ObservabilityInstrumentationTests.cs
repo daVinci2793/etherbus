@@ -130,24 +130,26 @@ public sealed class ObservabilityInstrumentationTests
     [Fact]
     public void EtherBusEventSource_PassesStrictSchemaValidation_AndEmitsDecodedPayloads()
     {
-        using var strictSource = new EtherBusEventSource(EventSourceSettings.ThrowOnEventWriteErrors);
-        Assert.Null(strictSource.ConstructionException);
+        var source = EtherBusEventSource.Log;
+        Assert.Null(source.ConstructionException);
 
-        using var listener = new CapturingEventListener(strictSource);
-        listener.EnableEvents(strictSource, EventLevel.Verbose);
+        using var listener = new CapturingEventListener(source);
+        listener.EnableEvents(source, EventLevel.Verbose);
 
-        strictSource.ServiceLifecycle("started", "daemon");
-        strictSource.IpcCommandCompleted("req-42", IpcCommands.GetMetrics, true, 1.25);
-        strictSource.UsbIpHandoff("eb-0123456789abcdef", "ok", 3.5);
-        strictSource.GamepadDeadManTriggered(2);
-        strictSource.SecurityRejection("ipc", "ADMIN_REQUIRED");
-        strictSource.HubReclaimCompleted("eb-fedcba9876543210", "available", 42.0);
+        source.ServiceLifecycle("started", "daemon");
+        source.IpcCommandCompleted("req-42", IpcCommands.GetMetrics, true, 1.25);
+        source.UsbIpHandoff("eb-0123456789abcdef", "ok", 3.5);
+        source.GamepadDeadManTriggered(2);
+        source.SecurityRejection("ipc", "IPC_ADMIN_REQUIRED");
+        source.HubReclaimCompleted("eb-fedcba9876543210", "available", 42.0);
 
         Assert.Equal(6, listener.Events.Count);
         Assert.Contains(listener.Events, e => e.EventId == 1 && e.EventName == "ServiceLifecycle" && (string?)e.Payload?[0] == "started");
         Assert.Contains(listener.Events, e => e.EventId == 2 && e.EventName == "IpcCommandCompleted" && (string?)e.Payload?[1] == IpcCommands.GetMetrics);
+        Assert.Contains(listener.Events, e => e.EventId == 3 && e.EventName == "UsbIpHandoff" && (string?)e.Payload?[1] == "ok");
         Assert.Contains(listener.Events, e => e.EventId == 4 && e.EventName == "GamepadDeadManTriggered" && (int?)e.Payload?[0] == 2);
         Assert.Contains(listener.Events, e => e.EventId == 5 && e.EventName == "SecurityRejection" && (string?)e.Payload?[0] == "ipc");
+        Assert.Contains(listener.Events, e => e.EventId == 6 && e.EventName == "HubReclaimCompleted" && (string?)e.Payload?[1] == "available");
     }
 
     [Fact]

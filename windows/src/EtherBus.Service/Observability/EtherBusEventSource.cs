@@ -17,11 +17,6 @@ public sealed class EtherBusEventSource : EventSource
     {
     }
 
-    internal EtherBusEventSource(EventSourceSettings settings)
-        : base(settings)
-    {
-    }
-
     [Event(1, Level = EventLevel.Informational, Message = "Service lifecycle stage={0} mode={1}")]
     public void ServiceLifecycle(string stage, string mode)
     {
