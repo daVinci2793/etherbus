@@ -41,6 +41,7 @@ public static class IpcCommands
     public const string RevokeHubPeer = "RevokeHubPeer";
     public const string ForceDetachHubDevice = "ForceDetachHubDevice";
     public const string GetMetrics = "GetMetrics";
+    public const string QueryRemoteMetrics = "QueryRemoteMetrics";
 
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
@@ -72,7 +73,8 @@ public static class IpcCommands
         CreateHubPairingCode,
         RevokeHubPeer,
         ForceDetachHubDevice,
-        GetMetrics
+        GetMetrics,
+        QueryRemoteMetrics
     };
 
     public static bool IsKnownCommand(string? command) =>

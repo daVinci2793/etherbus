@@ -94,9 +94,9 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 
 ### Implementation for User Story 3
 
-- [ ] T022 [US3] Add `OpenTelemetry.Extensions.Hosting` and `OpenTelemetry.Exporter.OpenTelemetryProtocol` package versions to `windows/Directory.Packages.props` and references to `windows/src/EtherBus.Service/EtherBus.Service.csproj`, then measure Windows single-file `.exe` and Linux `.deb` size delta against plan budget (`<= 8 MB` `.exe` / `<= 5 MB` `.deb`)
-- [ ] T023 [US3] Implement administrator-owned `telemetry.json` loader (`/etc/etherbus/telemetry.json` on Linux, `%ProgramData%\EtherBus\telemetry.json` on Windows, regular-file + bounded-size guard) and fail-closed `OpenTelemetrySetup` (`OtlpExportProtocol.HttpProtobuf` default, per-signal endpoint validation rejecting URI credentials and unvalidated env overrides, `BatchExportProcessorOptions` for traces/logs, `PeriodicExportingMetricReaderOptions` for metrics, 2-second shutdown flush cap) in `windows/src/EtherBus.Service/Observability/OpenTelemetrySetup.cs` and wire into `windows/src/EtherBus.Service/Program.cs`
-- [ ] T024 [US3] Add opt-in gating tests (default disabled, ephemeral sidecar ignores inherited `OTEL_EXPORTER_OTLP_*`, invalid/credentialed URI rejected, local HTTP OTLP receiver receives redacted metrics/traces/logs, blackholed collector completes shutdown within 5 seconds) in `windows/tests/EtherBus.Tests/OtlpExportAndRemoteMetricsTests.cs`
+- [X] T022 [US3] Add `OpenTelemetry.Extensions.Hosting` and `OpenTelemetry.Exporter.OpenTelemetryProtocol` package versions to `windows/Directory.Packages.props` and references to `windows/src/EtherBus.Service/EtherBus.Service.csproj`, then measure Windows single-file `.exe` and Linux `.deb` size delta against plan budget (`<= 8 MB` `.exe` / `<= 5 MB` `.deb`)
+- [X] T023 [US3] Implement administrator-owned `telemetry.json` loader (`/etc/etherbus/telemetry.json` on Linux, `%ProgramData%\EtherBus\telemetry.json` on Windows, regular-file + bounded-size guard) and fail-closed `OpenTelemetrySetup` (`OtlpExportProtocol.HttpProtobuf` default, per-signal endpoint validation rejecting URI credentials and unvalidated env overrides, `BatchExportProcessorOptions` for traces/logs, `PeriodicExportingMetricReaderOptions` for metrics, 2-second shutdown flush cap) in `windows/src/EtherBus.Service/Observability/OpenTelemetrySetup.cs` and wire into `windows/src/EtherBus.Service/Program.cs`
+- [X] T024 [US3] Add opt-in gating tests (default disabled, ephemeral sidecar ignores inherited `OTEL_EXPORTER_OTLP_*`, invalid/credentialed URI rejected, local HTTP OTLP receiver receives redacted metrics/traces/logs, blackholed collector completes shutdown within 5 seconds) in `windows/tests/EtherBus.Tests/OtlpExportAndRemoteMetricsTests.cs`
 
 **Checkpoint**: User Story 3 delivers production-grade opt-in fleet OTLP export without compromising zero-egress defaults.
 
@@ -110,10 +110,10 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 
 ### Implementation for User Story 4
 
-- [ ] T025 [P] [US4] Implement `AUTH <token> METRICS` handler (returning `RemoteHostMetricsSummary` with Linux-observable fields and `null` for `gamepadPacketsSent`/`usbUrbErrors` per `data-model.md`) and optional `TRACE <traceparent>` context extraction in `windows/src/EtherBus.Service/Hub/HubControlPlaneServer.cs`
-- [ ] T026 [P] [US4] Create pure `RemoteMetricsCore.kt` serializer (`<= 4 KB`, Android-observable fields and omitted `gamepadPacketsReceived`/`kernelReclaimErrors` per `data-model.md` `RemoteHostMetricsSummary`) in `android/core/src/main/kotlin/com/etherbus/core/RemoteMetricsCore.kt` and wire `AUTH <token> METRICS` in `android/app/src/main/java/com/usbanywhere/server/ControlPlaneServer.kt`
-- [ ] T027 [US4] Preserve distinct wire error codes (`UNAUTHORIZED` vs `UNSUPPORTED_COMMAND` / legacy Android `ERROR`) in `windows/src/EtherBus.Service/RemoteControlClient.cs`, add `QueryMetricsAsync` (capability-gating any optional `TRACE <traceparent>` prefix strictly to peers verified to support it), and add optional `etherbus-cli remote-metrics <host>` support in `windows/src/EtherBus.Service/ControlCommandLine.cs`
-- [ ] T028 [US4] Add end-to-end TLS `3246` `METRICS` tests (authenticated Linux hub, revoked credential returns `UNAUTHORIZED`, legacy Android `ERROR` and Linux `UNSUPPORTED_COMMAND` return `REMOTE_METRICS_UNSUPPORTED`) in `windows/tests/EtherBus.Tests/OtlpExportAndRemoteMetricsTests.cs` and pure Kotlin unit tests in `android/core/src/test/kotlin/com/etherbus/core/RemoteMetricsCoreTest.kt`
+- [X] T025 [P] [US4] Implement `AUTH <token> METRICS` handler (returning `RemoteHostMetricsSummary` with Linux-observable fields and `null` for `gamepadPacketsSent`/`usbUrbErrors` per `data-model.md`) and optional `TRACE <traceparent>` context extraction in `windows/src/EtherBus.Service/Hub/HubControlPlaneServer.cs`
+- [X] T026 [P] [US4] Create pure `RemoteMetricsCore.kt` serializer (`<= 4 KB`, Android-observable fields and omitted `gamepadPacketsReceived`/`kernelReclaimErrors` per `data-model.md` `RemoteHostMetricsSummary`) in `android/core/src/main/kotlin/com/etherbus/core/RemoteMetricsCore.kt` and wire `AUTH <token> METRICS` in `android/app/src/main/java/com/usbanywhere/server/ControlPlaneServer.kt`
+- [X] T027 [US4] Preserve distinct wire error codes (`UNAUTHORIZED` vs `UNSUPPORTED_COMMAND` / legacy Android `ERROR`) in `windows/src/EtherBus.Service/RemoteControlClient.cs`, add `QueryMetricsAsync` (capability-gating any optional `TRACE <traceparent>` prefix strictly to peers verified to support it), and add optional `etherbus-cli remote-metrics <host>` support in `windows/src/EtherBus.Service/ControlCommandLine.cs`
+- [X] T028 [US4] Add end-to-end TLS `3246` `METRICS` tests (authenticated Linux hub, revoked credential returns `UNAUTHORIZED`, legacy Android `ERROR` and Linux `UNSUPPORTED_COMMAND` return `REMOTE_METRICS_UNSUPPORTED`) in `windows/tests/EtherBus.Tests/OtlpExportAndRemoteMetricsTests.cs` and pure Kotlin unit tests in `android/core/src/test/kotlin/com/etherbus/core/RemoteMetricsCoreTest.kt`
 
 **Checkpoint**: All 4 user stories (Phase 1 and Phase 2) are complete and independently verified.
 
@@ -123,9 +123,9 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 
 **Purpose**: Documentation updates, full cross-platform test/format suites, and real-environment hardware/OS acceptance gates
 
-- [ ] T029 [P] Document local metrics (`etherbus-cli metrics`, `dotnet-counters`, `dotnet-trace`), runtime log env controls, Windows Event Log (`Source = EtherBusService`) and ETW (`EtherBus-Service`), and opt-in `telemetry.json` OTLP setup in `docs/LINUX.md` and `README.md`
-- [ ] T030 Run full build, format, and test verification (`dotnet format --verify-no-changes`, `dotnet build -c Release`, `dotnet test`, `.\dev.ps1 linux-docker-test`, and `.\dev.ps1 test-all` including Android `:core:test` and `:app:testDebugUnitTest`)
-- [ ] T031 Run real-environment verification per `specs/005-observability-telemetry/quickstart.md`: Windows 11 Session 0 Event Viewer + ETW (`EtherBus-Service`) + non-elevated `--ephemeral` check, and Debian 12/13 VM idle-CPU (`< 150 ms`/15s) + RSS (`< 5 MB` delta) + zero-egress check
+- [X] T029 [P] Document local metrics (`etherbus-cli metrics`, `dotnet-counters`, `dotnet-trace`), runtime log env controls, Windows Event Log (`Source = EtherBusService`) and ETW (`EtherBus-Service`), and opt-in `telemetry.json` OTLP setup in `docs/LINUX.md` and `README.md`
+- [X] T030 Run full build, format, and test verification (`dotnet format --verify-no-changes`, `dotnet build -c Release`, `dotnet test`, `.\dev.ps1 linux-docker-test`, and `.\dev.ps1 test-all` including Android `:core:test` and `:app:testDebugUnitTest`)
+- [X] T031 Run real-environment verification per `specs/005-observability-telemetry/quickstart.md`: Windows 11 Session 0 Event Viewer + ETW (`EtherBus-Service`) + non-elevated `--ephemeral` check, and Debian 12/13 VM idle-CPU (`< 150 ms`/15s) + RSS (`< 5 MB` delta) + zero-egress check
 
 ---
 
@@ -152,12 +152,14 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 ## Implementation Strategy
 
 ### Milestone A (Recommended First PR: Phase 1 Local-First Observability)
+
 1. Complete Phase 1 (Setup) + Phase 2 (Foundational)
 2. Complete Phase 3 (`US1`: local metrics, lock-free `LocalMetricsCollector`, `GET_METRICS`, `etherbus-cli metrics`)
 3. Complete Phase 4 (`US2`: `[LoggerMessage]`, `CA1873 = warning`, `ActivitySource` spans, `CorrelationIdPolicy`, Windows Event Log `EtherBusService`, `EtherBus-Service` ETW, JSON/level env controls)
 4. Run `T029` (Phase 1 docs), `T030`, and `T031` (Windows Event Viewer/ETW + Linux VM idle CPU/RSS gate) -> Ship clean zero-dependency PR!
 
 ### Milestone B (Follow-Up PR: Phase 2 Opt-In Fleet Telemetry & Remote Counters)
+
 1. Complete Phase 5 (`US3`: opt-in admin `telemetry.json` OTLP export + binary-size verification + blackhole resilience tests)
 2. Complete Phase 6 (`US4`: authenticated TCP `3246` `AUTH <token> METRICS` on Linux + Android TV + legacy error disambiguation)
 3. Update docs (`T029`) and re-run `T030` + `T031` -> Ship clean opt-in Phase 2 PR!

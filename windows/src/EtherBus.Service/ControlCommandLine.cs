@@ -163,12 +163,54 @@ internal static class ControlCommandLine
 
         if (positional.Length == 0 || positional[0] is "--help" or "-h" or "help")
         {
-            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | metrics | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
+            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | metrics | remote-metrics <host> | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
             return 0;
         }
 
         switch (positional[0].ToLowerInvariant())
         {
+            case "remote-metrics":
+                {
+                    if (positional.Length != 2)
+                    {
+                        return ReportError("Usage: etherbus-cli [--json] remote-metrics <host>");
+                    }
+
+                    var res = await SendAsync<RemoteHostMetricsSummary>(IpcCommands.QueryRemoteMetrics, new QueryHostPayload(positional[1])).ConfigureAwait(false);
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
+                    var m = res.Value!;
+                    if (asJson)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(m, IpcFraming.JsonOptions));
+                        return 0;
+                    }
+
+                    Console.WriteLine($"Host: {positional[1]} ({m.Platform}) | Uptime: {m.UptimeSeconds}s | Exported: {m.ExportedDevices} | Active sessions: {m.ActiveSessions}");
+                    Console.WriteLine($"Rumble: {m.RumblePacketsHandled} | Auth rejections: {m.AuthRejections}");
+                    if (m.GamepadPacketsSent is not null)
+                    {
+                        Console.WriteLine($"Gamepad packets sent: {m.GamepadPacketsSent}");
+                    }
+                    if (m.GamepadPacketsReceived is not null)
+                    {
+                        Console.WriteLine($"Gamepad packets received: {m.GamepadPacketsReceived}");
+                    }
+                    if (m.UsbUrbErrors is not null)
+                    {
+                        Console.WriteLine($"USB URB errors: {m.UsbUrbErrors}");
+                    }
+                    if (m.KernelReclaimErrors is not null)
+                    {
+                        Console.WriteLine($"Kernel reclaim errors: {m.KernelReclaimErrors}");
+                    }
+
+                    return 0;
+                }
+
             case "metrics":
                 {
                     var res = await SendAsync<LocalMetricsSnapshot>(IpcCommands.GetMetrics, null).ConfigureAwait(false);

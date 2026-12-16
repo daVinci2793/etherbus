@@ -30,7 +30,8 @@ public sealed class HubHostWorker(
     IUsbHostExporter exporter,
     HubIdentityStore identityStore,
     TimeProvider? timeProvider = null,
-    EtherBusTelemetry? telemetry = null) : BackgroundService
+    EtherBusTelemetry? telemetry = null,
+    LocalMetricsCollector? metricsCollector = null) : BackgroundService
 {
     private readonly ILogger<HubHostWorker> _logger = logger;
     private readonly ILoggerFactory _loggerFactory = loggerFactory;
@@ -39,6 +40,7 @@ public sealed class HubHostWorker(
     private readonly HubIdentityStore _identityStore = identityStore;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly EtherBusTelemetry? _telemetry = telemetry;
+    private readonly LocalMetricsCollector? _metricsCollector = metricsCollector;
     private readonly SemaphoreSlim _stateLock = new(1, 1);
 
     private readonly Dictionary<string, KernelExportState> _kernelStates = new(StringComparer.Ordinal);
@@ -80,6 +82,39 @@ public sealed class HubHostWorker(
     }
 
     public IReadOnlyList<HubExportedDeviceSummary> GetDeviceSummaries() => _deviceSummariesSnapshot;
+
+    private RemoteHostMetricsSummary BuildRemoteMetricsSummary()
+    {
+        var snap = _metricsCollector?.CaptureSnapshot(otlpExportActive: false);
+        long receivedGamepad = snap?.Counters
+            .Where(c => c.Name == "etherbus.gamepad.packets")
+            .Sum(c => c.Value) ?? 0;
+        long rumbleHandled = snap?.Counters
+            .Where(c => c.Name == "etherbus.gamepad.rumble_packets")
+            .Sum(c => c.Value) ?? 0;
+        long authRejections = snap?.Counters
+            .Where(c => (c.Name == "etherbus.control.tls.requests" &&
+                         c.Tags.TryGetValue("direction", out string? dir) && dir == "inbound" &&
+                         c.Tags.TryGetValue("outcome", out string? o) && o == "unauthorized") ||
+                        (c.Name == "etherbus.gamepad.packets" && c.Tags.TryGetValue("outcome", out string? go) && go == "invalid_hmac"))
+            .Sum(c => c.Value) ?? 0;
+        long kernelReclaimErrors = snap?.Counters
+            .Where(c => c.Name == "etherbus.hub.quarantines")
+            .Sum(c => c.Value) ?? 0;
+
+        return new RemoteHostMetricsSummary(
+            Status: "OK",
+            Platform: "linux",
+            UptimeSeconds: snap?.UptimeSeconds ?? 0,
+            ActiveSessions: Volatile.Read(ref _activeAttachCount),
+            ExportedDevices: Volatile.Read(ref _boundDeviceCount),
+            GamepadPacketsSent: null,
+            GamepadPacketsReceived: receivedGamepad,
+            RumblePacketsHandled: rumbleHandled,
+            AuthRejections: authRejections,
+            UsbUrbErrors: null,
+            KernelReclaimErrors: kernelReclaimErrors);
+    }
 
     public Result<(string SixDigitCode, string ServerFingerprint, int TtlSeconds)> CreatePairingCode(int ttlSeconds = HubPairingCode.DefaultTtlSeconds)
     {
@@ -169,7 +204,8 @@ public sealed class HubHostWorker(
             _config,
             GetDeviceSummaries,
             _timeProvider,
-            telemetry: _telemetry);
+            telemetry: _telemetry,
+            getMetricsSummary: BuildRemoteMetricsSummary);
 
         var dataListener = new LinuxUsbIpHostListener(
             _loggerFactory.CreateLogger<LinuxUsbIpHostListener>(),

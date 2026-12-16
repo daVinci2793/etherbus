@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Base64
 import android.util.Log
 import com.etherbus.core.ControlRequest
+import com.etherbus.core.RemoteHostMetricsSnapshot
 import com.usbanywhere.data.AppPreferences
 import com.usbanywhere.gaming.sunshine.DeviceHandoffPolicy
 import com.usbanywhere.security.ControlAuthorization
@@ -117,6 +118,8 @@ internal class ControlPlaneServer(
     private val controlMutationLock = Any()
     private val lifecycleLock = Any()
     private val tcpControlClientPermits = Semaphore(MAX_TCP_CONTROL_CLIENTS)
+    private val startedElapsedMs = android.os.SystemClock.elapsedRealtime()
+    private val authRejectionsCount = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile private var currentResources: CloseableResources? = null
     @Volatile private var udpResponderSocket: DatagramSocket? = null
@@ -360,6 +363,9 @@ internal class ControlPlaneServer(
                 controller != null,
             )
         if (denial != null) {
+            if (denial == "UNAUTHORIZED") {
+                authRejectionsCount.incrementAndGet()
+            }
             if (
                 denial == "UNAUTHORIZED" &&
                     request.command != "VERIFY" &&
@@ -375,6 +381,7 @@ internal class ControlPlaneServer(
             "UNPAIR" -> handleUnpair(checkNotNull(controller))
             "VERIFY" -> JSONObject().put("status", "OK").toString()
             "LIST" -> handleList()
+            "METRICS" -> handleMetrics()
             "SET_GAMEPAD_SLOTS" ->
                 handleSetGamepadSlots(request.argument, address, checkNotNull(controller))
             "SET_POLICY" -> handleSetPolicy(request.argument)
@@ -563,6 +570,24 @@ internal class ControlPlaneServer(
         }
         hostManager.setDeviceShared(busId, false)
         return JSONObject().put("status", "OK").put("busid", busId).toString()
+    }
+
+    private fun handleMetrics(): String {
+        val devices = hostManager.exportedDevices()
+        val uptimeSec =
+            ((android.os.SystemClock.elapsedRealtime() - startedElapsedMs) / 1000L).coerceAtLeast(
+                0L,
+            )
+        return RemoteHostMetricsSnapshot(
+                uptimeSeconds = uptimeSec,
+                activeSessions = devices.count { it.isAttached },
+                exportedDevices = devices.size,
+                gamepadPacketsSent = GamepadUdpBridge.totalPacketsSent.get(),
+                rumblePacketsHandled = GamepadUdpBridge.totalRumbleReceived.get(),
+                authRejections = authRejectionsCount.get(),
+                usbUrbErrors = null,
+            )
+            .toJsonLine()
     }
 
     private fun handleStatus(): String {

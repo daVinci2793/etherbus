@@ -195,6 +195,7 @@ command accepts `--json` for scripting.
 | `etherbus-cli status` | `etherbus` group or `root` | Show node role, driver health, TLS fingerprint, and bind counts |
 | `etherbus-cli devices` | `etherbus` group or `root` | List physical devices, policy outcomes, kernel state, and raw client IP |
 | `etherbus-cli metrics` | `etherbus` group or `root` | Display local operational counters, gauges, and latency histograms |
+| `etherbus-cli remote-metrics <host>` | `etherbus` group or `root` | Fetch sanitized runtime counters from a paired Linux or Android host over TLS `3246` |
 | `etherbus-cli peers list` | `etherbus` group or `root` | List paired `TCP 3246` control clients |
 | `etherbus-cli config validate` | `etherbus` group or `root` | Validate `/etc/etherbus/hub.json` through the daemon |
 | `sudo etherbus-cli pair` | `root` (`uid == 0`) | Display the 64-hex TLS fingerprint and issue a single-use 6-digit code |
@@ -228,6 +229,30 @@ zero outbound telemetry traffic by default:
   **Application** Event Log under source `EtherBusService` and stream to native
   ETW under provider `EtherBus-Service` (alongside `Microsoft-Extensions-Logging`,
   `System.Diagnostics.Metrics`, and `Microsoft-Diagnostics-DiagnosticSource`).
+- **Opt-in OpenTelemetry OTLP export**: External telemetry export is disabled by
+  default and ignores inherited `OTEL_EXPORTER_OTLP_*` environment variables. To
+  export traces, metrics, and logs to an OTLP collector (Grafana LGTM, Aspire
+  Dashboard, Tempo, or Prometheus OTLP), write an administrator-owned
+  `/etc/etherbus/telemetry.json` (Linux) or `%ProgramData%\EtherBus\telemetry.json`
+  (Windows):
+
+  ```json
+  {
+    "enabled": true,
+    "otlpEndpoint": "https://otel.lan.example:4318",
+    "protocol": "HttpProtobuf",
+    "serviceName": "etherbus-hub-01",
+    "traceSamplingRatio": 1.0,
+    "metricExportIntervalSeconds": 15,
+    "exportTimeoutSeconds": 2,
+    "maxQueueSize": 2048
+  }
+  ```
+
+  Endpoints containing embedded credentials are rejected, non-loopback plaintext
+  `http://` endpoints log a startup warning, and collector outages drop batches
+  asynchronously inside bounded queues without interrupting USB/IP or gamepad
+  sessions.
 
 ## Service and package checks
 

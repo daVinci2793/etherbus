@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using EtherBus.Core;
 using EtherBus.Service.Observability;
 
@@ -26,8 +27,8 @@ public sealed record HubExportedDeviceSummary(
 
 /// <summary>
 /// Exact v2-compatible pinned-TLS TCP 3246 control plane server matching `RemoteControlClient.cs`
-/// and `UsbIpBackend.cs` verbatim (`PAIR` with 5-attempt lockout, `VERIFY`, `UNPAIR`, and `LIST`
-/// with lowercase `busid`).
+/// and `UsbIpBackend.cs` verbatim (`PAIR` with 5-attempt lockout, `VERIFY`, `UNPAIR`, `LIST`
+/// with lowercase `busid`, and Phase 2 authenticated `METRICS`).
 /// </summary>
 public sealed class HubControlPlaneServer(
     ILogger<HubControlPlaneServer> logger,
@@ -36,10 +37,16 @@ public sealed class HubControlPlaneServer(
     Func<IReadOnlyList<HubExportedDeviceSummary>> listExportedDevices,
     TimeProvider? timeProvider = null,
     int port = HubControlPlaneServer.ControlPort,
-    EtherBusTelemetry? telemetry = null)
+    EtherBusTelemetry? telemetry = null,
+    Func<RemoteHostMetricsSummary>? getMetricsSummary = null)
 {
     public const int ControlPort = RemoteControlClient.TlsPort;
     private const int MaxLineBytes = 8192;
+
+    private static readonly JsonSerializerOptions MetricsJsonOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
 
     private readonly ILogger<HubControlPlaneServer> _logger = logger;
     private readonly HubIdentityStore _identityStore = identityStore;
@@ -49,6 +56,7 @@ public sealed class HubControlPlaneServer(
     private readonly Lock _pairingGate = new();
     private readonly int _port = port;
     private readonly EtherBusTelemetry? _telemetry = telemetry;
+    private readonly Func<RemoteHostMetricsSummary>? _getMetricsSummary = getMetricsSummary;
     private HubPairingCode? _activePairingCode;
 
     public int BoundPort { get; private set; }
@@ -204,7 +212,7 @@ public sealed class HubControlPlaneServer(
         }
 
         string verb = trimmed.StartsWith("PAIR ", StringComparison.Ordinal) ? "PAIR"
-            : trimmed is "VERIFY" or "UNPAIR" or "LIST" ? trimmed
+            : trimmed is "VERIFY" or "UNPAIR" or "LIST" or "METRICS" ? trimmed
             : "OTHER";
         using var span = _telemetry?.StartControlTlsRpc(verb, ActivityKind.Server);
 
@@ -271,6 +279,22 @@ public sealed class HubControlPlaneServer(
                 .ToArray();
 
             return JsonSerializer.Serialize(new { status = "OK", devices = exported });
+        }
+
+        if (string.Equals(trimmed, "METRICS", StringComparison.Ordinal))
+        {
+            _telemetry?.RecordControlTlsRequest("inbound", "ok");
+            span?.SetTag("etherbus.outcome", "ok");
+            var summary = _getMetricsSummary is not null
+                ? _getMetricsSummary()
+                : new RemoteHostMetricsSummary(
+                    Status: "OK",
+                    Platform: OperatingSystem.IsLinux() ? "linux" : "windows",
+                    UptimeSeconds: 0,
+                    ActiveSessions: 0,
+                    ExportedDevices: _listExportedDevices().Count(d =>
+                        string.Equals(d.PolicyOutcome, nameof(HubPolicyOutcome.Allowed), StringComparison.Ordinal)));
+            return JsonSerializer.Serialize(summary, MetricsJsonOptions);
         }
 
         _telemetry?.RecordControlTlsRequest("inbound", "error");
