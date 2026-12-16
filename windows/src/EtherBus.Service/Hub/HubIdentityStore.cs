@@ -1,0 +1,221 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using EtherBus.Core;
+using Microsoft.Extensions.Logging;
+
+namespace EtherBus.Service.Hub;
+
+public sealed record HubPairedClient(
+    string ClientId,
+    string Name,
+    string TokenHash,
+    DateTimeOffset PairedAtUtc);
+
+public sealed record HubPairedClientSummary(
+    string ClientId,
+    string Name,
+    DateTimeOffset PairedAtUtc);
+
+/// <summary>
+/// Persists the hub's self-signed TLS 1.3 identity certificate and paired 32-hex client token hashes
+/// strictly inside `$STATE_DIRECTORY` (`/var/lib/etherbus/`, mode 0600), never under `/etc/etherbus/`.
+/// </summary>
+public sealed class HubIdentityStore : IDisposable
+{
+    private readonly string _certPath;
+    private readonly string _peersPath;
+    private readonly string _ownedBusIdsPath;
+    private readonly object _gate = new();
+    private readonly ILogger<HubIdentityStore>? _logger;
+    private X509Certificate2? _certificate;
+    private List<HubPairedClient> _clients = [];
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true
+    };
+
+    public HubIdentityStore(string stateDirectory, ILogger<HubIdentityStore>? logger = null)
+    {
+        _logger = logger;
+        PrivateStateFile.CreateDirectory(stateDirectory);
+        _certPath = Path.Combine(stateDirectory, "hub-tls.pfx");
+        _peersPath = Path.Combine(stateDirectory, "hub-peers.json");
+        _ownedBusIdsPath = Path.Combine(stateDirectory, "hub-owned-busids.json");
+        LoadPeers();
+    }
+
+    public X509Certificate2 GetOrCreateServerCertificate()
+    {
+        lock (_gate)
+        {
+            if (_certificate is not null)
+                return _certificate;
+
+            if (File.Exists(_certPath))
+            {
+                try
+                {
+                    var pfxBytes = File.ReadAllBytes(_certPath);
+                    _certificate = X509CertificateLoader.LoadPkcs12(pfxBytes, password: null);
+                    return _certificate;
+                }
+                catch (Exception ex)
+                {
+                    _logger?.LogWarning(ex, "Could not load existing hub TLS certificate; regenerating.");
+                }
+            }
+
+            using var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var req = new CertificateRequest("CN=EtherBus-Hub", ecdsa, HashAlgorithmName.SHA256);
+            req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, false));
+            req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, false));
+            req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
+
+            var now = DateTimeOffset.UtcNow;
+            using var ephemeral = req.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(10));
+            var exported = ephemeral.Export(X509ContentType.Pfx);
+            PrivateStateFile.WriteAtomic(_certPath, exported, overwrite: true);
+            _certificate = X509CertificateLoader.LoadPkcs12(exported, password: null);
+            return _certificate;
+        }
+    }
+
+    public string GetServerFingerprint()
+    {
+        var cert = GetOrCreateServerCertificate();
+        return Convert.ToHexStringLower(SHA256.HashData(cert.RawData));
+    }
+
+    public (HubPairedClientSummary Client, string PlaintextToken) EnrollClient(string clientName)
+    {
+        var safeName = string.IsNullOrWhiteSpace(clientName) ? "EtherBus-Client" : clientName.Trim();
+        if (safeName.Length > 64)
+            safeName = safeName[..64];
+
+        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)); // 32 lowercase hex chars
+        var clientId = Guid.NewGuid().ToString("D");
+        var record = new HubPairedClient(clientId, safeName, HashToken(token), DateTimeOffset.UtcNow);
+
+        lock (_gate)
+        {
+            _clients.Add(record);
+            SavePeersLocked();
+        }
+
+        return (new HubPairedClientSummary(record.ClientId, record.Name, record.PairedAtUtc), token);
+    }
+
+    public HubPairedClientSummary? AuthenticateToken(string? candidateToken)
+    {
+        if (string.IsNullOrWhiteSpace(candidateToken) || candidateToken.Length != 32)
+            return null;
+
+        var candidateHashBytes = Encoding.ASCII.GetBytes(HashToken(candidateToken));
+        lock (_gate)
+        {
+            foreach (var client in _clients)
+            {
+                var expectedBytes = Encoding.ASCII.GetBytes(client.TokenHash);
+                if (expectedBytes.Length == candidateHashBytes.Length &&
+                    CryptographicOperations.FixedTimeEquals(expectedBytes, candidateHashBytes))
+                {
+                    return new HubPairedClientSummary(client.ClientId, client.Name, client.PairedAtUtc);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    public IReadOnlyList<HubPairedClientSummary> ListClients()
+    {
+        lock (_gate)
+        {
+            return _clients
+                .Select(c => new HubPairedClientSummary(c.ClientId, c.Name, c.PairedAtUtc))
+                .ToArray();
+        }
+    }
+
+    public bool RevokeClient(string clientId)
+    {
+        lock (_gate)
+        {
+            int removed = _clients.RemoveAll(c => string.Equals(c.ClientId, clientId, StringComparison.OrdinalIgnoreCase));
+            if (removed > 0)
+            {
+                SavePeersLocked();
+                return true;
+            }
+            return false;
+        }
+    }
+
+    public HashSet<string> LoadOwnedBusIds()
+    {
+        lock (_gate)
+        {
+            if (!File.Exists(_ownedBusIdsPath))
+                return new HashSet<string>(StringComparer.Ordinal);
+            try
+            {
+                var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(_ownedBusIdsPath), JsonOptions);
+                return list is null
+                    ? new HashSet<string>(StringComparer.Ordinal)
+                    : new HashSet<string>(list, StringComparer.Ordinal);
+            }
+            catch
+            {
+                return new HashSet<string>(StringComparer.Ordinal);
+            }
+        }
+    }
+
+    public void SaveOwnedBusIds(IReadOnlyCollection<string> busIds)
+    {
+        lock (_gate)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(busIds.OrderBy(b => b, StringComparer.Ordinal).ToArray(), JsonOptions);
+            PrivateStateFile.WriteAtomic(_ownedBusIdsPath, bytes, overwrite: true);
+        }
+    }
+
+    private void LoadPeers()
+    {
+        if (!File.Exists(_peersPath))
+            return;
+        try
+        {
+            var loaded = JsonSerializer.Deserialize<List<HubPairedClient>>(File.ReadAllText(_peersPath), JsonOptions);
+            if (loaded is not null)
+                _clients = loaded;
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not parse existing hub peers file at {Path}.", _peersPath);
+        }
+    }
+
+    private void SavePeersLocked()
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(_clients, JsonOptions);
+        PrivateStateFile.WriteAtomic(_peersPath, bytes, overwrite: true);
+    }
+
+    private static string HashToken(string token) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _certificate?.Dispose();
+            _certificate = null;
+        }
+    }
+}

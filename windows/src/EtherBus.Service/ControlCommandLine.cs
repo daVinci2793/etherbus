@@ -7,12 +7,15 @@ namespace EtherBus.Service;
 
 internal static class ControlCommandLine
 {
-    private static readonly string[] Commands = ["--pair", "--unpair", "--forget-local", "--list-paired"];
+    private static readonly string[] Commands = ["--pair", "--unpair", "--forget-local", "--list-paired", "--hub-cli"];
 
     internal static bool IsRequested(string[] args) => args.Any(a => Commands.Contains(a, StringComparer.Ordinal));
 
     internal static async Task<int> RunAsync(string[] args)
     {
+        if (args.Length > 0 && string.Equals(args[0], "--hub-cli", StringComparison.Ordinal))
+            return await RunHubCliAsync(args[1..]).ConfigureAwait(false);
+
         if (args.Length == 1 && args[0] == "--list-paired")
         {
             var result = await SendAsync<PairedHost[]>(IpcCommands.ListPairedHosts, null);
@@ -56,7 +59,7 @@ internal static class ControlCommandLine
         while (true)
         {
             var key = Console.ReadKey(intercept: true);
-            if (key.Key == ConsoleKey.Enter) { Console.WriteLine(); return new string(buffer.ToArray()); }
+            if (key.Key == ConsoleKey.Enter) { Console.WriteLine(); return new string([.. buffer]); }
             if (key.Key == ConsoleKey.Escape) { Console.WriteLine(); return ""; }
             if (key.Key == ConsoleKey.Backspace && buffer.Count > 0) buffer.RemoveAt(buffer.Count - 1);
             else if (key.KeyChar is >= '0' and <= '9' && buffer.Count < 6) buffer.Add(key.KeyChar);
@@ -93,6 +96,134 @@ internal static class ControlCommandLine
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or JsonException or System.Net.Sockets.SocketException)
         {
             return Result<T>.Fail("IPC_UNAVAILABLE", "Cannot contact EtherBus. Start the service and check your local IPC permissions.");
+        }
+    }
+
+    private static async Task<int> RunHubCliAsync(string[] args)
+    {
+        bool asJson = args.Any(a => string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase));
+        var positional = args.Where(a => !string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)).ToArray();
+
+        if (positional.Length == 0 || positional[0] is "--help" or "-h" or "help")
+        {
+            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
+            return 0;
+        }
+
+        switch (positional[0].ToLowerInvariant())
+        {
+            case "status":
+                {
+                    var res = await SendAsync<JsonElement>(IpcCommands.GetHubStatus, null).ConfigureAwait(false);
+                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
+                    var v = res.Value;
+                    Console.WriteLine($"Role: {v.GetProperty("role").GetString()} | HostActive: {v.GetProperty("hostActive").GetBoolean()} | Driver: {v.GetProperty("driverStatus").GetString()}");
+                    Console.WriteLine($"Bound: {v.GetProperty("boundDeviceCount").GetInt32()}/{v.GetProperty("maxBoundDevices").GetInt32()} | Active attaches: {v.GetProperty("activeAttachCount").GetInt32()}");
+                    var fp = v.GetProperty("serverFingerprint").GetString();
+                    if (!string.IsNullOrEmpty(fp))
+                        Console.WriteLine($"TLS Cert SHA-256: {string.Join(" ", fp.Chunk(8).Select(c => new string(c)))}");
+                    return 0;
+                }
+
+            case "devices":
+                {
+                    var res = await SendAsync<JsonElement>(IpcCommands.ListHubDevices, null).ConfigureAwait(false);
+                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
+                    foreach (var d in res.Value.EnumerateArray())
+                    {
+                        var ip = d.TryGetProperty("activeRemoteIp", out var ipEl) && ipEl.ValueKind == JsonValueKind.String ? ipEl.GetString() : "-";
+                        Console.WriteLine($"{d.GetProperty("busId").GetString(),-10} {d.GetProperty("vendorId").GetString()}:{d.GetProperty("productId").GetString()}  {d.GetProperty("policyOutcome").GetString(),-18} {d.GetProperty("kernelStatus").GetString(),-11} {ip,-15} {d.GetProperty("description").GetString()}");
+                    }
+                    return 0;
+                }
+
+            case "pair":
+                {
+                    int ttl = HubPairingCode.DefaultTtlSeconds;
+                    for (int i = 1; i < positional.Length - 1; i++)
+                    {
+                        if (string.Equals(positional[i], "--ttl", StringComparison.OrdinalIgnoreCase) &&
+                            int.TryParse(positional[i + 1], out var parsedTtl))
+                        {
+                            ttl = parsedTtl;
+                        }
+                    }
+
+                    var res = await SendAsync<JsonElement>(IpcCommands.CreateHubPairingCode, new CreateHubPairingCodePayload(ttl)).ConfigureAwait(false);
+                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
+                    var fp = res.Value.GetProperty("serverFingerprint").GetString()!;
+                    Console.WriteLine("Hub TLS Certificate SHA-256 Fingerprint (verify out-of-band on client):");
+                    Console.WriteLine($"  {string.Join(" ", fp.Chunk(8).Select(c => new string(c)))}");
+                    Console.WriteLine($"One-time pairing code (valid {res.Value.GetProperty("ttlSeconds").GetInt32()}s, max 5 attempts): {res.Value.GetProperty("code").GetString()}");
+                    return 0;
+                }
+
+            case "peers":
+                {
+                    if (positional.Length >= 2 && string.Equals(positional[1], "list", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var res = await SendAsync<JsonElement>(IpcCommands.ListHubPeers, null).ConfigureAwait(false);
+                        if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                        if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
+                        foreach (var p in res.Value.EnumerateArray())
+                            Console.WriteLine($"{p.GetProperty("clientId").GetString()}  {p.GetProperty("name").GetString()}  {p.GetProperty("pairedAtUtc").GetString()}");
+                        return 0;
+                    }
+                    if (positional.Length == 3 && string.Equals(positional[1], "revoke", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var res = await SendAsync<JsonElement>(IpcCommands.RevokeHubPeer, new RevokeHubPeerPayload(positional[2])).ConfigureAwait(false);
+                        if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                        if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
+                        Console.WriteLine($"Revoked peer {positional[2]}. Note: revokes TCP 3246 control-plane access only; raw TCP 3240 access is controlled by LAN/WireGuard firewall rules.");
+                        return 0;
+                    }
+                    return ReportError("Usage: etherbus-cli peers list | peers revoke <clientId>");
+                }
+
+            case "detach":
+                {
+                    if (positional.Length != 2)
+                        return ReportError("Usage: etherbus-cli detach <busId>");
+                    var res = await SendAsync<JsonElement>(IpcCommands.ForceDetachHubDevice, new ForceDetachHubDevicePayload(positional[1])).ConfigureAwait(false);
+                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
+                    Console.WriteLine($"Requested kernel disconnect for {positional[1]} (entering Reclaiming state).");
+                    return 0;
+                }
+
+            case "config":
+                {
+                    if (positional.Length >= 2 && string.Equals(positional[1], "validate", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? filePath = null;
+                        for (int i = 2; i < positional.Length - 1; i++)
+                        {
+                            if (string.Equals(positional[i], "--file", StringComparison.OrdinalIgnoreCase))
+                                filePath = positional[i + 1];
+                        }
+                        var res = await SendAsync<JsonElement>(IpcCommands.ValidateHubConfig, new ValidateHubConfigPayload(filePath)).ConfigureAwait(false);
+                        if (!res.IsSuccess)
+                        {
+                            if (asJson)
+                                Console.WriteLine(JsonSerializer.Serialize(new { valid = false, errorCode = res.ErrorCode, errorMessage = res.ErrorMessage }));
+                            else
+                                Console.Error.WriteLine($"INVALID ({res.ErrorCode}): {res.ErrorMessage}");
+                            return 1;
+                        }
+                        if (asJson)
+                            Console.WriteLine(res.Value.GetRawText());
+                        else
+                            Console.WriteLine($"VALID: {res.Value.GetProperty("path").GetString()} (Role={res.Value.GetProperty("role").GetString()}, Rules={res.Value.GetProperty("rules").GetInt32()})");
+                        return 0;
+                    }
+                    return ReportError("Usage: etherbus-cli config validate [--file <path>]");
+                }
+
+            default:
+                return ReportError($"Unknown etherbus-cli command '{positional[0]}'. Run 'etherbus-cli --help'.");
         }
     }
 

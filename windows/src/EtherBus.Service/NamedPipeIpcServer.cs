@@ -20,6 +20,7 @@ public sealed class NamedPipeIpcServer
     private readonly Gamepads.GamepadSlotWorker _gamepadWorker;
     private readonly RemoteControlClient _controlClient;
     private readonly ControlCredentialStore _credentials;
+    private readonly Hub.HubHostWorker? _hubWorker;
     private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
 
     public NamedPipeIpcServer(
@@ -30,7 +31,8 @@ public sealed class NamedPipeIpcServer
         DriverHealthChecker driverChecker,
         Gamepads.GamepadSlotWorker gamepadWorker,
         RemoteControlClient? controlClient = null,
-        ControlCredentialStore? credentials = null)
+        ControlCredentialStore? credentials = null,
+        Hub.HubHostWorker? hubWorker = null)
     {
         _logger = logger;
         _backend = backend;
@@ -42,23 +44,38 @@ public sealed class NamedPipeIpcServer
         _gamepadWorker = gamepadWorker;
         _credentials = credentials ?? new ControlCredentialStore(stateStore);
         _controlClient = controlClient ?? new RemoteControlClient(_credentials);
+        _hubWorker = hubWorker;
     }
 
     public void SetPowerSuspended(bool suspended) => _snapshotStore.SetPowerSuspended(suspended);
 
     public void SetStreamActive(bool active) => _snapshotStore.SetStreamActive(active);
 
+    public void SyncDiscoveredHost(DiscoveredHost host) => _snapshotStore.SyncHostPolicies(host);
+
     public ServiceSnapshot BuildSnapshot() => _snapshotStore.BuildSnapshot();
 
     public Task RunAsync(CancellationToken stoppingToken) =>
         _transportListener.RunAsync(DispatchAsync, stoppingToken);
 
-    internal async Task<IpcResponse> DispatchAsync(IpcRequest req, CancellationToken ct)
+    internal Task<IpcResponse> DispatchAsync(IpcRequest req, CancellationToken ct) =>
+        DispatchAsync(req, peerIdentity: null, ct);
+
+    internal async Task<IpcResponse> DispatchAsync(IpcRequest req, IpcPeerIdentity? peerIdentity, CancellationToken ct)
     {
         if (req.ProtocolVersion != IpcConstants.ProtocolVersion)
         {
             return new IpcResponse(req.RequestId, false, "PROTOCOL_MISMATCH",
                 $"Unsupported protocol version {req.ProtocolVersion}; expected {IpcConstants.ProtocolVersion}.");
+        }
+
+        if (IpcPeerIdentity.RequiresAdmin(req.Command))
+        {
+            if (peerIdentity is null)
+                return Fail(req.RequestId, "IPC_CREDENTIALS_UNAVAILABLE", "Peer credentials are required for administrative commands.");
+            var auth = peerIdentity.AuthorizeCommand(req.Command);
+            if (!auth.IsSuccess)
+                return Fail(req.RequestId, auth.ErrorCode, auth.ErrorMessage);
         }
 
         try
@@ -81,7 +98,7 @@ public sealed class NamedPipeIpcServer
                             AttachedPortCount: _snapshotStore.AttachedPortCount,
                             StartedAtUtc: _startedAtUtc,
                             IsWindowsService: isWinSvc,
-                            ConfigurationError: _stateStore.HealthError ?? _gamepadWorker.ConfigurationError);
+                            ConfigurationError: _stateStore.HealthError ?? _gamepadWorker.ConfigurationError ?? _hubWorker?.ConfigurationError);
                         return Ok(req.RequestId, health);
                     }
 
@@ -353,6 +370,85 @@ public sealed class NamedPipeIpcServer
 
                         var res = await _gamepadWorker.NeutralizeSlotAsync(payload.SlotIndex, ct).ConfigureAwait(false);
                         return res.IsSuccess ? Ok(req.RequestId, new { ok = true }) : Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
+                    }
+
+                case IpcCommands.GetHubStatus:
+                    {
+                        if (_hubWorker is null)
+                            return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        return Ok(req.RequestId, _hubWorker.GetStatusSnapshot());
+                    }
+
+                case IpcCommands.ListHubDevices:
+                    {
+                        if (_hubWorker is null)
+                            return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        return Ok(req.RequestId, _hubWorker.GetDeviceSummaries());
+                    }
+
+                case IpcCommands.ListHubPeers:
+                    {
+                        if (_hubWorker is null)
+                            return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        return Ok(req.RequestId, _hubWorker.ListPairedClients());
+                    }
+
+                case IpcCommands.ValidateHubConfig:
+                    {
+                        var payload = Deserialize<ValidateHubConfigPayload>(req.PayloadJson);
+                        if (!string.IsNullOrWhiteSpace(payload?.FilePath) && peerIdentity is not { IsAdmin: true })
+                            return Fail(req.RequestId, "IPC_ADMIN_REQUIRED", "Validating a custom configuration path requires root/administrator privileges.");
+
+                        var path = string.IsNullOrWhiteSpace(payload?.FilePath)
+                            ? Hub.HubConfigurationLoader.ResolveDefaultPath()
+                            : payload.FilePath;
+                        var validated = Hub.HubConfigurationLoader.LoadFromFile(path, _logger);
+                        return validated.IsSuccess
+                            ? Ok(req.RequestId, new { valid = true, path, role = validated.Value!.Role.ToString(), rules = validated.Value.AllowlistRules?.Count ?? 0 })
+                            : Fail(req.RequestId, validated.ErrorCode, validated.ErrorMessage);
+                    }
+
+                case IpcCommands.CreateHubPairingCode:
+                    {
+                        if (_hubWorker is null)
+                            return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        var payload = Deserialize<CreateHubPairingCodePayload>(req.PayloadJson);
+                        var ttl = payload?.TtlSeconds ?? HubPairingCode.DefaultTtlSeconds;
+                        var created = _hubWorker.CreatePairingCode(ttl);
+                        return created.IsSuccess
+                            ? Ok(req.RequestId, new
+                            {
+                                code = created.Value.SixDigitCode,
+                                serverFingerprint = created.Value.ServerFingerprint,
+                                ttlSeconds = created.Value.TtlSeconds
+                            })
+                            : Fail(req.RequestId, created.ErrorCode, created.ErrorMessage);
+                    }
+
+                case IpcCommands.RevokeHubPeer:
+                    {
+                        if (_hubWorker is null)
+                            return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        var payload = Deserialize<RevokeHubPeerPayload>(req.PayloadJson);
+                        if (payload is null || string.IsNullOrWhiteSpace(payload.ClientId))
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "ClientId is required.");
+                        var revoked = _hubWorker.RevokePairedClient(payload.ClientId);
+                        return revoked.IsSuccess
+                            ? Ok(req.RequestId, new { revoked = true, note = "Revokes TCP 3246 control-plane access only; raw TCP 3240 access is controlled by LAN/WireGuard firewall rules." })
+                            : Fail(req.RequestId, revoked.ErrorCode, revoked.ErrorMessage);
+                    }
+
+                case IpcCommands.ForceDetachHubDevice:
+                    {
+                        if (_hubWorker is null)
+                            return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        var payload = Deserialize<ForceDetachHubDevicePayload>(req.PayloadJson);
+                        if (payload is null || string.IsNullOrWhiteSpace(payload.BusId))
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "BusId is required.");
+                        var detached = await _hubWorker.ForceDetachDeviceAsync(payload.BusId, ct).ConfigureAwait(false);
+                        return detached.IsSuccess
+                            ? Ok(req.RequestId, new { detaching = true, busId = payload.BusId })
+                            : Fail(req.RequestId, detached.ErrorCode, detached.ErrorMessage);
                     }
 
                 default:
