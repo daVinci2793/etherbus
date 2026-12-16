@@ -41,7 +41,8 @@ jobs:
         if: matrix.language == 'csharp'
         with:
           dotnet-version: '10.0.x'
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      - id: setup-java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         if: matrix.language != 'csharp'
         with:
           distribution: temurin
@@ -53,7 +54,7 @@ jobs:
             android/gradle/wrapper/gradle-wrapper.properties
             android/**/*.gradle*
       - name: Warm Gradle wrapper and plugin resolution
-        if: matrix.language != 'csharp'
+        if: matrix.language != 'csharp' && steps.setup-java.outputs.cache-hit != 'true'
         working-directory: android
         run: |
           chmod +x gradlew
@@ -77,11 +78,11 @@ jobs:
       - name: Build Kotlin
         if: matrix.language == 'java-kotlin'
         working-directory: android
-        run: ./gradlew :core:classes :app:compileDebugKotlin --no-daemon --no-build-cache --console=plain
+        run: chmod +x gradlew && ./gradlew :core:classes :app:compileDebugKotlin --no-daemon --no-build-cache --console=plain
       - name: Build native USB bridge
         if: matrix.language == 'c-cpp'
         working-directory: android
-        run: ./gradlew :app:externalNativeBuildDebug --no-daemon --no-build-cache --console=plain
+        run: chmod +x gradlew && ./gradlew :app:externalNativeBuildDebug --no-daemon --no-build-cache --console=plain
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: /language:${{ matrix.language }}

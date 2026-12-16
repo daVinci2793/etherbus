@@ -63,7 +63,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      - id: setup-java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -73,6 +74,7 @@ jobs:
             android/gradle/wrapper/gradle-wrapper.properties
             android/**/*.gradle*
       - name: Warm Gradle wrapper and plugin resolution
+        if: steps.setup-java.outputs.cache-hit != 'true'
         working-directory: android
         run: |
           chmod +x gradlew
@@ -83,4 +85,4 @@ jobs:
           done
       - name: Check Kotlin style, run tests, build native Debug APK and check lint
         working-directory: android
-        run: ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon --no-build-cache --console=plain
+        run: chmod +x gradlew && ./gradlew spotlessCheck :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --no-daemon --no-build-cache --console=plain
