@@ -34,6 +34,13 @@ public static class IpcCommands
     public const string ForgetHost = "ForgetHost";
     public const string ListPairedHosts = "ListPairedHosts";
     public const string VerifyPairedHosts = "VerifyPairedHosts";
+    public const string GetHubStatus = "GetHubStatus";
+    public const string ListHubDevices = "ListHubDevices";
+    public const string ListHubPeers = "ListHubPeers";
+    public const string ValidateHubConfig = "ValidateHubConfig";
+    public const string CreateHubPairingCode = "CreateHubPairingCode";
+    public const string RevokeHubPeer = "RevokeHubPeer";
+    public const string ForceDetachHubDevice = "ForceDetachHubDevice";
 }
 
 public sealed record IpcRequest(
@@ -67,6 +74,10 @@ public sealed record RemoveFavoritePayload(string ServerIp, string BusId, string
 public sealed record GamepadSlotsResponse(string BackendName, bool BackendReady, string BackendStatus, IReadOnlyList<GamepadSlotStatus> Slots, bool SupportsRumble = false, IReadOnlyList<ControlHostStatus>? Hosts = null);
 public sealed record ConfigureGamepadSlotsPayload(IReadOnlyList<GamepadSlotConfig> Slots);
 public sealed record NeutralizeSlotPayload(int SlotIndex);
+public sealed record CreateHubPairingCodePayload(int TtlSeconds = HubPairingCode.DefaultTtlSeconds);
+public sealed record RevokeHubPeerPayload(string ClientId);
+public sealed record ForceDetachHubDevicePayload(string BusId);
+public sealed record ValidateHubConfigPayload(string? FilePath = null);
 
 /// <summary>
 /// Bounded 4-byte little-endian length-prefixed JSON framing over local Named Pipes.
