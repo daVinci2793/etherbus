@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.3.0](https://github.com/daVinci2793/etherbus/compare/v2.2.0...v2.3.0) (2026-12-16)
+
+
+### Features
+
+* **linux-hub:** add netlink hotplug, RFC 5482 TCP_USER_TIMEOUT, and kernel ABI hardening ([#17](https://github.com/daVinci2793/etherbus/issues/17)) ([8828f61](https://github.com/daVinci2793/etherbus/commit/8828f61ef345c8d4f61e1b0bb000f17ee4d81e9b))
+* **linux-hub:** add symmetric node roles and Linux USB/IP host support ([#16](https://github.com/daVinci2793/etherbus/issues/16)) ([e5d377b](https://github.com/daVinci2793/etherbus/commit/e5d377bb71627b1e94d338c9131faa280f261ea0))
+* **observability:** implement Spec 005 local-first observability and opt-in OTLP telemetry ([#19](https://github.com/daVinci2793/etherbus/issues/19)) ([a3d7b34](https://github.com/daVinci2793/etherbus/commit/a3d7b34770ec53e44750b64cfe7e70bab334a831))
+
+
+### CI/CD
+
+* add Gradle dependency caching, warmup retries, and build optimizations ([#13](https://github.com/daVinci2793/etherbus/issues/13)) ([65113ee](https://github.com/daVinci2793/etherbus/commit/65113eefffd3fa50d9e34187b66b21570b767fcc))
+* skip redundant Gradle warmup JVM when setup-java cache hits ([#15](https://github.com/daVinci2793/etherbus/issues/15)) ([5096c01](https://github.com/daVinci2793/etherbus/commit/5096c01c7e533e5c653741a675202a3fcb1f6fcf))
+
 ## [2.2.0](https://github.com/daVinci2793/etherbus/compare/v2.1.0...v2.2.0) (2026-12-15)
 
 
