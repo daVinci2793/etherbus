@@ -40,6 +40,45 @@ public static class IpcCommands
     public const string CreateHubPairingCode = "CreateHubPairingCode";
     public const string RevokeHubPeer = "RevokeHubPeer";
     public const string ForceDetachHubDevice = "ForceDetachHubDevice";
+    public const string GetMetrics = "GetMetrics";
+    public const string QueryRemoteMetrics = "QueryRemoteMetrics";
+
+    private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
+    {
+        GetHealth,
+        GetSnapshot,
+        QueryHost,
+        RemoveHost,
+        AttachDevice,
+        DetachPort,
+        DetachAll,
+        SaveFavorite,
+        RemoveFavorite,
+        GetConfig,
+        UpdateConfig,
+        ScanLan,
+        GetDriverStatus,
+        GetGamepadSlots,
+        ConfigureGamepadSlots,
+        NeutralizeSlot,
+        InspectControlIdentity,
+        PairHost,
+        ForgetHost,
+        ListPairedHosts,
+        VerifyPairedHosts,
+        GetHubStatus,
+        ListHubDevices,
+        ListHubPeers,
+        ValidateHubConfig,
+        CreateHubPairingCode,
+        RevokeHubPeer,
+        ForceDetachHubDevice,
+        GetMetrics,
+        QueryRemoteMetrics
+    };
+
+    public static bool IsKnownCommand(string? command) =>
+        !string.IsNullOrEmpty(command) && KnownCommands.Contains(command);
 }
 
 public sealed record IpcRequest(

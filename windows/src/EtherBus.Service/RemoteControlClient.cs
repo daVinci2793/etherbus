@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -7,10 +8,11 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
-public sealed partial class RemoteControlClient(ControlCredentialStore credentials)
+public sealed partial class RemoteControlClient(ControlCredentialStore credentials, EtherBusTelemetry? telemetry = null)
 {
     public const int TlsPort = 3246;
     internal int Port { get; init; } = TlsPort;
@@ -67,9 +69,64 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
         }
     }
 
+    public async Task<Result<RemoteHostMetricsSummary>> QueryMetricsAsync(string host, CancellationToken ct)
+    {
+        var response = await SendAsync(host, _ => "METRICS", ct).ConfigureAwait(false);
+        if (!response.IsSuccess)
+        {
+            if (string.Equals(response.ErrorCode, "UNSUPPORTED_COMMAND", StringComparison.Ordinal))
+            {
+                return Result<RemoteHostMetricsSummary>.Fail(
+                    "REMOTE_METRICS_UNSUPPORTED",
+                    "Remote host does not support authenticated METRICS inspection yet.");
+            }
+
+            return Result<RemoteHostMetricsSummary>.Fail(response.ErrorCode, response.ErrorMessage);
+        }
+
+        try
+        {
+            var summary = JsonSerializer.Deserialize<RemoteHostMetricsSummary>(response.Value.GetRawText(), IpcFraming.JsonOptions);
+            if (summary is null ||
+                string.IsNullOrWhiteSpace(summary.Platform) ||
+                summary.UptimeSeconds < 0 ||
+                summary.ActiveSessions < 0 ||
+                summary.ExportedDevices < 0)
+            {
+                return Result<RemoteHostMetricsSummary>.Fail("CONTROL_PROTOCOL", "Remote host returned an invalid or incomplete metrics payload.");
+            }
+
+            return Result<RemoteHostMetricsSummary>.Ok(summary);
+        }
+        catch (JsonException)
+        {
+            return Result<RemoteHostMetricsSummary>.Fail("CONTROL_PROTOCOL", "Remote host returned malformed metrics JSON.");
+        }
+    }
+
     public async Task<Result<JsonElement>> SendAsync(string host, Func<string, string> command, CancellationToken ct)
     {
+        using var span = telemetry?.StartControlTlsRpc("RPC", ActivityKind.Client);
         var result = await ExchangeAsync(host, null, command, credentials, ct).ConfigureAwait(false);
+        string outcome = result.IsSuccess
+            ? "ok"
+            : result.ErrorCode switch
+            {
+                "UNAUTHORIZED" => "unauthorized",
+                "HOST_IDENTITY_CHANGED" => "identity_changed",
+                "CONTROL_TIMEOUT" => "timeout",
+                _ => "error"
+            };
+        telemetry?.RecordControlTlsRequest("outbound", outcome);
+        span?.SetTag("etherbus.outcome", outcome);
+        if (!result.IsSuccess)
+        {
+            span?.SetStatus(ActivityStatusCode.Error, result.ErrorCode);
+            if (result.ErrorCode is "UNAUTHORIZED" or "HOST_IDENTITY_CHANGED")
+            {
+                EtherBusEventSource.Log.SecurityRejection("tls-control-client", result.ErrorCode);
+            }
+        }
         return result.IsSuccess ? Result<JsonElement>.Ok(result.Value!.Body) :
             Result<JsonElement>.Fail(result.ErrorCode, result.ErrorMessage);
     }
@@ -221,8 +278,24 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
                     credentials.ForgetIfTokenMatches(credential.Fingerprint, credential.Token);
                 }
 
-                return Result<Exchange>.Fail(status == "UNAUTHORIZED" ? "UNAUTHORIZED" : "CONTROL_DENIED",
-                    status == "UNAUTHORIZED" ? "Pairing was revoked or is missing. Pair this PC again." :
+                string? wireMessage = body.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String
+                    ? msgProp.GetString()
+                    : null;
+                bool isUnsupported = string.Equals(status, "UNSUPPORTED_COMMAND", StringComparison.Ordinal) ||
+                    (string.Equals(status, "ERROR", StringComparison.Ordinal) &&
+                     string.Equals(wireMessage, "Unknown command", StringComparison.OrdinalIgnoreCase));
+
+                if (status == "UNAUTHORIZED")
+                {
+                    return Result<Exchange>.Fail("UNAUTHORIZED", "Pairing was revoked or is missing. Pair this PC again.");
+                }
+
+                if (isUnsupported)
+                {
+                    return Result<Exchange>.Fail("UNSUPPORTED_COMMAND", "Remote host does not support this control command.");
+                }
+
+                return Result<Exchange>.Fail("CONTROL_DENIED",
                     "Host rejected the request. Check pairing, export permissions and gamepad lease ownership on Android.");
             }
             if (credential is not null && !credential.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))

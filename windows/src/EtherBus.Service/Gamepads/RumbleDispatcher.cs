@@ -114,13 +114,15 @@ internal sealed class RumbleDispatcher(
     long startedAt,
     Action<int, byte, byte> sendLocked,
     Action<int, Exception>? onFlushError = null,
-    int maxHz = 30) : IDisposable
+    int maxHz = 30,
+    Action? onCoalesced = null) : IDisposable
 {
     private readonly RumbleRateLimiter _limiter = new(maxHz);
     private readonly TimeProvider _clock = clock;
     private readonly long _startedAt = startedAt;
     private readonly Action<int, byte, byte> _sendLocked = sendLocked;
     private readonly Action<int, Exception>? _onFlushError = onFlushError;
+    private readonly Action? _onCoalesced = onCoalesced;
     private readonly Lock _gate = new();
     private readonly Dictionary<int, CancellationTokenSource> _flushCts = new();
     private readonly CancellationTokenSource _disposeCts = new();
@@ -130,6 +132,7 @@ internal sealed class RumbleDispatcher(
     {
         TimeSpan? flushAfter = null;
         CancellationTokenSource? flushCts = null;
+        bool coalesced = false;
 
         lock (_gate)
         {
@@ -147,11 +150,17 @@ internal sealed class RumbleDispatcher(
                 return;
             }
 
+            coalesced = true;
             if (submission.FlushAfter is { } delay)
             {
                 flushAfter = delay;
                 flushCts = CreateFlushCtsLocked(slotIndex);
             }
+        }
+
+        if (coalesced)
+        {
+            _onCoalesced?.Invoke();
         }
 
         if (flushAfter is { } initialDelay && flushCts is not null)

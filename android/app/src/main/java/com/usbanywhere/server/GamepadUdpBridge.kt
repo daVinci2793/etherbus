@@ -32,6 +32,9 @@ class GamepadUdpBridge(
         const val MSG_DISCONNECT: Byte = 0x03
         const val MSG_RUMBLE: Byte = 0x10
 
+        val totalPacketsSent = java.util.concurrent.atomic.AtomicLong(0L)
+        val totalRumbleReceived = java.util.concurrent.atomic.AtomicLong(0L)
+
         fun buildXInputRumbleReport(largeMotor: Int, smallMotor: Int): ByteArray =
             com.etherbus.core.GamepadUdpCodec.buildXInputRumbleReport(largeMotor, smallMotor)
 
@@ -109,6 +112,7 @@ class GamepadUdpBridge(
             )
         val payload = res.getOrNull() ?: return
         socket.send(DatagramPacket(payload, payload.size, targetHost, targetPort))
+        totalPacketsSent.incrementAndGet()
     }
 
     @Synchronized
@@ -131,6 +135,7 @@ class GamepadUdpBridge(
             )
         val payload = res.getOrNull() ?: return
         socket.send(DatagramPacket(payload, payload.size, targetHost, targetPort))
+        totalPacketsSent.incrementAndGet()
     }
 
     fun receiveRumble(timeoutMs: Int = 50): DecodedRumbleFrame? {
@@ -140,7 +145,11 @@ class GamepadUdpBridge(
             val pkt = DatagramPacket(buf, buf.size)
             socket.receive(pkt)
             if (pkt.length != RUMBLE_FRAME_LENGTH) return null
-            decodeRumbleFrame(buf, sharedKey)
+            val decoded = decodeRumbleFrame(buf, sharedKey)
+            if (decoded != null) {
+                totalRumbleReceived.incrementAndGet()
+            }
+            decoded
         } catch (_: Exception) {
             null
         }

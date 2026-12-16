@@ -2,6 +2,7 @@ using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -41,7 +42,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
         NamedPipeServerStream? listener = null;
         bool firstInstance = true;
 
-        _logger.LogInformation("Starting Named Pipe IPC server on \\\\.\\pipe\\{PipeName}", IpcConstants.PipeName);
+        EtherBusLog.IpcNamedPipeStarting(_logger, $@"\\.\pipe\{IpcConstants.PipeName}");
 
         try
         {
@@ -79,7 +80,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogWarning(ex, "Could not pre-create next Named Pipe listener instance; will retry on next accept.");
+                        EtherBusLog.IpcNamedPipePreCreateFailed(_logger, ex);
                     }
 
                     permitAcquired = false;
@@ -130,7 +131,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                         concurrencyGate.Release();
                     }
 
-                    _logger.LogError(ex, "Named Pipe accept loop error; backing off briefly.");
+                    EtherBusLog.IpcNamedPipeAcceptError(_logger, ex);
                     await Task.Delay(TimeSpan.FromMilliseconds(500), stoppingToken).ConfigureAwait(false);
                 }
             }
@@ -179,10 +180,10 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
         endpoint.SetSocketPermissions();
         listener.Listen(MaxConcurrentClients);
 
-        _logger.LogInformation("Starting Unix Domain Socket IPC server on {SocketPath}", endpoint.SocketPath);
+        EtherBusLog.IpcUnixSocketStarting(_logger, endpoint.SocketPath);
         if (endpoint.ServiceUid == 0 && endpoint.ControlGroup is null)
         {
-            _logger.LogWarning("The etherbus group is absent; IPC access is restricted to root.");
+            EtherBusLog.IpcGroupAbsent(_logger);
         }
 
         using var concurrencyGate = new SemaphoreSlim(MaxConcurrentClients, MaxConcurrentClients);
@@ -201,7 +202,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                     if (!authorized.IsSuccess)
                     {
                         clientSocket.Dispose();
-                        _logger.LogWarning("Rejected Unix IPC peer: {Reason}", authorized.ErrorMessage);
+                        EtherBusLog.IpcUnixPeerRejected(_logger, authorized.ErrorMessage);
                         continue;
                     }
 
@@ -293,7 +294,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                     {
                         if (readRes.ErrorCode != "EOF" && !readDeadline.IsCancellationRequested)
                         {
-                            _logger.LogWarning("Closing IPC client due to framing error {Code}: {Msg}", readRes.ErrorCode, readRes.ErrorMessage);
+                            EtherBusLog.IpcFramingError(_logger, readRes.ErrorCode, readRes.ErrorMessage);
                         }
 
                         break;
@@ -310,12 +311,14 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                         }
                         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                         {
-                            _logger.LogWarning("IPC command {Command} (request {RequestId}) timed out.", request.Command, request.RequestId);
+                            string safeCmd = CorrelationIdPolicy.NormalizeIpcCommandTag(request.Command);
+                            string safeId = CorrelationIdPolicy.Resolve(request.RequestId);
+                            EtherBusLog.IpcCommandTimedOut(_logger, safeCmd, safeId);
                             response = new IpcResponse(
                                 request.RequestId,
                                 false,
                                 "COMMAND_TIMEOUT",
-                                $"Command '{request.Command}' timed out.");
+                                $"Command '{safeCmd}' timed out.");
                         }
                     }
 
@@ -327,7 +330,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
             catch (OperationCanceledException) { }
             catch (Exception ex) when (ex is IOException or SocketException)
             {
-                _logger.LogDebug(ex, "IPC client disconnected.");
+                EtherBusLog.IpcClientDisconnected(_logger, ex);
             }
         }
     }

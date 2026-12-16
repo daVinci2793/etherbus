@@ -3,6 +3,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -123,7 +124,7 @@ public sealed class ServiceStateStore
             catch (Exception ex)
             {
                 _healthError = ex.Message;
-                _logger.LogError(ex, "Failed to update state at {Path}", _statePath);
+                EtherBusLog.StateUpdateFailed(_logger, ex, _statePath);
                 return Result<PersistedServiceState>.Fail("STATE_UPDATE_ERROR", ex.Message);
             }
         }
@@ -152,7 +153,7 @@ public sealed class ServiceStateStore
         catch (Exception ex)
         {
             _healthError = $"Persisted state could not be read: {ex.Message}";
-            _logger.LogWarning(ex, "Failed to load state from {Path}", _statePath);
+            EtherBusLog.StateLoadFailed(_logger, ex, _statePath);
             return Result<PersistedServiceState>.Fail("STATE_LOAD_ERROR", ex.Message);
         }
     }
@@ -177,7 +178,7 @@ public sealed class ServiceStateStore
         catch (Exception ex)
         {
             _healthError = $"State could not be saved: {ex.Message}";
-            _logger.LogError(ex, "Failed to persist state to {Path}", _statePath);
+            EtherBusLog.StatePersistFailed(_logger, ex, _statePath);
             return Result<string>.Fail("STATE_SAVE_ERROR", ex.Message);
         }
     }

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
@@ -65,7 +66,10 @@ public sealed class HubIdentityStore : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    _logger?.LogWarning(ex, "Could not load existing hub TLS certificate; regenerating.");
+                    if (_logger is not null)
+                    {
+                        EtherBusLog.HubCertLoadFailed(_logger, ex);
+                    }
                 }
             }
 
@@ -207,7 +211,10 @@ public sealed class HubIdentityStore : IDisposable
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(ex, "Could not parse existing hub peers file at {Path}.", _peersPath);
+            if (_logger is not null)
+            {
+                EtherBusLog.HubPeersParseFailed(_logger, ex, _peersPath);
+            }
         }
     }
 

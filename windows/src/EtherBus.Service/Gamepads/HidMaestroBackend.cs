@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Gamepads;
 
@@ -227,8 +228,7 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
             if (occupiedNow.Contains(expectedOsIndex) && !ownedOsIndices.Contains(expectedOsIndex))
             {
                 actualOsIndex = Enumerable.Range(0, 4).FirstOrDefault(i => !occupiedNow.Contains(i), expectedOsIndex);
-                _logger.LogWarning("External XInput controller occupies OS slot {Expected}; mounting EtherBus slot {Slot} at next available OS slot {Actual}.",
-                    expectedOsIndex, slot.SlotIndex, actualOsIndex);
+                EtherBusLog.HidMaestroSlotConflict(_logger, expectedOsIndex, slot.SlotIndex, actualOsIndex);
             }
 
             var createMethod = ctxType.GetMethod("CreateController", [profile.GetType()]);
@@ -253,8 +253,7 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
             RegisterMountedController(slot.SlotIndex, controller, submit);
             createdController = null;
 
-            _logger.LogInformation("Mounted HIDMaestro slot {Slot} ({Label}) using profile '{Profile}' (OS slot {OsSlot}).",
-                slot.SlotIndex, slot.Label, profileId, actualOsIndex);
+            EtherBusLog.HidMaestroMounted(_logger, slot.SlotIndex, slot.Label, slot.Profile, actualOsIndex);
             return Task.FromResult(Result<int?>.Ok(actualOsIndex));
         }
         catch (Exception ex)
@@ -262,10 +261,10 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
             if (createdController is IDisposable failedController)
             {
                 try { failedController.Dispose(); }
-                catch (Exception cleanupError) { _logger.LogWarning(cleanupError, "Failed to release incomplete HIDMaestro controller."); }
+                catch (Exception cleanupError) { EtherBusLog.HidMaestroCleanupReleaseFailed(_logger, cleanupError); }
             }
             var root = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
-            _logger.LogError(root, "Error mounting HIDMaestro slot {Slot}", slot.SlotIndex);
+            EtherBusLog.HidMaestroMountError(_logger, root, slot.SlotIndex);
             return Task.FromResult(Result<int?>.Fail("HIDMAESTRO_ERROR", root.Message));
         }
     }
@@ -283,7 +282,7 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to unmount HIDMaestro slot {Slot}", slotIndex);
+            EtherBusLog.HidMaestroUnmountFailed(_logger, ex, slotIndex);
             return Task.FromResult(Result<bool>.Fail("HIDMAESTRO_UNMOUNT_FAILED", ex.Message));
         }
         return Task.FromResult(Result<bool>.Ok(true));
@@ -308,7 +307,7 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
             if (_lastSubmitWarning is not { } previous || TimeProvider.System.GetElapsedTime(previous, now) >= TimeSpan.FromSeconds(5))
             {
                 _lastSubmitWarning = now;
-                _logger.LogWarning(ex, "Failed to submit HIDMaestro state for slot {Slot}", slotIndex);
+                EtherBusLog.HidMaestroSubmitFailed(_logger, ex, slotIndex);
             }
         }
 
@@ -395,7 +394,7 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not subscribe to HIDMaestro rumble event for slot {Slot} ({Profile}).", slotIndex, profile);
+            EtherBusLog.HidMaestroRumbleSubscribeFailed(_logger, ex, slotIndex, profile);
         }
     }
 
@@ -447,8 +446,7 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
             }
             else if (Interlocked.Exchange(ref reportedUnknown, 1) == 0)
             {
-                _logger.LogInformation("Ignoring unrecognized HIDMaestro output for slot {Slot} ({Profile}): source {Source}, reportId 0x{ReportId:X2}, {Length} bytes.",
-                    slotIndex, profile, source, reportId, mem.Length);
+                EtherBusLog.HidMaestroUnrecognizedOutput(_logger, slotIndex, profile, source, reportId, mem.Length);
             }
         };
     }
@@ -472,13 +470,13 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
             }
 
             try { d.Dispose(); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Failed to release HIDMaestro controller during shutdown."); }
+            catch (Exception ex) { EtherBusLog.HidMaestroShutdownControllerReleaseFailed(_logger, ex); }
         }
         _controllers.Clear();
         if (_context is IDisposable ctxDisp)
         {
             try { ctxDisp.Dispose(); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Failed to release HIDMaestro context during shutdown."); }
+            catch (Exception ex) { EtherBusLog.HidMaestroShutdownContextReleaseFailed(_logger, ex); }
         }
         _context = null;
         return ValueTask.CompletedTask;

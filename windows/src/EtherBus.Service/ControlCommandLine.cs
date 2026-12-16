@@ -163,12 +163,101 @@ internal static class ControlCommandLine
 
         if (positional.Length == 0 || positional[0] is "--help" or "-h" or "help")
         {
-            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
+            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | metrics | remote-metrics <host> | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
             return 0;
         }
 
         switch (positional[0].ToLowerInvariant())
         {
+            case "remote-metrics":
+                {
+                    if (positional.Length != 2)
+                    {
+                        return ReportError("Usage: etherbus-cli [--json] remote-metrics <host>");
+                    }
+
+                    var res = await SendAsync<RemoteHostMetricsSummary>(IpcCommands.QueryRemoteMetrics, new QueryHostPayload(positional[1])).ConfigureAwait(false);
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
+                    var m = res.Value!;
+                    if (asJson)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(m, IpcFraming.JsonOptions));
+                        return 0;
+                    }
+
+                    Console.WriteLine($"Host: {positional[1]} ({m.Platform}) | Uptime: {m.UptimeSeconds}s | Exported: {m.ExportedDevices} | Active sessions: {m.ActiveSessions}");
+                    Console.WriteLine($"Rumble: {m.RumblePacketsHandled} | Auth rejections: {m.AuthRejections}");
+                    if (m.GamepadPacketsSent is not null)
+                    {
+                        Console.WriteLine($"Gamepad packets sent: {m.GamepadPacketsSent}");
+                    }
+                    if (m.GamepadPacketsReceived is not null)
+                    {
+                        Console.WriteLine($"Gamepad packets received: {m.GamepadPacketsReceived}");
+                    }
+                    if (m.UsbUrbErrors is not null)
+                    {
+                        Console.WriteLine($"USB URB errors: {m.UsbUrbErrors}");
+                    }
+                    if (m.KernelReclaimErrors is not null)
+                    {
+                        Console.WriteLine($"Kernel reclaim errors: {m.KernelReclaimErrors}");
+                    }
+
+                    return 0;
+                }
+
+            case "metrics":
+                {
+                    var res = await SendAsync<LocalMetricsSnapshot>(IpcCommands.GetMetrics, null).ConfigureAwait(false);
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
+                    var snap = res.Value!;
+                    if (asJson)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(snap, IpcFraming.JsonOptions));
+                        return 0;
+                    }
+
+                    Console.WriteLine($"Uptime: {snap.UptimeSeconds}s | OTLP Export: {(snap.OtlpExportActive ? "active" : "inactive")}{(snap.Truncated ? " | [TRUNCATED]" : "")}");
+                    if (snap.Gauges.Count > 0)
+                    {
+                        Console.WriteLine("Gauges:");
+                        foreach (var g in snap.Gauges)
+                        {
+                            Console.WriteLine($"  {FormatMetricSeries(g.Name, g.Tags)} = {g.Value:0.##} {g.Unit}".TrimEnd());
+                        }
+                    }
+
+                    if (snap.Counters.Count > 0)
+                    {
+                        Console.WriteLine("Counters:");
+                        foreach (var c in snap.Counters)
+                        {
+                            Console.WriteLine($"  {FormatMetricSeries(c.Name, c.Tags)} = {c.Value} {c.Unit}".TrimEnd());
+                        }
+                    }
+
+                    if (snap.Histograms.Count > 0)
+                    {
+                        Console.WriteLine("Histograms:");
+                        foreach (var h in snap.Histograms)
+                        {
+                            double avg = h.Count > 0 ? h.Sum / h.Count : 0.0;
+                            Console.WriteLine($"  {FormatMetricSeries(h.Name, h.Tags)} count={h.Count} min={h.Min:0.##}{h.Unit} avg={avg:0.##}{h.Unit} max={h.Max:0.##}{h.Unit}");
+                        }
+                    }
+
+                    return 0;
+                }
+
             case "status":
                 {
                     var res = await SendAsync<JsonElement>(IpcCommands.GetHubStatus, null).ConfigureAwait(false);
@@ -330,6 +419,17 @@ internal static class ControlCommandLine
             default:
                 return ReportError($"Unknown etherbus-cli command '{positional[0]}'. Run 'etherbus-cli --help'.");
         }
+    }
+
+    private static string FormatMetricSeries(string name, IReadOnlyDictionary<string, string> tags)
+    {
+        if (tags.Count == 0)
+        {
+            return name;
+        }
+
+        string rendered = string.Join(",", tags.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}"));
+        return $"{name}{{{rendered}}}";
     }
 
     private static int ReportError(string message)

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
@@ -45,7 +46,11 @@ public sealed class HubConfigurationLoader(ILogger<HubConfigurationLoader> logge
             var info = new FileInfo(path);
             if (!info.Exists)
             {
-                logger?.LogDebug("Hub configuration file '{Path}' is absent; activating default Client role.", path);
+                if (logger is not null)
+                {
+                    EtherBusLog.HubConfigFileAbsent(logger, path);
+                }
+
                 return Result<HubConfiguration>.Ok(HubConfiguration.DefaultClient);
             }
 
@@ -87,31 +92,51 @@ public sealed class HubConfigurationLoader(ILogger<HubConfigurationLoader> logge
             var validated = HubConfigValidator.Validate(parsed);
             if (!validated.IsSuccess)
             {
-                logger?.LogError("Hub configuration '{Path}' failed validation ({Code}): {Message}",
-                    path, validated.ErrorCode, validated.ErrorMessage);
+                if (logger is not null)
+                {
+                    EtherBusLog.HubConfigValidationFailed(logger, path, validated.ErrorCode, validated.ErrorMessage);
+                }
+
                 return validated;
             }
 
-            logger?.LogInformation("Loaded validated hub configuration from '{Path}' (Role={Role}, Rules={RuleCount}, BindAddresses={BindCount}).",
-                path,
-                validated.Value!.Role,
-                validated.Value.AllowlistRules?.Count ?? 0,
-                validated.Value.BindAddresses?.Count ?? 0);
+            if (logger is not null)
+            {
+                EtherBusLog.HubConfigLoaded(
+                    logger,
+                    path,
+                    validated.Value!.Role,
+                    validated.Value.AllowlistRules?.Count ?? 0,
+                    validated.Value.BindAddresses?.Count ?? 0);
+            }
+
             return validated;
         }
         catch (FileNotFoundException)
         {
-            logger?.LogDebug("Hub configuration file '{Path}' is absent; activating default Client role.", path);
+            if (logger is not null)
+            {
+                EtherBusLog.HubConfigFileAbsent(logger, path);
+            }
+
             return Result<HubConfiguration>.Ok(HubConfiguration.DefaultClient);
         }
         catch (DirectoryNotFoundException)
         {
-            logger?.LogDebug("Hub configuration directory for '{Path}' is absent; activating default Client role.", path);
+            if (logger is not null)
+            {
+                EtherBusLog.HubConfigDirectoryAbsent(logger, path);
+            }
+
             return Result<HubConfiguration>.Ok(HubConfiguration.DefaultClient);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
-            logger?.LogError(ex, "Failed to read or parse hub configuration '{Path}'.", path);
+            if (logger is not null)
+            {
+                EtherBusLog.HubConfigReadError(logger, ex, path);
+            }
+
             return Result<HubConfiguration>.Fail("HUB_CONFIG_READ_ERROR", $"Could not read or parse '{path}': {ex.Message}");
         }
     }

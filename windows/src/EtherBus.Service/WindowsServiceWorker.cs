@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -39,8 +40,7 @@ public sealed class WindowsServiceWorker(
         var ipc = _ipcServer.RunAsync(lifetime.Token);
         try
         {
-            _logger.LogInformation("EtherBus Service active (PID {Pid}, Ephemeral={Ephemeral}).",
-                Environment.ProcessId, _options.Ephemeral);
+            EtherBusLog.ServiceActive(_logger, Environment.ProcessId, _options.Ephemeral);
             var completed = await Task.WhenAny(ipc, owner).ConfigureAwait(false);
             await completed.ConfigureAwait(false);
             await ipc.ConfigureAwait(false);
@@ -72,7 +72,7 @@ public sealed class WindowsServiceWorker(
             return;
         }
 
-        _logger.LogInformation("Owner {ParentPid} exited or requested shutdown; stopping ephemeral sidecar.", parentPid);
+        EtherBusLog.EphemeralOwnerExited(_logger, parentPid);
         _lifetime.StopApplication();
     }
 

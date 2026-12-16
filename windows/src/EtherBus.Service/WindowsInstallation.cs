@@ -122,6 +122,24 @@ internal static class WindowsInstallation
         }
     }
 
+    private static void EnsureEventLogSourceRegistered()
+    {
+        try
+        {
+            if (!System.Diagnostics.EventLog.SourceExists(TelemetryConstants.WindowsEventLogSourceName))
+            {
+                System.Diagnostics.EventLog.CreateEventSource(
+                    TelemetryConstants.WindowsEventLogSourceName,
+                    TelemetryConstants.WindowsEventLogName);
+            }
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or InvalidOperationException or ArgumentException or Win32Exception)
+        {
+            // Never fail installation on an existing EventLog source conflict or restricted registry ACL.
+            Console.Error.WriteLine($"Warning: could not register Windows Event Log source '{TelemetryConstants.WindowsEventLogSourceName}': {ex.Message}");
+        }
+    }
+
     internal static unsafe void InstallOrRepair(int? requestedStartType = null)
     {
         string executable = Path.Combine(RequireInstalledDirectory(), "EtherBus.Service.exe");
@@ -129,6 +147,7 @@ internal static class WindowsInstallation
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "EtherBus");
         SecureMachineStateDirectory(dataDirectory);
+        EnsureEventLogSourceRegistered();
 
         using var manager = PInvoke.OpenSCManager(null, null, 0x0001 | 0x0002);
         if (manager.IsInvalid)

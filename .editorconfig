@@ -60,8 +60,8 @@ dotnet_diagnostic.CA1861.severity = warning
 dotnet_diagnostic.CA1869.severity = warning
 dotnet_diagnostic.CA2101.severity = warning
 
-# Keep .NET 10 logging argument evaluation advisory so routine structured logging stays ergonomic.
-dotnet_diagnostic.CA1873.severity = suggestion
+# Enforce zero-allocation compile-time [LoggerMessage] logging across the solution.
+dotnet_diagnostic.CA1873.severity = warning
 
 [*.md]
 trim_trailing_whitespace = false

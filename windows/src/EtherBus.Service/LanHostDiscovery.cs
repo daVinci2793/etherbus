@@ -4,6 +4,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -42,7 +43,7 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
 
         sw.Stop();
         var ordered = discovered.OrderBy(ip => ip, StringComparer.OrdinalIgnoreCase).ToList();
-        _logger.LogInformation("LAN scan completed in {ElapsedMs:F0} ms; found {Count} host(s).", sw.Elapsed.TotalMilliseconds, ordered.Count);
+        EtherBusLog.LanScanCompleted(_logger, sw.Elapsed.TotalMilliseconds, ordered.Count);
         return new ScanLanResult(ordered, sw.Elapsed.TotalMilliseconds);
     }
 
