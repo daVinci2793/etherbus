@@ -44,7 +44,11 @@ internal static class UiElementFactory
     public static (string Text, Brush Fg, string BgHex) FormatSlotBadge(
         GamepadSlotStatus? status, Brush statusOk, Brush statusWarn, Brush fgSecondary)
     {
-        if (status is null) return ("Idle", fgSecondary, "#222632");
+        if (status is null)
+        {
+            return ("Idle", fgSecondary, "#222632");
+        }
+
         return status.State switch
         {
             GamepadSlotState.Active => (

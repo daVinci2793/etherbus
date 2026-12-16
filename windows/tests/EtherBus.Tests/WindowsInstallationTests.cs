@@ -16,8 +16,14 @@ public class WindowsInstallationTests
     {
         var result = WindowsInstallationPolicy.InterpretDriverResult(tool, exitCode, output, "tool diagnostic");
         Assert.Equal(success, result.IsSuccess);
-        if (success) Assert.Equal(reboot, result.Value);
-        else Assert.Contains("tool diagnostic", result.ErrorMessage);
+        if (success)
+        {
+            Assert.Equal(reboot, result.Value);
+        }
+        else
+        {
+            Assert.Contains("tool diagnostic", result.ErrorMessage);
+        }
     }
 
     [Fact]
@@ -25,7 +31,7 @@ public class WindowsInstallationTests
     {
         var valid = WindowsInstallationPolicy.BuildHardwareIdMultiSzBytes(@"ROOT\USBIP_WIN2\UDE");
         Assert.True(valid.IsSuccess);
-        var bytes = valid.Value!;
+        byte[] bytes = valid.Value!;
         Assert.Equal((@"ROOT\USBIP_WIN2\UDE".Length + 2) * 2, bytes.Length);
         // Must end with two UTF-16LE null code units (00 00 00 00).
         Assert.Equal(0, bytes[^1]);
@@ -48,8 +54,14 @@ public class WindowsInstallationTests
     {
         var result = WindowsInstallationPolicy.InterpretSetupApiDriverResult(succeeded, win32Error, rebootRequired);
         Assert.Equal(expectSuccess, result.IsSuccess);
-        if (expectSuccess) Assert.Equal(expectReboot, result.Value);
-        else Assert.Contains("0x00000005", result.ErrorMessage);
+        if (expectSuccess)
+        {
+            Assert.Equal(expectReboot, result.Value);
+        }
+        else
+        {
+            Assert.Contains("0x00000005", result.ErrorMessage);
+        }
     }
 
     [Theory]
@@ -151,7 +163,7 @@ public class WindowsInstallationTests
     [Fact]
     public void ArtifactHashValidation_EnforcesExactSha256HexDigest()
     {
-        var digest = new string('a', 64);
+        string digest = new string('a', 64);
         Assert.True(WindowsInstallationPolicy.ValidateArtifactHash("devnode.exe", digest, digest.ToUpperInvariant()).IsSuccess);
 
         var mismatch = WindowsInstallationPolicy.ValidateArtifactHash("devnode.exe", digest, new string('b', 64));
@@ -167,7 +179,11 @@ public class WindowsInstallationTests
     [Trait("Platform", "Windows")]
     public void NativeDeviceEnumeration_CompletesWithoutInstallingAnything()
     {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(6)) return;
+        if (!OperatingSystem.IsWindowsVersionAtLeast(6))
+        {
+            return;
+        }
+
         _ = WindowsInstallation.HubExists();
         _ = WindowsInstallation.HubExists(requireStarted: true);
     }
@@ -176,8 +192,12 @@ public class WindowsInstallationTests
     [Trait("Platform", "Windows")]
     public void ProtectedDirectoryValidation_AcceptsSystemProgramFiles()
     {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(6)) return;
-        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (!OperatingSystem.IsWindowsVersionAtLeast(6))
+        {
+            return;
+        }
+
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
         WindowsInstallation.ValidateProtectedDirectory(programFiles);
     }
 
@@ -185,20 +205,29 @@ public class WindowsInstallationTests
     [Trait("Platform", "Windows")]
     public void MachineStateHardening_RejectsRegularFileAtDirectoryPath()
     {
-        if (!OperatingSystem.IsWindowsVersionAtLeast(6)) return;
-        var tempFile = Path.Combine(Path.GetTempPath(), "etherbus-test-" + Guid.NewGuid().ToString("N") + ".tmp");
+        if (!OperatingSystem.IsWindowsVersionAtLeast(6))
+        {
+            return;
+        }
+
+        string tempFile = Path.Combine(Path.GetTempPath(), "etherbus-test-" + Guid.NewGuid().ToString("N") + ".tmp");
         File.WriteAllText(tempFile, "not-a-directory");
         try
         {
             Assert.Throws<IOException>(() =>
             {
                 if (OperatingSystem.IsWindowsVersionAtLeast(6))
+                {
                     WindowsInstallation.SecureMachineStateDirectory(tempFile);
+                }
             });
         }
         finally
         {
-            if (File.Exists(tempFile)) File.Delete(tempFile);
+            if (File.Exists(tempFile))
+            {
+                File.Delete(tempFile);
+            }
         }
     }
 }

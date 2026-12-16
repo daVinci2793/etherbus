@@ -49,7 +49,7 @@ public sealed class HubPolicyEngineTests
     {
         var device = MakeDevice();
 
-        var eval = HubPolicyEngine.Evaluate(device, Array.Empty<AllowlistRule>());
+        var eval = HubPolicyEngine.Evaluate(device, []);
 
         Assert.Equal(HubPolicyOutcome.DeniedDefault, eval.Outcome);
         Assert.False(eval.IsAllowed);
@@ -138,7 +138,7 @@ public sealed class HubPolicyEngineTests
 
         var parsed = UsbDescriptorParser.ParseInterfaceClasses(raw);
         Assert.True(parsed.IsSuccess);
-        Assert.Equal(new byte[] { 0x02, 0x08 }, parsed.Value);
+        Assert.Equal([0x02, 0x08], parsed.Value);
 
         Assert.False(UsbDescriptorParser.ParseInterfaceClasses(raw.AsSpan(0, 10)).IsSuccess);
     }

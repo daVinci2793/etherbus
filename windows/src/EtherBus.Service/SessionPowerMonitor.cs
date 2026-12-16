@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -9,7 +8,7 @@ namespace EtherBus.Service;
 /// Unlike SystemEvents.PowerModeChanged, this works without a desktop window message pump.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class SessionPowerMonitor : IDisposable
+public sealed partial class SessionPowerMonitor : IDisposable
 {
     private const uint DEVICE_NOTIFY_CALLBACK = 2;
     private const uint PBT_APMSUSPEND = 0x0004;
@@ -28,18 +27,20 @@ public sealed class SessionPowerMonitor : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
     {
-        public DeviceNotifyCallbackRoutine Callback;
+        public IntPtr Callback;
         public IntPtr Context;
     }
 
-    [DllImport("powrprof.dll", SetLastError = true)]
-    private static extern uint PowerRegisterSuspendResumeNotification(
+    [LibraryImport("powrprof.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial uint PowerRegisterSuspendResumeNotification(
         uint flags,
         ref DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS recipient,
         out IntPtr registrationHandle);
 
-    [DllImport("powrprof.dll", SetLastError = true)]
-    private static extern uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
+    [LibraryImport("powrprof.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial uint PowerUnregisterSuspendResumeNotification(IntPtr registrationHandle);
 
     public SessionPowerMonitor(ILogger<SessionPowerMonitor> logger, Action<bool> onPowerSuspendedChanged)
     {
@@ -49,7 +50,7 @@ public sealed class SessionPowerMonitor : IDisposable
 
         var parameters = new DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
         {
-            Callback = _callback,
+            Callback = Marshal.GetFunctionPointerForDelegate(_callback),
             Context = IntPtr.Zero
         };
 
@@ -80,7 +81,11 @@ public sealed class SessionPowerMonitor : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
+        if (_disposed)
+        {
+            return;
+        }
+
         _disposed = true;
         if (_registrationHandle != IntPtr.Zero)
         {

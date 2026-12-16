@@ -69,7 +69,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 12, 0)
             };
 
-            var hostsLabel = hostEntry.Hosts.Count > 0
+            string hostsLabel = hostEntry.Hosts.Count > 0
                 ? string.Join(", ", hostEntry.Hosts)
                 : PairingDisplay.ShortFingerprint(hostEntry.Fingerprint);
             left.Children.Add(new System.Windows.Controls.TextBlock
@@ -106,8 +106,8 @@ public partial class MainWindow
             Grid.SetColumn(left, 0);
             row.Children.Add(left);
 
-            var targetHost = hostEntry.Hosts.FirstOrDefault() ?? hostEntry.Fingerprint;
-            var expectedFp = hostEntry.Fingerprint;
+            string targetHost = hostEntry.Hosts.Count > 0 ? hostEntry.Hosts[0] : hostEntry.Fingerprint;
+            string expectedFp = hostEntry.Fingerprint;
             var btnUnpair = new Wpf.Ui.Controls.Button
             {
                 Content = "Unpair",
@@ -136,15 +136,19 @@ public partial class MainWindow
 
     private async void BtnSettingsPairHost_Click(object sender, RoutedEventArgs e)
     {
-        var host = txtPairHostAddress.Text.Trim();
+        string host = txtPairHostAddress.Text.Trim();
         if (await PairHostAsync(host))
+        {
             txtPairHostAddress.Text = string.Empty;
+        }
     }
 
     private void TxtPairHostAddress_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter)
+        {
             BtnSettingsPairHost_Click(sender, e);
+        }
     }
 
     private void ApplyConfigToUi(ServiceConfig cfg)
@@ -161,7 +165,9 @@ public partial class MainWindow
             txtDefaultHostIp.Text = cfg.DefaultHostIp;
             txtSunshinePort.Text = cfg.SunshinePort.ToString();
             if (string.IsNullOrWhiteSpace(txtHostIp.Text) && !string.IsNullOrWhiteSpace(cfg.DefaultHostIp))
+            {
                 txtHostIp.Text = cfg.DefaultHostIp;
+            }
         }
         finally
         {
@@ -171,7 +177,11 @@ public partial class MainWindow
 
     private async void SettingToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (_suppressSettingEvents) return;
+        if (_suppressSettingEvents)
+        {
+            return;
+        }
+
         var next = _currentConfig with
         {
             AutoConnectFavorites = tglAutoConnect.IsChecked == true,
@@ -194,7 +204,7 @@ public partial class MainWindow
 
     private async void BtnSaveHostSettings_Click(object sender, RoutedEventArgs e)
     {
-        if (!int.TryParse(txtSunshinePort.Text.Trim(), out var port))
+        if (!int.TryParse(txtSunshinePort.Text.Trim(), out int port))
         {
             SetStatus("Sunshine port must be a valid number (1024-65535).");
             return;
@@ -225,7 +235,11 @@ public partial class MainWindow
             Filter = "EtherBus Windows installer (*.msi)|*.msi",
             CheckFileExists = true
         };
-        if (selection.ShowDialog(this) != true) return;
+        if (selection.ShowDialog(this) != true)
+        {
+            return;
+        }
+
         try
         {
             _autoRefreshTimer.Stop();
@@ -243,7 +257,10 @@ public partial class MainWindow
             if (!_closing)
             {
                 await ConnectOrStartSidecarAsync();
-                if (!_closing) _autoRefreshTimer.Start();
+                if (!_closing)
+                {
+                    _autoRefreshTimer.Start();
+                }
             }
             SetStatus($"Service install canceled or failed: {ex.Message}");
         }
@@ -251,8 +268,12 @@ public partial class MainWindow
 
     private async void BtnRestartElevated_Click(object sender, RoutedEventArgs e)
     {
-        var exe = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(exe)) return;
+        string? exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe))
+        {
+            return;
+        }
+
         try
         {
             _autoRefreshTimer.Stop();
@@ -271,7 +292,10 @@ public partial class MainWindow
             if (!_closing)
             {
                 await ConnectOrStartSidecarAsync();
-                if (!_closing) _autoRefreshTimer.Start();
+                if (!_closing)
+                {
+                    _autoRefreshTimer.Start();
+                }
             }
             SetStatus($"Elevation canceled or failed: {ex.Message}");
         }

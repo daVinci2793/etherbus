@@ -14,7 +14,7 @@ internal sealed class ServiceSnapshotStore
     private readonly ConcurrentDictionary<string, DiscoveredHost> _hosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, AttachedUsbDevice> _attached = new();
     private readonly List<SavedFavorite> _favorites = [];
-    private readonly object _stateLock = new();
+    private readonly Lock _stateLock = new();
     private ServiceConfig _config = new();
     private string? _portEnumerationError;
     private long _snapshotVersion;
@@ -32,7 +32,9 @@ internal sealed class ServiceSnapshotStore
             {
                 _favorites.AddRange(loaded.Value!.Favorites);
                 if (loaded.Value.Config is not null)
+                {
                     _config = loaded.Value.Config;
+                }
             }
         }
     }
@@ -41,7 +43,10 @@ internal sealed class ServiceSnapshotStore
     {
         get
         {
-            lock (_stateLock) return _attached.Count;
+            lock (_stateLock)
+            {
+                return _attached.Count;
+            }
         }
     }
 
@@ -58,7 +63,7 @@ internal sealed class ServiceSnapshotStore
             return (id.Name, principal.IsInRole(WindowsBuiltInRole.Administrator));
         }
 
-        var user = Environment.UserName;
+        string user = Environment.UserName;
         return (user, string.Equals(user, "root", StringComparison.Ordinal));
     }
 
@@ -73,14 +78,17 @@ internal sealed class ServiceSnapshotStore
                 ServiceAccount: account,
                 IsStreamActive: _isStreamActive,
                 IsPowerSuspended: _isPowerSuspended,
-                AttachedDevices: _attached.Values.OrderBy(d => d.Port).ToList(),
-                DiscoveredHosts: _hosts.Values.OrderBy(h => h.ServerIp, StringComparer.OrdinalIgnoreCase).ToList(),
+                AttachedDevices: [.. _attached.Values.OrderBy(d => d.Port)],
+                DiscoveredHosts: [.. _hosts.Values.OrderBy(h => h.ServerIp, StringComparer.OrdinalIgnoreCase)],
                 Favorites: [.. _favorites],
                 CapturedAtUtc: DateTimeOffset.UtcNow,
                 Config: _config,
                 PortEnumerationError: _portEnumerationError);
             if (_publishedSnapshot is null || !SnapshotContent.Equal(_publishedSnapshot, snapshot))
+            {
                 _snapshotVersion++;
+            }
+
             return _publishedSnapshot = snapshot with { Version = _snapshotVersion };
         }
     }
@@ -96,7 +104,10 @@ internal sealed class ServiceSnapshotStore
                     : port).ToArray();
             _attached.Clear();
             foreach (var port in observed)
+            {
                 _attached[port.Port] = port;
+            }
+
             _portEnumerationError = null;
         }
     }
@@ -112,13 +123,17 @@ internal sealed class ServiceSnapshotStore
     public void RemoveAttachedPort(int port)
     {
         lock (_stateLock)
+        {
             _attached.Remove(port);
+        }
     }
 
     public IReadOnlyList<int> GetAttachedPortNumbers()
     {
         lock (_stateLock)
-            return _attached.Keys.ToList();
+        {
+            return [.. _attached.Keys];
+        }
     }
 
     public void RecordDiscoveredHost(DiscoveredHost host) => _hosts[host.ServerIp] = host;
@@ -129,14 +144,21 @@ internal sealed class ServiceSnapshotStore
     {
         var updated = new Dictionary<string, DiscoveredHost>(StringComparer.OrdinalIgnoreCase);
         foreach (var host in hosts)
+        {
             updated[host.ServerIp] = host;
-        foreach (var existingKey in _hosts.Keys)
+        }
+
+        foreach (string existingKey in _hosts.Keys)
         {
             if (!updated.ContainsKey(existingKey))
+            {
                 _hosts.TryRemove(existingKey, out _);
+            }
         }
         foreach (var kv in updated)
+        {
             _hosts[kv.Key] = kv.Value;
+        }
     }
 
     public Result<bool> SyncHostPolicies(DiscoveredHost host)
@@ -145,7 +167,7 @@ internal sealed class ServiceSnapshotStore
         lock (_stateLock)
         {
             var syncedFavs = new List<SavedFavorite>(_favorites.Count);
-            var policySynced = false;
+            bool policySynced = false;
             foreach (var favorite in _favorites)
             {
                 if (!string.Equals(favorite.ServerIp, host.ServerIp, StringComparison.OrdinalIgnoreCase))
@@ -169,11 +191,15 @@ internal sealed class ServiceSnapshotStore
             }
 
             if (!policySynced)
+            {
                 return Result<bool>.Ok(false);
+            }
 
             var update = _stateStore.Update(state => state with { Favorites = syncedFavs });
             if (!update.IsSuccess)
+            {
                 return Result<bool>.Fail(update.ErrorCode, update.ErrorMessage);
+            }
 
             _favorites.Clear();
             _favorites.AddRange(syncedFavs);
@@ -193,7 +219,9 @@ internal sealed class ServiceSnapshotStore
                 .ToArray();
             var update = _stateStore.Update(state => state with { Favorites = updated });
             if (!update.IsSuccess)
+            {
                 return Result<SavedFavorite>.Fail(update.ErrorCode, update.ErrorMessage);
+            }
 
             _favorites.Clear();
             _favorites.AddRange(updated);
@@ -212,7 +240,9 @@ internal sealed class ServiceSnapshotStore
                 .ToArray();
             var update = _stateStore.Update(state => state with { Favorites = updated });
             if (!update.IsSuccess)
+            {
                 return Result<bool>.Fail(update.ErrorCode, update.ErrorMessage);
+            }
 
             _favorites.Clear();
             _favorites.AddRange(updated);
@@ -222,7 +252,10 @@ internal sealed class ServiceSnapshotStore
 
     public ServiceConfig GetConfig()
     {
-        lock (_stateLock) return _config;
+        lock (_stateLock)
+        {
+            return _config;
+        }
     }
 
     public Result<ServiceConfig> UpdateConfig(ServiceConfig next)
@@ -235,7 +268,9 @@ internal sealed class ServiceSnapshotStore
                 Config = next with { GamepadSlots = state.Config?.GamepadSlots ?? _config.GamepadSlots }
             });
             if (!update.IsSuccess)
+            {
                 return Result<ServiceConfig>.Fail(update.ErrorCode, update.ErrorMessage);
+            }
 
             _config = update.Value!.Config!;
             return Result<ServiceConfig>.Ok(_config);
@@ -245,6 +280,8 @@ internal sealed class ServiceSnapshotStore
     public void SetCommittedGamepadSlots(IReadOnlyList<GamepadSlotConfig> committedSlots)
     {
         lock (_stateLock)
+        {
             _config = _config with { GamepadSlots = committedSlots };
+        }
     }
 }

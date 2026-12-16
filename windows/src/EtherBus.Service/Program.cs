@@ -1,11 +1,7 @@
 using System.IO.Pipes;
-using System.Net.Sockets;
 using System.Security.Principal;
 using EtherBus.Core;
 using EtherBus.Service;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Configuration;
 using Microsoft.Extensions.Logging.EventLog;
 
@@ -28,22 +24,26 @@ if (OperatingSystem.IsWindowsVersionAtLeast(6) && args.Any(arg =>
 {
     try
     {
-        var gateName = args.FirstOrDefault(a => a.StartsWith("--job-gate=", StringComparison.Ordinal))?.Split('=', 2)[1];
+        string? gateName = args.FirstOrDefault(a => a.StartsWith("--job-gate=", StringComparison.Ordinal))?.Split('=', 2)[1];
         if (gateName is not null)
         {
             using var gate = EventWaitHandle.OpenExisting(gateName);
             if (!gate.WaitOne(TimeSpan.FromSeconds(30)))
+            {
                 throw new TimeoutException("Installer did not establish process ownership.");
+            }
         }
         if (args.Contains("--install-driver", StringComparer.OrdinalIgnoreCase))
         {
             return await WindowsInstallation.InstallDriverAsync(CancellationToken.None);
         }
         if (args.Contains("--uninstall", StringComparer.OrdinalIgnoreCase))
+        {
             WindowsInstallation.Uninstall();
+        }
         else
         {
-            var mode = args.FirstOrDefault(a => a.StartsWith("--start-mode=", StringComparison.OrdinalIgnoreCase))?
+            string? mode = args.FirstOrDefault(a => a.StartsWith("--start-mode=", StringComparison.OrdinalIgnoreCase))?
                 .Split('=', 2)[1].TrimStart('#');
             int? requestedMode = string.IsNullOrEmpty(mode) ? null : int.Parse(mode, System.Globalization.CultureInfo.InvariantCulture);
             WindowsInstallation.InstallOrRepair(requestedMode);
@@ -59,14 +59,14 @@ if (OperatingSystem.IsWindowsVersionAtLeast(6) && args.Any(arg =>
 
 bool isConsole = args.Contains("--console", StringComparer.OrdinalIgnoreCase);
 bool isEphemeral = args.Contains("--ephemeral", StringComparer.OrdinalIgnoreCase);
-var parentStartArgument = args.FirstOrDefault(a => a.StartsWith("--parent-start-ticks=", StringComparison.Ordinal))?.Split('=', 2)[1];
+string? parentStartArgument = args.FirstOrDefault(a => a.StartsWith("--parent-start-ticks=", StringComparison.Ordinal))?.Split('=', 2)[1];
 long? parentStartTicks = parentStartArgument is null ? null : long.Parse(parentStartArgument, System.Globalization.CultureInfo.InvariantCulture);
-var shutdownEvent = args.FirstOrDefault(a => a.StartsWith("--shutdown-event=", StringComparison.Ordinal))?.Split('=', 2)[1];
+string? shutdownEvent = args.FirstOrDefault(a => a.StartsWith("--shutdown-event=", StringComparison.Ordinal))?.Split('=', 2)[1];
 int? parentPid = null;
 for (int i = 0; i < args.Length - 1; i++)
 {
     if (string.Equals(args[i], "--parent-pid", StringComparison.OrdinalIgnoreCase) &&
-        int.TryParse(args[i + 1], out var parsedPid))
+        int.TryParse(args[i + 1], out int parsedPid))
     {
         parentPid = parsedPid;
     }
@@ -106,7 +106,7 @@ builder.Services.AddSingleton<EtherBus.Service.Hub.IUsbHostExporter, EtherBus.Se
 builder.Services.AddSingleton(sp =>
 {
     var stateStore = sp.GetRequiredService<ServiceStateStore>();
-    var stateDir = Path.GetDirectoryName(stateStore.StatePath)!;
+    string stateDir = Path.GetDirectoryName(stateStore.StatePath)!;
     return new EtherBus.Service.Hub.HubIdentityStore(
         stateDir,
         sp.GetRequiredService<ILogger<EtherBus.Service.Hub.HubIdentityStore>>());
@@ -149,7 +149,10 @@ static async Task<int> RunHealthCheckAsync()
         {
             stream = await UnixIpcEndpoint.ConnectClientAsync(cts.Token);
         }
-        else throw new PlatformNotSupportedException("EtherBus supports Windows and Linux service hosts.");
+        else
+        {
+            throw new PlatformNotSupportedException("EtherBus supports Windows and Linux service hosts.");
+        }
 
         await using (stream)
         {

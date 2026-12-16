@@ -30,9 +30,14 @@ public sealed class GamepadSlotRouter
     public static Result<IReadOnlyList<GamepadSlotConfig>> ValidateSlotSet(IReadOnlyList<GamepadSlotConfig>? slots)
     {
         if (slots is null)
+        {
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("INVALID_SLOTS", "A slot collection is required.");
+        }
+
         if (slots.Count > 4)
+        {
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("TOO_MANY_SLOTS", "Maximum 4 persistent gamepad slots supported.");
+        }
 
         var normalized = new List<GamepadSlotConfig>(slots.Count);
         var seenIndices = new HashSet<int>();
@@ -41,26 +46,35 @@ public sealed class GamepadSlotRouter
         foreach (var raw in slots)
         {
             if (raw is null)
+            {
                 return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("INVALID_SLOT", "A slot entry cannot be null.");
+            }
+
             var res = GamepadValidation.ValidateSlotConfig(raw);
             if (!res.IsSuccess)
+            {
                 return Result<IReadOnlyList<GamepadSlotConfig>>.Fail(res.ErrorCode, res.ErrorMessage);
+            }
 
             var cfg = res.Value!;
             if (!seenIndices.Add(cfg.SlotIndex))
+            {
                 return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("DUPLICATE_SLOT_INDEX", $"Duplicate slot index {cfg.SlotIndex}.");
+            }
 
             if (!string.IsNullOrEmpty(cfg.BoundHostIp) && !string.IsNullOrEmpty(cfg.BoundHardwareId))
             {
-                var bindingKey = $"{cfg.BoundHostIp}|{cfg.BoundHardwareId}|{cfg.BoundSerial ?? ""}";
+                string bindingKey = $"{cfg.BoundHostIp}|{cfg.BoundHardwareId}|{cfg.BoundSerial ?? ""}";
                 if (!seenBindings.Add(bindingKey))
+                {
                     return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("DUPLICATE_BINDING", $"Controller {cfg.BoundHardwareId} is bound to multiple slots.");
+                }
             }
 
             normalized.Add(cfg);
         }
 
-        return Result<IReadOnlyList<GamepadSlotConfig>>.Ok(normalized.OrderBy(s => s.SlotIndex).ToList());
+        return Result<IReadOnlyList<GamepadSlotConfig>>.Ok([.. normalized.OrderBy(s => s.SlotIndex)]);
     }
 
     public void RegisterMountedSlot(
@@ -116,7 +130,7 @@ public sealed class GamepadSlotRouter
               .Append(s.Label?.Trim() ?? string.Empty).Append(':')
               .Append((int)s.Profile);
         }
-        var bytes = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
     }
 
@@ -124,7 +138,7 @@ public sealed class GamepadSlotRouter
     {
         lock (_gate)
         {
-            return _slots.Values.OrderBy(s => s.Config.SlotIndex).ToList();
+            return [.. _slots.Values.OrderBy(s => s.Config.SlotIndex)];
         }
     }
 
@@ -133,7 +147,9 @@ public sealed class GamepadSlotRouter
         lock (_gate)
         {
             if (!_slots.TryGetValue(frame.SlotIndex, out var current))
+            {
                 return new SlotFrameDecision(false, new GamepadSlotStatus(new GamepadSlotConfig(frame.SlotIndex, $"Slot {frame.SlotIndex}"), GamepadSlotState.Unmounted), null, false, "SLOT_UNMOUNTED");
+            }
 
             if (!_retiredEpochs.TryGetValue(frame.SlotIndex, out var retired))
             {
@@ -141,14 +157,21 @@ public sealed class GamepadSlotRouter
                 _retiredEpochs[frame.SlotIndex] = retired;
             }
             if (retired.Contains(frame.SessionEpoch))
+            {
                 return new SlotFrameDecision(false, current, null, false, "RETIRED_EPOCH");
+            }
 
             if (_cursors.TryGetValue(frame.SlotIndex, out var cursor))
             {
                 if (frame.SessionEpoch == cursor.Epoch && frame.SequenceNumber <= cursor.LastSeq)
+                {
                     return new SlotFrameDecision(false, current, null, false, "REPLAY_OR_OUT_OF_ORDER");
+                }
+
                 if (frame.SessionEpoch != cursor.Epoch)
+                {
                     retired.Add(cursor.Epoch);
+                }
             }
 
             _cursors[frame.SlotIndex] = new EpochCursor(frame.SessionEpoch, frame.SequenceNumber);
@@ -169,8 +192,11 @@ public sealed class GamepadSlotRouter
                 _ppsWindows[frame.SlotIndex] = win;
             }
             if (frame.MessageType == GamepadUdpMessageType.State)
+            {
                 win.Count++;
-            var windowElapsedSec = (elapsed - win.WindowStart).TotalSeconds;
+            }
+
+            double windowElapsedSec = (elapsed - win.WindowStart).TotalSeconds;
             if (windowElapsedSec >= 1.0)
             {
                 win.LastPps = Math.Round(win.Count / windowElapsedSec, 1);
@@ -194,9 +220,11 @@ public sealed class GamepadSlotRouter
             foreach (var (slotIndex, status) in _slots.ToList())
             {
                 if (status.State != GamepadSlotState.Active || !_lastReceived.TryGetValue(slotIndex, out var lastReceived))
+                {
                     continue;
+                }
 
-                var elapsedMs = (elapsed - lastReceived).TotalMilliseconds;
+                double elapsedMs = (elapsed - lastReceived).TotalMilliseconds;
                 if (elapsedMs > status.Config.DeadManTimeoutMs)
                 {
                     _slots[slotIndex] = status with { State = GamepadSlotState.Disconnected, PacketsPerSecond = 0 };

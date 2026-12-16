@@ -7,7 +7,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service.Hub;
 
@@ -53,18 +52,20 @@ public sealed class HubControlPlaneServer(
     public Result<(string SixDigitCode, string ServerFingerprint, int TtlSeconds)> CreatePairingCode(
         int ttlSeconds = HubPairingCode.DefaultTtlSeconds)
     {
-        var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
-        var nowMs = GetMonotonicMs();
+        string code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
+        long nowMs = GetMonotonicMs();
         var created = HubPairingCodeEngine.CreateFromCode(code, nowMs, ttlSeconds);
         if (!created.IsSuccess)
+        {
             return Result<(string, string, int)>.Fail(created.ErrorCode, created.ErrorMessage);
+        }
 
         lock (_pairingGate)
         {
             _activePairingCode = created.Value;
         }
 
-        var fingerprint = _identityStore.GetServerFingerprint();
+        string fingerprint = _identityStore.GetServerFingerprint();
         _logger.LogInformation("Generated single-use 6-digit hub pairing code (TTL={Ttl}s, MaxAttempts={Max}).",
             ttlSeconds, HubPairingCode.MaxFailedAttempts);
         return Result<(string, string, int)>.Ok((code, fingerprint, ttlSeconds));
@@ -75,7 +76,7 @@ public sealed class HubControlPlaneServer(
         var listeners = new List<TcpListener>();
         try
         {
-            foreach (var bindAddress in _config.BindAddresses ?? Array.Empty<string>())
+            foreach (string bindAddress in _config.BindAddresses ?? [])
             {
                 var listener = new TcpListener(IPAddress.Parse(bindAddress), _port);
                 listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
@@ -86,14 +87,18 @@ public sealed class HubControlPlaneServer(
             }
 
             if (listeners.Count == 0)
+            {
                 return;
+            }
 
             await Task.WhenAll(listeners.Select(l => AcceptLoopAsync(l, ct))).ConfigureAwait(false);
         }
         finally
         {
             foreach (var l in listeners)
+            {
                 l.Stop();
+            }
         }
     }
 
@@ -125,7 +130,7 @@ public sealed class HubControlPlaneServer(
     {
         using (client)
         {
-            var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
+            string remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
             try
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -140,12 +145,14 @@ public sealed class HubControlPlaneServer(
                     CertificateRevocationCheckMode = X509RevocationMode.NoCheck
                 }, deadline.Token).ConfigureAwait(false);
 
-                var line = await ReadBoundedLineAsync(tls, deadline.Token).ConfigureAwait(false);
+                string? line = await ReadBoundedLineAsync(tls, deadline.Token).ConfigureAwait(false);
                 if (string.IsNullOrWhiteSpace(line))
+                {
                     return; // Inspection connection (client disconnected after checking certificate fingerprint).
+                }
 
-                var responseJson = DispatchCommandLine(line, remoteIp);
-                var payload = Encoding.UTF8.GetBytes(responseJson + "\n");
+                string responseJson = DispatchCommandLine(line, remoteIp);
+                byte[] payload = Encoding.UTF8.GetBytes(responseJson + "\n");
                 await tls.WriteAsync(payload, deadline.Token).ConfigureAwait(false);
                 await tls.FlushAsync(deadline.Token).ConfigureAwait(false);
             }
@@ -162,17 +169,19 @@ public sealed class HubControlPlaneServer(
 
     internal string DispatchCommandLine(string line, string remoteIp)
     {
-        var trimmed = line.Trim();
+        string trimmed = line.Trim();
         HubPairedClientSummary? authenticatedClient = null;
 
         if (trimmed.StartsWith("AUTH ", StringComparison.Ordinal))
         {
-            var rest = trimmed["AUTH ".Length..];
+            string rest = trimmed["AUTH ".Length..];
             int spaceIdx = rest.IndexOf(' ');
             if (spaceIdx <= 0)
+            {
                 return JsonSerializer.Serialize(new { status = "UNAUTHORIZED" });
+            }
 
-            var token = rest[..spaceIdx];
+            string token = rest[..spaceIdx];
             authenticatedClient = _identityStore.AuthenticateToken(token);
             if (authenticatedClient is null)
             {
@@ -184,7 +193,9 @@ public sealed class HubControlPlaneServer(
         }
 
         if (trimmed.StartsWith("PAIR ", StringComparison.Ordinal))
+        {
             return HandlePair(trimmed["PAIR ".Length..].Trim(), remoteIp);
+        }
 
         if (authenticatedClient is null)
         {
@@ -238,8 +249,8 @@ public sealed class HubControlPlaneServer(
         try
         {
             using var doc = JsonDocument.Parse(jsonPayload);
-            var code = doc.RootElement.TryGetProperty("code", out var c) ? c.GetString() : null;
-            var name = doc.RootElement.TryGetProperty("name", out var n) ? n.GetString() ?? "EtherBus-Client" : "EtherBus-Client";
+            string? code = doc.RootElement.TryGetProperty("code", out var c) ? c.GetString() : null;
+            string name = doc.RootElement.TryGetProperty("name", out var n) ? n.GetString() ?? "EtherBus-Client" : "EtherBus-Client";
 
             PairingVerificationResult verification;
             lock (_pairingGate)
@@ -281,13 +292,19 @@ public sealed class HubControlPlaneServer(
     private static async Task<string?> ReadBoundedLineAsync(Stream stream, CancellationToken ct)
     {
         var bytes = new List<byte>(256);
-        var next = new byte[1];
+        byte[] next = new byte[1];
         while (await stream.ReadAsync(next, ct).ConfigureAwait(false) != 0)
         {
             if (next[0] == '\n')
+            {
                 break;
+            }
+
             if (bytes.Count >= MaxLineBytes)
+            {
                 throw new IOException("Control request exceeded 8192-byte limit.");
+            }
+
             bytes.Add(next[0]);
         }
 

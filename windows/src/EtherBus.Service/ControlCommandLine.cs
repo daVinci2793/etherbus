@@ -14,55 +14,97 @@ internal static class ControlCommandLine
     internal static async Task<int> RunAsync(string[] args)
     {
         if (args.Length > 0 && string.Equals(args[0], "--hub-cli", StringComparison.Ordinal))
+        {
             return await RunHubCliAsync(args[1..]).ConfigureAwait(false);
+        }
 
         if (args.Length == 1 && args[0] == "--list-paired")
         {
             var result = await SendAsync<PairedHost[]>(IpcCommands.ListPairedHosts, null);
-            if (!result.IsSuccess) return ReportError(result.ErrorMessage);
+            if (!result.IsSuccess)
+            {
+                return ReportError(result.ErrorMessage);
+            }
+
             foreach (var host in result.Value!)
+            {
                 Console.WriteLine($"{string.Join(", ", host.Hosts)}  {host.Fingerprint}  {host.PairedAt:O}");
+            }
+
             return 0;
         }
         if (args.Length != 2 || !Commands.Take(3).Contains(args[0], StringComparer.Ordinal))
+        {
             return ReportError("Usage: EtherBus.Service --pair HOST | --unpair HOST | --forget-local HOST | --list-paired");
+        }
+
         var address = DeviceLifecycleEngine.ValidateHostAddress(args[1]);
-        if (!address.IsSuccess) return ReportError(address.ErrorMessage);
-        var hostName = address.Value!;
+        if (!address.IsSuccess)
+        {
+            return ReportError(address.ErrorMessage);
+        }
+
+        string hostName = address.Value!;
         if (args[0] != "--pair")
         {
             var forgotten = await SendAsync<JsonElement>(IpcCommands.ForgetHost, new ForgetHostPayload(hostName, args[0] == "--forget-local"));
-            if (!forgotten.IsSuccess) return ReportError(forgotten.ErrorMessage);
+            if (!forgotten.IsSuccess)
+            {
+                return ReportError(forgotten.ErrorMessage);
+            }
+
             Console.WriteLine(args[0] == "--forget-local" ? "Local pairing removed. Revoke this PC in Android Settings as well." : "Host unpaired.");
             return 0;
         }
 
         Console.WriteLine("On Android, open Settings > Pair a PC. Pair only over a trusted connection.");
         var inspected = await SendAsync<ControlIdentity>(IpcCommands.InspectControlIdentity, new QueryHostPayload(hostName));
-        if (!inspected.IsSuccess) return ReportError(inspected.ErrorMessage);
+        if (!inspected.IsSuccess)
+        {
+            return ReportError(inspected.ErrorMessage);
+        }
+
         Console.WriteLine("TLS certificate fingerprint:");
         Console.WriteLine(string.Join(" ", inspected.Value!.Fingerprint.Chunk(8).Select(chars => new string(chars))));
         Console.Write("Compare the ENTIRE fingerprint with Android. Type MATCH to continue: ");
-        if (!string.Equals(Console.ReadLine(), "MATCH", StringComparison.Ordinal)) return ReportError("Pairing cancelled.");
+        if (!string.Equals(Console.ReadLine(), "MATCH", StringComparison.Ordinal))
+        {
+            return ReportError("Pairing cancelled.");
+        }
+
         Console.Write("Android six-digit code (hidden): ");
-        var code = ReadCode();
+        string code = ReadCode();
         var paired = await SendAsync<PairedHost>(IpcCommands.PairHost, new PairHostPayload(hostName, inspected.Value.Fingerprint, code));
-        if (!paired.IsSuccess) return ReportError(paired.ErrorMessage);
+        if (!paired.IsSuccess)
+        {
+            return ReportError(paired.ErrorMessage);
+        }
+
         Console.WriteLine("Host paired.");
         return 0;
     }
 
     private static string ReadCode()
     {
-        if (Console.IsInputRedirected) return Console.ReadLine() ?? "";
+        if (Console.IsInputRedirected)
+        {
+            return Console.ReadLine() ?? "";
+        }
+
         var buffer = new List<char>(6);
         while (true)
         {
             var key = Console.ReadKey(intercept: true);
             if (key.Key == ConsoleKey.Enter) { Console.WriteLine(); return new string([.. buffer]); }
             if (key.Key == ConsoleKey.Escape) { Console.WriteLine(); return ""; }
-            if (key.Key == ConsoleKey.Backspace && buffer.Count > 0) buffer.RemoveAt(buffer.Count - 1);
-            else if (key.KeyChar is >= '0' and <= '9' && buffer.Count < 6) buffer.Add(key.KeyChar);
+            if (key.Key == ConsoleKey.Backspace && buffer.Count > 0)
+            {
+                buffer.RemoveAt(buffer.Count - 1);
+            }
+            else if (key.KeyChar is >= '0' and <= '9' && buffer.Count < 6)
+            {
+                buffer.Add(key.KeyChar);
+            }
         }
     }
 
@@ -79,16 +121,31 @@ internal static class ControlCommandLine
                 catch { pipe.Dispose(); throw; }
                 stream = pipe;
             }
-            else if (OperatingSystem.IsLinux()) stream = await UnixIpcEndpoint.ConnectClientAsync(deadline.Token);
-            else return Result<T>.Fail("PLATFORM", "Unsupported platform.");
+            else if (OperatingSystem.IsLinux())
+            {
+                stream = await UnixIpcEndpoint.ConnectClientAsync(deadline.Token);
+            }
+            else
+            {
+                return Result<T>.Fail("PLATFORM", "Unsupported platform.");
+            }
+
             await using (stream)
             {
                 var request = new IpcRequest(Guid.NewGuid().ToString("N"), command,
                     payload is null ? null : JsonSerializer.Serialize(payload, IpcFraming.JsonOptions));
                 await IpcFraming.WriteFrameAsync(stream, request, deadline.Token);
                 var read = await IpcFraming.ReadFrameAsync<IpcResponse>(stream, deadline.Token);
-                if (!read.IsSuccess) return Result<T>.Fail(read.ErrorCode, read.ErrorMessage);
-                if (!read.Value!.Ok) return Result<T>.Fail(read.Value.ErrorCode!, read.Value.ErrorMessage!);
+                if (!read.IsSuccess)
+                {
+                    return Result<T>.Fail(read.ErrorCode, read.ErrorMessage);
+                }
+
+                if (!read.Value!.Ok)
+                {
+                    return Result<T>.Fail(read.Value.ErrorCode!, read.Value.ErrorMessage!);
+                }
+
                 var value = JsonSerializer.Deserialize<T>(read.Value.PayloadJson!, IpcFraming.JsonOptions);
                 return value is null ? Result<T>.Fail("IPC_RESPONSE", "Service returned an invalid response.") : Result<T>.Ok(value);
             }
@@ -102,7 +159,7 @@ internal static class ControlCommandLine
     private static async Task<int> RunHubCliAsync(string[] args)
     {
         bool asJson = args.Any(a => string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase));
-        var positional = args.Where(a => !string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)).ToArray();
+        string[] positional = [.. args.Where(a => !string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase))];
 
         if (positional.Length == 0 || positional[0] is "--help" or "-h" or "help")
         {
@@ -115,28 +172,39 @@ internal static class ControlCommandLine
             case "status":
                 {
                     var res = await SendAsync<JsonElement>(IpcCommands.GetHubStatus, null).ConfigureAwait(false);
-                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
                     if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
                     var v = res.Value;
                     Console.WriteLine($"Role: {v.GetProperty("role").GetString()} | HostActive: {v.GetProperty("hostActive").GetBoolean()} | Driver: {v.GetProperty("driverStatus").GetString()}");
                     Console.WriteLine($"Bound: {v.GetProperty("boundDeviceCount").GetInt32()}/{v.GetProperty("maxBoundDevices").GetInt32()} | Active attaches: {v.GetProperty("activeAttachCount").GetInt32()}");
-                    var fp = v.GetProperty("serverFingerprint").GetString();
+                    string? fp = v.GetProperty("serverFingerprint").GetString();
                     if (!string.IsNullOrEmpty(fp))
+                    {
                         Console.WriteLine($"TLS Cert SHA-256: {string.Join(" ", fp.Chunk(8).Select(c => new string(c)))}");
+                    }
+
                     return 0;
                 }
 
             case "devices":
                 {
                     var res = await SendAsync<JsonElement>(IpcCommands.ListHubDevices, null).ConfigureAwait(false);
-                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
                     if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
                     foreach (var d in res.Value.EnumerateArray())
                     {
-                        var ip = d.TryGetProperty("activeRemoteIp", out var ipEl) && ipEl.ValueKind == JsonValueKind.String ? ipEl.GetString() : "-";
-                        var ctrl = d.TryGetProperty("controllerPath", out var cEl) ? cEl.GetString() ?? "" : "";
-                        var port = d.TryGetProperty("portChain", out var pEl) ? pEl.GetString() ?? "" : "";
-                        var topology = !string.IsNullOrEmpty(ctrl) && !string.IsNullOrEmpty(port) ? $"  [{ctrl} port {port}]" : "";
+                        string? ip = d.TryGetProperty("activeRemoteIp", out var ipEl) && ipEl.ValueKind == JsonValueKind.String ? ipEl.GetString() : "-";
+                        string ctrl = d.TryGetProperty("controllerPath", out var cEl) ? cEl.GetString() ?? "" : "";
+                        string port = d.TryGetProperty("portChain", out var pEl) ? pEl.GetString() ?? "" : "";
+                        string topology = !string.IsNullOrEmpty(ctrl) && !string.IsNullOrEmpty(port) ? $"  [{ctrl} port {port}]" : "";
                         Console.WriteLine($"{d.GetProperty("busId").GetString(),-10} {d.GetProperty("vendorId").GetString()}:{d.GetProperty("productId").GetString()}  {d.GetProperty("policyOutcome").GetString(),-18} {d.GetProperty("kernelStatus").GetString(),-11} {ip,-15} {d.GetProperty("description").GetString()}{topology}");
                     }
                     return 0;
@@ -148,16 +216,20 @@ internal static class ControlCommandLine
                     for (int i = 1; i < positional.Length - 1; i++)
                     {
                         if (string.Equals(positional[i], "--ttl", StringComparison.OrdinalIgnoreCase) &&
-                            int.TryParse(positional[i + 1], out var parsedTtl))
+                            int.TryParse(positional[i + 1], out int parsedTtl))
                         {
                             ttl = parsedTtl;
                         }
                     }
 
                     var res = await SendAsync<JsonElement>(IpcCommands.CreateHubPairingCode, new CreateHubPairingCodePayload(ttl)).ConfigureAwait(false);
-                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
                     if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
-                    var fp = res.Value.GetProperty("serverFingerprint").GetString()!;
+                    string fp = res.Value.GetProperty("serverFingerprint").GetString()!;
                     Console.WriteLine("Hub TLS Certificate SHA-256 Fingerprint (verify out-of-band on client):");
                     Console.WriteLine($"  {string.Join(" ", fp.Chunk(8).Select(c => new string(c)))}");
                     Console.WriteLine($"One-time pairing code (valid {res.Value.GetProperty("ttlSeconds").GetInt32()}s, max 5 attempts): {res.Value.GetProperty("code").GetString()}");
@@ -169,16 +241,27 @@ internal static class ControlCommandLine
                     if (positional.Length >= 2 && string.Equals(positional[1], "list", StringComparison.OrdinalIgnoreCase))
                     {
                         var res = await SendAsync<JsonElement>(IpcCommands.ListHubPeers, null).ConfigureAwait(false);
-                        if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                        if (!res.IsSuccess)
+                        {
+                            return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                        }
+
                         if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
                         foreach (var p in res.Value.EnumerateArray())
+                        {
                             Console.WriteLine($"{p.GetProperty("clientId").GetString()}  {p.GetProperty("name").GetString()}  {p.GetProperty("pairedAtUtc").GetString()}");
+                        }
+
                         return 0;
                     }
                     if (positional.Length == 3 && string.Equals(positional[1], "revoke", StringComparison.OrdinalIgnoreCase))
                     {
                         var res = await SendAsync<JsonElement>(IpcCommands.RevokeHubPeer, new RevokeHubPeerPayload(positional[2])).ConfigureAwait(false);
-                        if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                        if (!res.IsSuccess)
+                        {
+                            return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                        }
+
                         if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
                         Console.WriteLine($"Revoked peer {positional[2]}. Note: revokes TCP 3246 control-plane access only; raw TCP 3240 access is controlled by LAN/WireGuard firewall rules.");
                         return 0;
@@ -189,9 +272,16 @@ internal static class ControlCommandLine
             case "detach":
                 {
                     if (positional.Length != 2)
+                    {
                         return ReportError("Usage: etherbus-cli detach <busId>");
+                    }
+
                     var res = await SendAsync<JsonElement>(IpcCommands.ForceDetachHubDevice, new ForceDetachHubDevicePayload(positional[1])).ConfigureAwait(false);
-                    if (!res.IsSuccess) return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
                     if (asJson) { Console.WriteLine(res.Value.GetRawText()); return 0; }
                     Console.WriteLine($"Requested kernel disconnect for {positional[1]} (entering Reclaiming state).");
                     return 0;
@@ -205,21 +295,33 @@ internal static class ControlCommandLine
                         for (int i = 2; i < positional.Length - 1; i++)
                         {
                             if (string.Equals(positional[i], "--file", StringComparison.OrdinalIgnoreCase))
+                            {
                                 filePath = positional[i + 1];
+                            }
                         }
                         var res = await SendAsync<JsonElement>(IpcCommands.ValidateHubConfig, new ValidateHubConfigPayload(filePath)).ConfigureAwait(false);
                         if (!res.IsSuccess)
                         {
                             if (asJson)
+                            {
                                 Console.WriteLine(JsonSerializer.Serialize(new { valid = false, errorCode = res.ErrorCode, errorMessage = res.ErrorMessage }));
+                            }
                             else
+                            {
                                 Console.Error.WriteLine($"INVALID ({res.ErrorCode}): {res.ErrorMessage}");
+                            }
+
                             return 1;
                         }
                         if (asJson)
+                        {
                             Console.WriteLine(res.Value.GetRawText());
+                        }
                         else
+                        {
                             Console.WriteLine($"VALID: {res.Value.GetProperty("path").GetString()} (Role={res.Value.GetProperty("role").GetString()}, Rules={res.Value.GetProperty("rules").GetInt32()})");
+                        }
+
                         return 0;
                     }
                     return ReportError("Usage: etherbus-cli config validate [--file <path>]");

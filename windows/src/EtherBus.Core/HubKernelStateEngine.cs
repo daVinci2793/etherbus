@@ -48,11 +48,15 @@ public static class HubKernelStateEngine
         long nowMonotonicMs)
     {
         if (current.Status != KernelDeviceStatus.Available)
+        {
             return Result<KernelExportState>.Fail("DEVICE_NOT_AVAILABLE",
                 $"Device '{current.BusId}' is currently {current.Status}; cannot accept new attach.");
+        }
 
         if (string.IsNullOrWhiteSpace(remoteIp))
+        {
             return Result<KernelExportState>.Fail("INVALID_REMOTE_IP", "Remote IP address is required.");
+        }
 
         return Result<KernelExportState>.Ok(new KernelExportState(
             current.BusId,
@@ -66,8 +70,10 @@ public static class HubKernelStateEngine
         long nowMonotonicMs)
     {
         if (current.Status != KernelDeviceStatus.Attaching)
+        {
             return Result<KernelExportState>.Fail("INVALID_STATE_TRANSITION",
                 $"Device '{current.BusId}' cannot transition from {current.Status} to Active.");
+        }
 
         return Result<KernelExportState>.Ok(current with
         {
@@ -146,11 +152,13 @@ public static class HubKernelStateEngine
         var toRemove = new List<string>();
         var externalPreserved = new List<string>();
 
-        foreach (var raw in kernelMatchBusIds)
+        foreach (string raw in kernelMatchBusIds)
         {
-            var busId = raw.Trim();
+            string busId = raw.Trim();
             if (string.IsNullOrEmpty(busId))
+            {
                 continue;
+            }
 
             if (!etherBusOwnedBusIds.Contains(busId))
             {
@@ -159,7 +167,9 @@ public static class HubKernelStateEngine
             }
 
             if (!currentlyAllowedBusIds.Contains(busId))
+            {
                 toRemove.Add(busId);
+            }
         }
 
         return new MatchBusIdCleanupPlan(toRemove, externalPreserved);

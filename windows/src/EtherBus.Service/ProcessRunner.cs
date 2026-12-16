@@ -13,7 +13,9 @@ internal static class ProcessRunner
     {
         var result = await RunCapturedAsync(process, timeout, ct).ConfigureAwait(false);
         if (!result.IsSuccess)
+        {
             return Result<string>.Fail(result.ErrorCode, result.ErrorMessage);
+        }
 
         var output = result.Value!;
         return output.ExitCode == 0
@@ -30,7 +32,9 @@ internal static class ProcessRunner
         try
         {
             if (!process.Start())
+            {
                 return Result<Output>.Fail("PROC_START_FAILED", "The process did not start.");
+            }
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
         {
@@ -51,7 +55,10 @@ internal static class ProcessRunner
             try
             {
                 if (!process.HasExited)
+                {
                     process.Kill(entireProcessTree: true);
+                }
+
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 await process.WaitForExitAsync(cleanup.Token).ConfigureAwait(false);
             }
@@ -67,9 +74,15 @@ internal static class ProcessRunner
 
             ct.ThrowIfCancellationRequested();
             if (cleanupError is not null)
+            {
                 return Result<Output>.Fail("PROC_TERMINATION_FAILED", $"Process termination failed: {cleanupError}");
+            }
+
             if (failure is IOException)
+            {
                 return Result<Output>.Fail("PROC_OUTPUT_ERROR", failure.Message);
+            }
+
             return Result<Output>.Fail("USBIP_TIMEOUT", $"Process did not finish within {timeout.TotalSeconds:g} seconds.");
         }
     }
@@ -78,13 +91,16 @@ internal static class ProcessRunner
     {
         const int maxCharacters = 256 * 1024;
         var output = new StringBuilder();
-        var buffer = new char[4096];
+        char[] buffer = new char[4096];
         try
         {
             while (await reader.ReadAsync(buffer.AsMemory(), lifetime.Token).ConfigureAwait(false) is var count && count > 0)
             {
                 if (output.Length + count > maxCharacters)
+                {
                     throw new IOException($"Process output exceeded {maxCharacters} characters.");
+                }
+
                 output.Append(buffer, 0, count);
             }
             return output.ToString();

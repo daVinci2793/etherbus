@@ -2,8 +2,6 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
-using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service.Hub;
 
@@ -27,7 +25,7 @@ public sealed class HubIdentityStore : IDisposable
     private readonly string _certPath;
     private readonly string _peersPath;
     private readonly string _ownedBusIdsPath;
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly ILogger<HubIdentityStore>? _logger;
     private X509Certificate2? _certificate;
     private List<HubPairedClient> _clients = [];
@@ -53,13 +51,15 @@ public sealed class HubIdentityStore : IDisposable
         lock (_gate)
         {
             if (_certificate is not null)
+            {
                 return _certificate;
+            }
 
             if (File.Exists(_certPath))
             {
                 try
                 {
-                    var pfxBytes = File.ReadAllBytes(_certPath);
+                    byte[] pfxBytes = File.ReadAllBytes(_certPath);
                     _certificate = X509CertificateLoader.LoadPkcs12(pfxBytes, password: null);
                     return _certificate;
                 }
@@ -78,7 +78,7 @@ public sealed class HubIdentityStore : IDisposable
 
             var now = DateTimeOffset.UtcNow;
             using var ephemeral = req.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(10));
-            var exported = ephemeral.Export(X509ContentType.Pfx);
+            byte[] exported = ephemeral.Export(X509ContentType.Pfx);
             PrivateStateFile.WriteAtomic(_certPath, exported, overwrite: true);
             _certificate = X509CertificateLoader.LoadPkcs12(exported, password: null);
             return _certificate;
@@ -93,12 +93,14 @@ public sealed class HubIdentityStore : IDisposable
 
     public (HubPairedClientSummary Client, string PlaintextToken) EnrollClient(string clientName)
     {
-        var safeName = string.IsNullOrWhiteSpace(clientName) ? "EtherBus-Client" : clientName.Trim();
+        string safeName = string.IsNullOrWhiteSpace(clientName) ? "EtherBus-Client" : clientName.Trim();
         if (safeName.Length > 64)
+        {
             safeName = safeName[..64];
+        }
 
-        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)); // 32 lowercase hex chars
-        var clientId = Guid.NewGuid().ToString("D");
+        string token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)); // 32 lowercase hex chars
+        string clientId = Guid.NewGuid().ToString("D");
         var record = new HubPairedClient(clientId, safeName, HashToken(token), DateTimeOffset.UtcNow);
 
         lock (_gate)
@@ -113,14 +115,16 @@ public sealed class HubIdentityStore : IDisposable
     public HubPairedClientSummary? AuthenticateToken(string? candidateToken)
     {
         if (string.IsNullOrWhiteSpace(candidateToken) || candidateToken.Length != 32)
+        {
             return null;
+        }
 
-        var candidateHashBytes = Encoding.ASCII.GetBytes(HashToken(candidateToken));
+        byte[] candidateHashBytes = Encoding.ASCII.GetBytes(HashToken(candidateToken));
         lock (_gate)
         {
             foreach (var client in _clients)
             {
-                var expectedBytes = Encoding.ASCII.GetBytes(client.TokenHash);
+                byte[] expectedBytes = Encoding.ASCII.GetBytes(client.TokenHash);
                 if (expectedBytes.Length == candidateHashBytes.Length &&
                     CryptographicOperations.FixedTimeEquals(expectedBytes, candidateHashBytes))
                 {
@@ -136,9 +140,7 @@ public sealed class HubIdentityStore : IDisposable
     {
         lock (_gate)
         {
-            return _clients
-                .Select(c => new HubPairedClientSummary(c.ClientId, c.Name, c.PairedAtUtc))
-                .ToArray();
+            return [.. _clients.Select(c => new HubPairedClientSummary(c.ClientId, c.Name, c.PairedAtUtc))];
         }
     }
 
@@ -161,7 +163,10 @@ public sealed class HubIdentityStore : IDisposable
         lock (_gate)
         {
             if (!File.Exists(_ownedBusIdsPath))
+            {
                 return new HashSet<string>(StringComparer.Ordinal);
+            }
+
             try
             {
                 var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(_ownedBusIdsPath), JsonOptions);
@@ -180,7 +185,7 @@ public sealed class HubIdentityStore : IDisposable
     {
         lock (_gate)
         {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(busIds.OrderBy(b => b, StringComparer.Ordinal).ToArray(), JsonOptions);
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(busIds.OrderBy(b => b, StringComparer.Ordinal).ToArray(), JsonOptions);
             PrivateStateFile.WriteAtomic(_ownedBusIdsPath, bytes, overwrite: true);
         }
     }
@@ -188,12 +193,17 @@ public sealed class HubIdentityStore : IDisposable
     private void LoadPeers()
     {
         if (!File.Exists(_peersPath))
+        {
             return;
+        }
+
         try
         {
             var loaded = JsonSerializer.Deserialize<List<HubPairedClient>>(File.ReadAllText(_peersPath), JsonOptions);
             if (loaded is not null)
+            {
                 _clients = loaded;
+            }
         }
         catch (Exception ex)
         {
@@ -203,7 +213,7 @@ public sealed class HubIdentityStore : IDisposable
 
     private void SavePeersLocked()
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(_clients, JsonOptions);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(_clients, JsonOptions);
         PrivateStateFile.WriteAtomic(_peersPath, bytes, overwrite: true);
     }
 

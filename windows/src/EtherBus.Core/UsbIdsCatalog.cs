@@ -27,23 +27,35 @@ public sealed class UsbIdsCatalog
 
         while (reader.ReadLine() is { } line)
         {
-            if (line.Length == 0 || line[0] == '#') continue;
+            if (line.Length == 0 || line[0] == '#')
+            {
+                continue;
+            }
 
             // Stop at device class definitions section ("C 00 ...")
-            if (line[0] == 'C' && line.Length > 1 && line[1] == ' ') break;
+            if (line[0] == 'C' && line.Length > 1 && line[1] == ' ')
+            {
+                break;
+            }
 
             if (line[0] == '\t')
             {
-                if (currentVendor is null || line.Length < 7 || line[1] == '\t') continue;
-                var pid = line.Substring(1, 4);
-                var name = line.Substring(5).Trim();
+                if (currentVendor is null || line.Length < 7 || line[1] == '\t')
+                {
+                    continue;
+                }
+
+                string pid = line.Substring(1, 4);
+                string name = line[5..].Trim();
                 if (name.Length > 0)
+                {
                     products[$"{currentVendor}:{pid}"] = name;
+                }
             }
             else if (line.Length >= 6)
             {
-                var vid = line.Substring(0, 4);
-                var name = line.Substring(4).Trim();
+                string vid = line[..4];
+                string name = line[4..].Trim();
                 if (IsHex4(vid) && name.Length > 0)
                 {
                     currentVendor = vid.ToLowerInvariant();
@@ -57,12 +69,16 @@ public sealed class UsbIdsCatalog
 
     public string? LookupDisplayName(string? vendorId, string? productId)
     {
-        if (string.IsNullOrWhiteSpace(vendorId)) return null;
-        var vid = vendorId.Trim().ToLowerInvariant();
-        var pid = productId?.Trim().ToLowerInvariant() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(vendorId))
+        {
+            return null;
+        }
 
-        _vendors.TryGetValue(vid, out var vendorName);
-        if (!string.IsNullOrEmpty(pid) && _products.TryGetValue($"{vid}:{pid}", out var productName))
+        string vid = vendorId.Trim().ToLowerInvariant();
+        string pid = productId?.Trim().ToLowerInvariant() ?? string.Empty;
+
+        _vendors.TryGetValue(vid, out string? vendorName);
+        if (!string.IsNullOrEmpty(pid) && _products.TryGetValue($"{vid}:{pid}", out string? productName))
         {
             return !string.IsNullOrEmpty(vendorName) && !productName.Contains(vendorName, StringComparison.OrdinalIgnoreCase)
                 ? $"{vendorName} {productName}"

@@ -23,7 +23,7 @@ public sealed class RumbleRateLimiter(int maxHz = 30)
             if ((largeMotor != 0 || smallMotor != 0) &&
                 _lastSent.TryGetValue(slotIndex, out var prev) && elapsed - prev < _minInterval)
             {
-                var flushNeeded = !_pending.ContainsKey(slotIndex);
+                bool flushNeeded = !_pending.ContainsKey(slotIndex);
                 _pending[slotIndex] = (largeMotor, smallMotor);
                 return new(false, flushNeeded ? _minInterval - (elapsed - prev) : null);
             }
@@ -39,8 +39,16 @@ public sealed class RumbleRateLimiter(int maxHz = 30)
     {
         lock (_gate)
         {
-            if (!_pending.TryGetValue(slotIndex, out var pending)) return new(false, false, default);
-            if (_lastSent.TryGetValue(slotIndex, out var prev) && elapsed - prev < _minInterval) return new(true, false, default);
+            if (!_pending.TryGetValue(slotIndex, out var pending))
+            {
+                return new(false, false, default);
+            }
+
+            if (_lastSent.TryGetValue(slotIndex, out var prev) && elapsed - prev < _minInterval)
+            {
+                return new(true, false, default);
+            }
+
             _pending.Remove(slotIndex);
             _lastSent[slotIndex] = elapsed;
             return new(true, true, pending);
@@ -62,7 +70,9 @@ public sealed class RumbleRateLimiter(int maxHz = 30)
             level = default;
             remainingDelay = TimeSpan.Zero;
             if (!_pending.TryGetValue(slotIndex, out var pending))
+            {
                 return false;
+            }
 
             if (_lastSent.TryGetValue(slotIndex, out var prev))
             {
@@ -84,7 +94,9 @@ public sealed class RumbleRateLimiter(int maxHz = 30)
     public void Cancel(int slotIndex)
     {
         lock (_gate)
+        {
             _pending.Remove(slotIndex);
+        }
     }
 }
 
@@ -121,7 +133,10 @@ internal sealed class RumbleDispatcher(
 
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
 
             var elapsed = _clock.GetElapsedTime(_startedAt);
             var submission = _limiter.Submit(slotIndex, largeMotor, smallMotor, elapsed);
@@ -140,14 +155,20 @@ internal sealed class RumbleDispatcher(
         }
 
         if (flushAfter is { } initialDelay && flushCts is not null)
+        {
             _ = FlushPendingAsync(slotIndex, initialDelay, flushCts);
+        }
     }
 
     public void StopAndRunLocked(int slotIndex, Action? afterStopLocked = null)
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             CancelFlushLocked(slotIndex);
             _limiter.Cancel(slotIndex);
             _sendLocked(slotIndex, 0, 0);
@@ -158,7 +179,9 @@ internal sealed class RumbleDispatcher(
     public void RunLocked(Action action)
     {
         lock (_gate)
+        {
             action();
+        }
     }
 
     private CancellationTokenSource CreateFlushCtsLocked(int slotIndex)
@@ -172,7 +195,9 @@ internal sealed class RumbleDispatcher(
     private void CancelFlushLocked(int slotIndex)
     {
         if (_flushCts.Remove(slotIndex, out var existing))
+        {
             existing.Cancel();
+        }
     }
 
     private async Task FlushPendingAsync(int slotIndex, TimeSpan initialDelay, CancellationTokenSource flushCts)
@@ -184,16 +209,22 @@ internal sealed class RumbleDispatcher(
             while (!ct.IsCancellationRequested)
             {
                 if (delay > TimeSpan.Zero)
+                {
                     await Task.Delay(delay, _clock, ct).ConfigureAwait(false);
+                }
 
                 lock (_gate)
                 {
                     if (_disposed || ct.IsCancellationRequested)
+                    {
                         return;
+                    }
 
                     var elapsed = _clock.GetElapsedTime(_startedAt);
                     if (!_limiter.TryTakeDueOrGetDelay(slotIndex, elapsed, out var level, out var remaining))
+                    {
                         return;
+                    }
 
                     if (remaining <= TimeSpan.Zero)
                     {
@@ -216,7 +247,9 @@ internal sealed class RumbleDispatcher(
             lock (_gate)
             {
                 if (!ct.IsCancellationRequested)
+                {
                     _limiter.Cancel(slotIndex);
+                }
             }
             _onFlushError?.Invoke(slotIndex, ex);
         }
@@ -225,7 +258,9 @@ internal sealed class RumbleDispatcher(
             lock (_gate)
             {
                 if (_flushCts.TryGetValue(slotIndex, out var current) && ReferenceEquals(current, flushCts))
+                {
                     _flushCts.Remove(slotIndex);
+                }
             }
             flushCts.Dispose();
         }
@@ -235,7 +270,11 @@ internal sealed class RumbleDispatcher(
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed)
+            {
+                return;
+            }
+
             _disposed = true;
             _flushCts.Clear();
         }

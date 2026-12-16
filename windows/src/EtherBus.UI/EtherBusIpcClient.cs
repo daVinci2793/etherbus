@@ -42,8 +42,8 @@ public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
     public Task<Result<IReadOnlyList<PairedHost>>> VerifyPairedHostsAsync(CancellationToken ct = default) =>
         SendAsync<IReadOnlyList<PairedHost>>(IpcCommands.VerifyPairedHosts, null, ct);
 
-    public Task<Result<System.Text.Json.JsonElement>> ForgetHostAsync(ForgetHostPayload payload, CancellationToken ct = default) =>
-        SendAsync<System.Text.Json.JsonElement>(IpcCommands.ForgetHost, payload, ct);
+    public Task<Result<JsonElement>> ForgetHostAsync(ForgetHostPayload payload, CancellationToken ct = default) =>
+        SendAsync<JsonElement>(IpcCommands.ForgetHost, payload, ct);
 
     public Task<Result<JsonElement>> RemoveFavoriteAsync(string serverIp, string busId, string? hardwareId = null, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.RemoveFavorite, new RemoveFavoritePayload(serverIp, busId, hardwareId), ct);
@@ -96,20 +96,26 @@ public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
             using var cmdCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cmdCts.CancelAfter(TimeSpan.FromSeconds(10));
 
-            var requestId = Guid.NewGuid().ToString("N");
-            var payloadJson = payload is null ? null : JsonSerializer.Serialize(payload, IpcFraming.JsonOptions);
+            string requestId = Guid.NewGuid().ToString("N");
+            string? payloadJson = payload is null ? null : JsonSerializer.Serialize(payload, IpcFraming.JsonOptions);
             await IpcFraming.WriteFrameAsync(pipe, new IpcRequest(requestId, command, payloadJson), cmdCts.Token).ConfigureAwait(false);
 
             var responseRes = await IpcFraming.ReadFrameAsync<IpcResponse>(pipe, cmdCts.Token).ConfigureAwait(false);
             if (!responseRes.IsSuccess)
+            {
                 return Result<T>.Fail(responseRes.ErrorCode, responseRes.ErrorMessage);
+            }
 
             var resp = responseRes.Value!;
             if (!resp.Ok)
+            {
                 return Result<T>.Fail(resp.ErrorCode ?? "SERVICE_ERROR", resp.ErrorMessage ?? "Service error.");
+            }
 
             if (string.IsNullOrWhiteSpace(resp.PayloadJson))
+            {
                 return Result<T>.Fail("EMPTY_PAYLOAD", "Service returned an empty payload.");
+            }
 
             var value = JsonSerializer.Deserialize<T>(resp.PayloadJson, IpcFraming.JsonOptions);
             return value is null

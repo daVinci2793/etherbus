@@ -33,18 +33,20 @@ public static partial class DeviceLifecycleEngine
     public static IReadOnlyList<AttachedUsbDevice> ParseAttachedPorts(string? stdout, DateTimeOffset observedAtUtc)
     {
         if (string.IsNullOrWhiteSpace(stdout))
-            return Array.Empty<AttachedUsbDevice>();
+        {
+            return [];
+        }
 
         var result = new List<AttachedUsbDevice>();
         int? currentPort = null;
         string currentDesc = string.Empty;
         string currentHwId = string.Empty;
 
-        foreach (var rawLine in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        foreach (string rawLine in stdout.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
         {
-            var line = rawLine.Trim();
+            string line = rawLine.Trim();
             var portMatch = PortHeaderRegex().Match(line);
-            if (portMatch.Success && int.TryParse(portMatch.Groups[1].Value, out var portNum))
+            if (portMatch.Success && int.TryParse(portMatch.Groups[1].Value, out int portNum))
             {
                 currentPort = portNum;
                 currentDesc = string.Empty;
@@ -52,13 +54,16 @@ public static partial class DeviceLifecycleEngine
                 continue;
             }
 
-            if (currentPort is null) continue;
+            if (currentPort is null)
+            {
+                continue;
+            }
 
             var uriMatch = UsbIpUriRegex().Match(line);
             if (uriMatch.Success)
             {
-                var ip = uriMatch.Groups[1].Value;
-                var busId = uriMatch.Groups[2].Value;
+                string ip = uriMatch.Groups[1].Value;
+                string busId = uriMatch.Groups[2].Value;
                 result.Add(new AttachedUsbDevice(
                     Port: currentPort.Value,
                     ServerIp: ip,
@@ -83,32 +88,44 @@ public static partial class DeviceLifecycleEngine
 
     public static Result<string> ValidateBusId(string? rawBusId)
     {
-        var trimmed = rawBusId?.Trim() ?? string.Empty;
+        string trimmed = rawBusId?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(trimmed) || !BusIdRegex().IsMatch(trimmed))
+        {
             return Result<string>.Fail("INVALID_BUS_ID", $"Invalid USB/IP bus ID '{rawBusId}'.");
+        }
+
         return Result<string>.Ok(trimmed);
     }
 
     public static Result<string> ValidateHostAddress(string? rawHost)
     {
-        var trimmed = rawHost?.Trim() ?? string.Empty;
+        string trimmed = rawHost?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(trimmed))
+        {
             return Result<string>.Fail("INVALID_HOST", "Host IP or hostname is required.");
+        }
 
         if (IPAddress.TryParse(trimmed, out _))
+        {
             return Result<string>.Ok(trimmed);
+        }
 
         if (HostnameRegex().IsMatch(trimmed))
+        {
             return Result<string>.Ok(trimmed);
+        }
 
         return Result<string>.Fail("INVALID_HOST", $"Host '{rawHost}' contains invalid characters.");
     }
 
     public static Result<string> ValidateHardwareId(string? rawHardwareId)
     {
-        var trimmed = rawHardwareId?.Trim() ?? string.Empty;
+        string trimmed = rawHardwareId?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(trimmed) || !HardwareIdRegex().IsMatch(trimmed))
+        {
             return Result<string>.Fail("INVALID_HARDWARE_ID", $"HardwareId '{rawHardwareId}' must be formatted as vid:pid.");
+        }
+
         return Result<string>.Ok(trimmed.ToLowerInvariant());
     }
 
@@ -122,9 +139,11 @@ public static partial class DeviceLifecycleEngine
         IReadOnlyList<RemoteUsbDevice> discoveredOnHost)
     {
         if (discoveredOnHost.Count == 0)
+        {
             return Result<RemoteUsbDevice>.Fail("HOST_EMPTY", $"No exported devices found on {favorite.ServerIp}.");
+        }
 
-        var expectedHwId = (favorite.HardwareId ?? string.Empty).Trim().ToLowerInvariant();
+        string expectedHwId = (favorite.HardwareId ?? string.Empty).Trim().ToLowerInvariant();
         var byBusId = discoveredOnHost.FirstOrDefault(d =>
             string.Equals(d.BusId, favorite.BusId, StringComparison.OrdinalIgnoreCase));
 
@@ -146,12 +165,16 @@ public static partial class DeviceLifecycleEngine
                 .ToList();
 
             if (hwMatches.Count == 1)
+            {
                 return Result<RemoteUsbDevice>.Ok(hwMatches[0]);
+            }
 
             if (hwMatches.Count > 1)
+            {
                 return Result<RemoteUsbDevice>.Fail(
                     "AMBIGUOUS_HARDWARE_ID",
                     $"Multiple devices on {favorite.ServerIp} match HardwareId {expectedHwId}; refusing ambiguous attach.");
+            }
         }
 
         return Result<RemoteUsbDevice>.Fail(
@@ -176,8 +199,11 @@ public static partial class DeviceLifecycleEngine
         {
             var allPorts = liveVhciPorts.Select(p => p.Port).Distinct().OrderBy(p => p).ToList();
             if (allPorts.Count > 0)
+            {
                 diagnostics.Add($"System suspending: detaching {allPorts.Count} active VHCI port(s).");
-            return new ReconciliationPlan(allPorts, Array.Empty<SavedFavorite>(), diagnostics);
+            }
+
+            return new ReconciliationPlan(allPorts, [], diagnostics);
         }
 
         var portsToDetach = new List<int>();
@@ -231,7 +257,7 @@ public static partial class DeviceLifecycleEngine
                 continue;
             }
 
-            var shouldBeAttached = fav.Policy switch
+            bool shouldBeAttached = fav.Policy switch
             {
                 FavoriteAttachPolicy.Always => true,
                 FavoriteAttachPolicy.OnlyDuringStream => isStreamActive,
@@ -251,7 +277,7 @@ public static partial class DeviceLifecycleEngine
         }
 
         return new ReconciliationPlan(
-            portsToDetach.Distinct().OrderBy(p => p).ToList(),
+            [.. portsToDetach.Distinct().OrderBy(p => p)],
             favoritesToAttach,
             diagnostics);
     }

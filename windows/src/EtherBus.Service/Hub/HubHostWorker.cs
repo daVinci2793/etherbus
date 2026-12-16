@@ -1,8 +1,6 @@
 using System.Net.Sockets;
 using System.Threading.Channels;
 using EtherBus.Core;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service.Hub;
 
@@ -60,7 +58,7 @@ public sealed class HubHostWorker(
 
     public HubStatusSnapshot GetStatusSnapshot()
     {
-        bool driverReady = _exporter.IsHostDriverAvailable(out var driverStatus);
+        bool driverReady = _exporter.IsHostDriverAvailable(out string? driverStatus);
         var cfg = _config;
         bool active = _hostActive;
         return new HubStatusSnapshot(
@@ -70,7 +68,7 @@ public sealed class HubHostWorker(
             DriverStatus: driverStatus,
             ConfigurationError: _configurationError,
             ServerFingerprint: active ? _identityStore.GetServerFingerprint() : string.Empty,
-            BindAddresses: cfg.BindAddresses ?? Array.Empty<string>(),
+            BindAddresses: cfg.BindAddresses ?? [],
             MaxBoundDevices: cfg.MaxBoundDevices,
             BoundDeviceCount: Volatile.Read(ref _boundDeviceCount),
             ActiveAttachCount: Volatile.Read(ref _activeAttachCount));
@@ -81,7 +79,10 @@ public sealed class HubHostWorker(
     public Result<(string SixDigitCode, string ServerFingerprint, int TtlSeconds)> CreatePairingCode(int ttlSeconds = HubPairingCode.DefaultTtlSeconds)
     {
         if (!_hostActive || _controlServer is null)
+        {
             return Result<(string, string, int)>.Fail("HUB_NOT_ACTIVE", "Host role is not active on this node.");
+        }
+
         return _controlServer.CreatePairingCode(ttlSeconds);
     }
 
@@ -96,17 +97,23 @@ public sealed class HubHostWorker(
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<bool>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (!_kernelStates.TryGetValue(validated.Value!, out var current))
+            {
                 return Result<bool>.Fail("DEVICE_NOT_BOUND", $"Device '{validated.Value}' is not managed by the host exporter.");
+            }
 
             var disconnect = _exporter.RequestKernelDisconnect(validated.Value!);
             if (!disconnect.IsSuccess)
+            {
                 return disconnect;
+            }
 
             _kernelStates[validated.Value!] = HubKernelStateEngine.BeginReclaim(
                 current, GetMonotonicMs(), "Administrator requested detach.");
@@ -140,7 +147,7 @@ public sealed class HubHostWorker(
             return;
         }
 
-        if (!_exporter.IsHostDriverAvailable(out var diagnostic))
+        if (!_exporter.IsHostDriverAvailable(out string? diagnostic))
         {
             _configurationError = diagnostic;
             _logger.LogError("EtherBus node role is {Role}, but Linux host driver is unavailable: {Diagnostic}", _config.Role, diagnostic);
@@ -199,14 +206,18 @@ public sealed class HubHostWorker(
     {
         var persisted = _identityStore.LoadOwnedBusIds();
         if (persisted.Count == 0 || !_exporter.IsHostDriverAvailable(out _))
+        {
             return;
+        }
 
         _logger.LogWarning("Found {Count} persisted EtherBus-owned bus ID(s) while host role is inactive; releasing them cleanly.", persisted.Count);
-        foreach (var busId in persisted.ToArray())
+        foreach (string? busId in persisted.ToArray())
         {
             _exporter.RequestKernelDisconnect(busId);
             if (_exporter.UnbindDevice(busId).IsSuccess)
+            {
                 persisted.Remove(busId);
+            }
         }
         _identityStore.SaveOwnedBusIds(persisted);
     }
@@ -216,12 +227,14 @@ public sealed class HubHostWorker(
         _stateLock.Wait();
         try
         {
-            foreach (var busId in _ownedBusIds.ToArray())
+            foreach (string? busId in _ownedBusIds.ToArray())
             {
                 _exporter.RequestKernelDisconnect(busId);
                 var unbound = _exporter.UnbindDevice(busId);
                 if (unbound.IsSuccess)
+                {
                     _ownedBusIds.Remove(busId);
+                }
             }
             _kernelStates.Clear();
             _identityStore.SaveOwnedBusIds(_ownedBusIds);
@@ -238,17 +251,21 @@ public sealed class HubHostWorker(
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            foreach (var owned in _identityStore.LoadOwnedBusIds())
+            foreach (string owned in _identityStore.LoadOwnedBusIds())
+            {
                 _ownedBusIds.Add(owned);
+            }
 
             ReconcileLocked();
 
             // Tear down any orphaned EtherBus-owned kernel sessions left over from a prior crash/restart.
-            foreach (var (busId, state) in _kernelStates.ToArray())
+            foreach (var (busId, _) in _kernelStates.ToArray())
             {
                 var kernelStatus = _exporter.ReadKernelDeviceStatus(busId);
                 if (!kernelStatus.IsSuccess)
+                {
                     continue;
+                }
 
                 var reconciled = HubKernelStateEngine.ReconcileStartup(busId, kernelStatus.Value, GetMonotonicMs());
                 _kernelStates[busId] = reconciled;
@@ -325,7 +342,7 @@ public sealed class HubHostWorker(
     private void ReconcileLocked()
     {
         var devices = _exporter.EnumeratePhysicalDevices();
-        var evaluations = HubPolicyEngine.EvaluateBatch(devices, _config.AllowlistRules ?? Array.Empty<AllowlistRule>());
+        var evaluations = HubPolicyEngine.EvaluateBatch(devices, _config.AllowlistRules ?? []);
 
         _lastEvaluations.Clear();
         var currentlyAllowed = new HashSet<string>(StringComparer.Ordinal);
@@ -333,13 +350,15 @@ public sealed class HubHostWorker(
         {
             _lastEvaluations[eval.Device.BusId] = eval;
             if (eval.IsAllowed)
+            {
                 currentlyAllowed.Add(eval.Device.BusId);
+            }
         }
 
         // Clean up stale match_busid registrations for EtherBus-owned bus IDs that unplugged or became denied.
         var kernelMatches = _exporter.ReadKernelMatchBusIds();
         var cleanup = HubKernelStateEngine.PlanMatchBusIdCleanup(kernelMatches, _ownedBusIds, currentlyAllowed);
-        foreach (var staleBusId in cleanup.BusIdsToRemove)
+        foreach (string staleBusId in cleanup.BusIdsToRemove)
         {
             _exporter.RequestKernelDisconnect(staleBusId);
             var unbound = _exporter.UnbindDevice(staleBusId);
@@ -362,7 +381,7 @@ public sealed class HubHostWorker(
         // states, or currently allowed devices so a future external registration at that port is never adopted.
         if (_exporter.IsHostDriverAvailable(out _))
         {
-            foreach (var ownedBusId in _ownedBusIds.ToArray())
+            foreach (string? ownedBusId in _ownedBusIds.ToArray())
             {
                 if (!currentMatches.Contains(ownedBusId) &&
                     !_kernelStates.ContainsKey(ownedBusId) &&
@@ -372,10 +391,12 @@ public sealed class HubHostWorker(
                 }
             }
         }
-        foreach (var busId in currentlyAllowed)
+        foreach (string busId in currentlyAllowed)
         {
             if (_kernelStates.ContainsKey(busId))
+            {
                 continue;
+            }
 
             // Never silently take over a bus ID already registered externally in match_busid.
             if (currentMatches.Contains(busId) && !_ownedBusIds.Contains(busId))
@@ -418,7 +439,10 @@ public sealed class HubHostWorker(
             if (!bound.IsSuccess)
             {
                 if (!currentMatches.Contains(busId))
+                {
                     _ownedBusIds.Remove(busId);
+                }
+
                 continue;
             }
 
@@ -429,7 +453,7 @@ public sealed class HubHostWorker(
         }
 
         // Reconcile active/reclaiming devices against live kernel usbip_status.
-        var nowMs = GetMonotonicMs();
+        long nowMs = GetMonotonicMs();
         foreach (var (busId, state) in _kernelStates.ToArray())
         {
             var observed = _exporter.ReadKernelDeviceStatus(busId);
@@ -437,7 +461,10 @@ public sealed class HubHostWorker(
             {
                 _exporter.RemoveMatchBusId(busId);
                 if (!_exporter.ReadKernelMatchBusIds().Contains(busId, StringComparer.Ordinal))
+                {
                     _ownedBusIds.Remove(busId);
+                }
+
                 _kernelStates.Remove(busId);
                 continue;
             }
@@ -483,44 +510,59 @@ public sealed class HubHostWorker(
         foreach (var (busId, state) in _kernelStates)
         {
             if (state.Status != KernelDeviceStatus.Available)
+            {
                 continue;
+            }
+
             var desc = _exporter.ReadWireDescriptor(busId);
             if (desc.IsSuccess)
+            {
                 descriptors.Add(desc.Value!);
+            }
         }
         _availableDescriptorsSnapshot = [.. descriptors];
     }
 
-    private IReadOnlyList<UsbIpDeviceWireDescriptor> ListAvailableWireDescriptors() => _availableDescriptorsSnapshot;
+    private UsbIpDeviceWireDescriptor[] ListAvailableWireDescriptors() => _availableDescriptorsSnapshot;
 
     internal async Task<Result<UsbIpDeviceWireDescriptor>> ImportDeviceAsync(
         string busId, string remoteIp, Socket acceptedSocket, CancellationToken ct)
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<UsbIpDeviceWireDescriptor>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
+
         busId = validated.Value!;
 
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (!_kernelStates.TryGetValue(busId, out var current))
+            {
                 return Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_NOT_EXPORTED", $"Device '{busId}' is not exported.");
+            }
 
             // Revalidate live physical USB device identity + policy immediately before import to close device-swap races.
             var liveDevice = _exporter.EnumeratePhysicalDevices()
                 .FirstOrDefault(d => string.Equals(d.BusId, busId, StringComparison.Ordinal));
             if (liveDevice is null)
+            {
                 return Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_GONE", $"Device '{busId}' is no longer present.");
+            }
 
-            var liveEval = HubPolicyEngine.Evaluate(liveDevice, _config.AllowlistRules ?? Array.Empty<AllowlistRule>());
+            var liveEval = HubPolicyEngine.Evaluate(liveDevice, _config.AllowlistRules ?? []);
             if (!liveEval.IsAllowed)
             {
                 _logger.LogWarning("Blocked import of swapped/denied device at {BusId} ({Outcome}): {Reason}",
                     busId, liveEval.Outcome, liveEval.Reason);
                 _exporter.RequestKernelDisconnect(busId);
                 if (_exporter.UnbindDevice(busId).IsSuccess)
+                {
                     _ownedBusIds.Remove(busId);
+                }
+
                 _kernelStates.Remove(busId);
                 PublishSnapshotsLocked();
                 return Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_POLICY_DENIED", liveEval.Reason);
@@ -528,15 +570,21 @@ public sealed class HubHostWorker(
 
             var kernelNow = _exporter.ReadKernelDeviceStatus(busId);
             if (!kernelNow.IsSuccess || kernelNow.Value != LinuxUsbIpKernelStatus.Available)
+            {
                 return Result<UsbIpDeviceWireDescriptor>.Fail("KERNEL_NOT_AVAILABLE", $"Kernel usbip_status for '{busId}' is not Available.");
+            }
 
             var attaching = HubKernelStateEngine.BeginAttach(current, remoteIp, GetMonotonicMs());
             if (!attaching.IsSuccess)
+            {
                 return Result<UsbIpDeviceWireDescriptor>.Fail(attaching.ErrorCode, attaching.ErrorMessage);
+            }
 
             var desc = _exporter.ReadWireDescriptor(busId);
             if (!desc.IsSuccess)
+            {
                 return desc;
+            }
 
             _kernelStates[busId] = attaching.Value!;
             PublishSnapshotsLocked();
@@ -572,7 +620,10 @@ public sealed class HubHostWorker(
                 PublishSnapshotsLocked();
                 _hotplugSignals.Writer.TryWrite(true);
                 if (ex is OperationCanceledException)
+                {
                     throw;
+                }
+
                 return Result<UsbIpDeviceWireDescriptor>.Fail("IMPORT_IO_ERROR", ex.Message);
             }
         }

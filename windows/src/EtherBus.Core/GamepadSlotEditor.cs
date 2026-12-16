@@ -67,11 +67,13 @@ public static class GamepadSlotEditor
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.Count >= MaxSlots)
+        {
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail(
                 "SLOT_LIMIT",
                 $"Up to {MaxSlots} persistent virtual gamepad slots are supported (Windows XInput OS limit).");
+        }
 
-        var normalizedHw = string.IsNullOrWhiteSpace(boundHardwareId)
+        string? normalizedHw = string.IsNullOrWhiteSpace(boundHardwareId)
             ? null
             : boundHardwareId.Trim().ToLowerInvariant();
         if (normalizedHw is not null)
@@ -82,14 +84,16 @@ public static class GamepadSlotEditor
                  string.IsNullOrWhiteSpace(s.BoundHostIp) ||
                  string.Equals(s.BoundHostIp, defaultHostIp.Trim(), StringComparison.OrdinalIgnoreCase)));
             if (existing is not null)
+            {
                 return Result<IReadOnlyList<GamepadSlotConfig>>.Fail(
                     "DUPLICATE_BINDING",
                     $"Controller '{normalizedHw}' is already assigned to Player {existing.SlotIndex}.");
+            }
         }
 
-        var nextIndex = current.Count + 1;
-        var nextLabel = string.IsNullOrWhiteSpace(label) ? $"EtherBus Player {nextIndex}" : label.Trim();
-        var nextHost = string.IsNullOrWhiteSpace(defaultHostIp) ? null : defaultHostIp.Trim();
+        int nextIndex = current.Count + 1;
+        string nextLabel = string.IsNullOrWhiteSpace(label) ? $"EtherBus Player {nextIndex}" : label.Trim();
+        string? nextHost = string.IsNullOrWhiteSpace(defaultHostIp) ? null : defaultHostIp.Trim();
         var next = current.ToList();
         next.Add(new GamepadSlotConfig(
             SlotIndex: nextIndex,
@@ -105,9 +109,11 @@ public static class GamepadSlotEditor
         int slotIndex)
     {
         ArgumentNullException.ThrowIfNull(current);
-        var idx = FindIndex(current, slotIndex);
+        int idx = FindIndex(current, slotIndex);
         if (idx < 0)
+        {
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("SLOT_NOT_FOUND", $"Slot {slotIndex} was not found.");
+        }
 
         var next = current.ToList();
         next.RemoveAt(idx);
@@ -121,15 +127,21 @@ public static class GamepadSlotEditor
     {
         ArgumentNullException.ThrowIfNull(current);
         if (delta is not (-1 or 1))
+        {
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("INVALID_MOVE", "Move delta must be -1 or +1.");
+        }
 
-        var idx = FindIndex(current, slotIndex);
+        int idx = FindIndex(current, slotIndex);
         if (idx < 0)
+        {
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("SLOT_NOT_FOUND", $"Slot {slotIndex} was not found.");
+        }
 
-        var targetIdx = idx + delta;
+        int targetIdx = idx + delta;
         if (targetIdx < 0 || targetIdx >= current.Count)
+        {
             return Result<IReadOnlyList<GamepadSlotConfig>>.Fail("OUT_OF_RANGE", "Slot cannot move further in that direction.");
+        }
 
         var next = current.ToList();
         (next[idx], next[targetIdx]) = (next[targetIdx], next[idx]);
@@ -138,7 +150,11 @@ public static class GamepadSlotEditor
 
     public static bool AreEquivalent(IReadOnlyList<GamepadSlotConfig> a, IReadOnlyList<GamepadSlotConfig> b)
     {
-        if (a.Count != b.Count) return false;
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
         for (int i = 0; i < a.Count; i++)
         {
             var left = a[i];
@@ -162,7 +178,9 @@ public static class GamepadSlotEditor
         string? hardwareId)
     {
         if (slots is null || slots.Count == 0 || string.IsNullOrWhiteSpace(hardwareId))
+        {
             return null;
+        }
 
         return slots.FirstOrDefault(s =>
             !string.IsNullOrWhiteSpace(s.BoundHardwareId) &&
@@ -252,17 +270,21 @@ public static class GamepadSlotEditor
     {
         if (!string.IsNullOrWhiteSpace(hardwareId))
         {
-            var colon = hardwareId.IndexOf(':');
+            int colon = hardwareId.IndexOf(':');
             if (colon == 4 && KnownGamepadVendorIds.Contains(hardwareId[..4]))
+            {
                 return true;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(description))
         {
-            foreach (var keyword in GamepadKeywords)
+            foreach (string keyword in GamepadKeywords)
             {
                 if (description.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                {
                     return true;
+                }
             }
         }
 
@@ -274,21 +296,26 @@ public static class GamepadSlotEditor
         for (int i = 0; i < slots.Count; i++)
         {
             if (slots[i].SlotIndex == slotIndex)
+            {
                 return i;
+            }
         }
         return -1;
     }
 
-    private static IReadOnlyList<GamepadSlotConfig> Renumber(List<GamepadSlotConfig> slots)
+    private static List<GamepadSlotConfig> Renumber(List<GamepadSlotConfig> slots)
     {
         var result = new List<GamepadSlotConfig>(slots.Count);
         for (int i = 0; i < slots.Count; i++)
         {
             var item = slots[i];
-            var newIndex = i + 1;
-            var label = item.Label;
+            int newIndex = i + 1;
+            string? label = item.Label;
             if (string.Equals(label?.Trim(), $"EtherBus Player {item.SlotIndex}", StringComparison.Ordinal))
+            {
                 label = $"EtherBus Player {newIndex}";
+            }
+
             result.Add(item with { SlotIndex = newIndex, Label = label ?? $"EtherBus Player {newIndex}" });
         }
         return result;

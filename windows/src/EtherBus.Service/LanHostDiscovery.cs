@@ -4,7 +4,6 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -30,10 +29,16 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
         var tcpTask = ProbeLocalSubnetsTcpAsync(ct);
 
         var udpHosts = await udpTask.ConfigureAwait(false);
-        foreach (var ip in udpHosts) discovered.Add(ip);
+        foreach (string ip in udpHosts)
+        {
+            discovered.Add(ip);
+        }
 
         var tcpHosts = await tcpTask.ConfigureAwait(false);
-        foreach (var ip in tcpHosts) discovered.Add(ip);
+        foreach (string ip in tcpHosts)
+        {
+            discovered.Add(ip);
+        }
 
         sw.Stop();
         var ordered = discovered.OrderBy(ip => ip, StringComparer.OrdinalIgnoreCase).ToList();
@@ -47,7 +52,7 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
         try
         {
             using var udp = new UdpClient { EnableBroadcast = true };
-            var payload = Encoding.UTF8.GetBytes(ProbeMessage);
+            byte[] payload = Encoding.UTF8.GetBytes(ProbeMessage);
             await udp.SendAsync(payload, payload.Length, new IPEndPoint(IPAddress.Broadcast, DiscoveryPort)).ConfigureAwait(false);
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -55,7 +60,7 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
             while (!cts.IsCancellationRequested)
             {
                 var recv = await udp.ReceiveAsync(cts.Token).ConfigureAwait(false);
-                var text = Encoding.UTF8.GetString(recv.Buffer);
+                string text = Encoding.UTF8.GetString(recv.Buffer);
                 if (text.StartsWith("USBANYWHERE_SERVER:", StringComparison.OrdinalIgnoreCase) ||
                     text.StartsWith("ETHERBUS_SERVER:", StringComparison.OrdinalIgnoreCase))
                 {
@@ -72,7 +77,7 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
             // Ignore socket errors on restricted interfaces
         }
 
-        return found.ToList();
+        return [.. found];
     }
 
     private static async Task<IReadOnlyList<string>> ProbeLocalSubnetsTcpAsync(CancellationToken ct)
@@ -82,28 +87,45 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
         {
             if (ni.OperationalStatus != OperationalStatus.Up ||
                 ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+            {
                 continue;
+            }
 
             foreach (var addr in ni.GetIPProperties().UnicastAddresses)
             {
-                if (addr.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                var bytes = addr.Address.GetAddressBytes();
-                if (bytes[0] == 169 && bytes[1] == 254) continue; // skip APIPA
+                if (addr.Address.AddressFamily != AddressFamily.InterNetwork)
+                {
+                    continue;
+                }
+
+                byte[] bytes = addr.Address.GetAddressBytes();
+                if (bytes[0] == 169 && bytes[1] == 254)
+                {
+                    continue; // skip APIPA
+                }
+
                 for (int host = 1; host <= 254; host++)
                 {
-                    if (host == bytes[3]) continue;
+                    if (host == bytes[3])
+                    {
+                        continue;
+                    }
+
                     candidates.Add($"{bytes[0]}.{bytes[1]}.{bytes[2]}.{host}");
                 }
                 break; // one /24 per active NIC
             }
         }
 
-        if (candidates.Count == 0) return Array.Empty<string>();
+        if (candidates.Count == 0)
+        {
+            return [];
+        }
 
         using var sem = new SemaphoreSlim(MaxTcpConcurrency, MaxTcpConcurrency);
         var tasks = candidates.Select(ip => ProbeHostTcpAsync(ip, sem, ct)).ToArray();
-        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-        return results.Where(ip => ip is not null).Cast<string>().ToList();
+        string?[] results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return [.. results.Where(ip => ip is not null).Cast<string>()];
     }
 
     private static async Task<string?> ProbeHostTcpAsync(string ip, SemaphoreSlim sem, CancellationToken ct)
@@ -111,7 +133,7 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
         await sem.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            foreach (var port in new[] { UsbipPort, DiscoveryPort })
+            foreach (int port in new[] { UsbipPort, DiscoveryPort })
             {
                 try
                 {

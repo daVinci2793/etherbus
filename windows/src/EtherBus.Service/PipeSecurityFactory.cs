@@ -57,7 +57,9 @@ public static class PipeSecurityFactory
     {
         var options = PipeOptions.Asynchronous | PipeOptions.WriteThrough;
         if (isFirstInstance)
+        {
             options |= PipeOptions.FirstPipeInstance;
+        }
 
         return NamedPipeServerStreamAcl.Create(
             pipeName: pipeName,

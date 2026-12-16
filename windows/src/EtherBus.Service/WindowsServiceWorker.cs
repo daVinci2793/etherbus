@@ -1,6 +1,4 @@
 using System.Diagnostics;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -80,8 +78,14 @@ public sealed class WindowsServiceWorker(
 
     internal static async Task WaitForOwnerExitAsync(Process parent, long? startTicks, WaitHandle? shutdown, CancellationToken ct)
     {
-        if (startTicks is long expected && parent.StartTime.ToUniversalTime().Ticks != expected) return;
+        if (startTicks is long expected && parent.StartTime.ToUniversalTime().Ticks != expected)
+        {
+            return;
+        }
+
         while (!parent.HasExited && shutdown?.WaitOne(0) != true)
+        {
             await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
+        }
     }
 }

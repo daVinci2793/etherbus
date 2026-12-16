@@ -41,11 +41,15 @@ public static partial class HubPairingCodeEngine
         int ttlSeconds = HubPairingCode.DefaultTtlSeconds)
     {
         if (string.IsNullOrWhiteSpace(sixDigitCode) || !SixDigitCodeRegex().IsMatch(sixDigitCode))
+        {
             return Result<HubPairingCode>.Fail("INVALID_PAIRING_CODE", "Pairing code must be exactly 6 ASCII digits.");
+        }
 
         if (ttlSeconds is < 15 or > HubPairingCode.MaxTtlSeconds)
+        {
             return Result<HubPairingCode>.Fail("INVALID_PAIRING_TTL",
                 $"Pairing TTL must be between 15 and {HubPairingCode.MaxTtlSeconds} seconds.");
+        }
 
         return Result<HubPairingCode>.Ok(new HubPairingCode(
             CodeHash: HashCode(sixDigitCode),
@@ -59,19 +63,25 @@ public static partial class HubPairingCodeEngine
         long nowMonotonicMs)
     {
         if (activeCode is null)
+        {
             return new PairingVerificationResult(PairingVerificationOutcome.Expired, null);
+        }
 
         if (nowMonotonicMs >= activeCode.ExpiresAtMonotonicMs)
+        {
             return new PairingVerificationResult(PairingVerificationOutcome.Expired, null);
+        }
 
         if (activeCode.FailedAttempts >= HubPairingCode.MaxFailedAttempts)
+        {
             return new PairingVerificationResult(PairingVerificationOutcome.LockedOut, null);
+        }
 
-        var candidate = candidateCode?.Trim() ?? string.Empty;
+        string candidate = candidateCode?.Trim() ?? string.Empty;
         if (SixDigitCodeRegex().IsMatch(candidate))
         {
-            var expectedBytes = Encoding.ASCII.GetBytes(activeCode.CodeHash);
-            var actualBytes = Encoding.ASCII.GetBytes(HashCode(candidate));
+            byte[] expectedBytes = Encoding.ASCII.GetBytes(activeCode.CodeHash);
+            byte[] actualBytes = Encoding.ASCII.GetBytes(HashCode(candidate));
             if (CryptographicOperations.FixedTimeEquals(expectedBytes, actualBytes))
             {
                 // Single-use: consume active code immediately on match.
@@ -81,7 +91,9 @@ public static partial class HubPairingCodeEngine
 
         int nextFailures = activeCode.FailedAttempts + 1;
         if (nextFailures >= HubPairingCode.MaxFailedAttempts)
+        {
             return new PairingVerificationResult(PairingVerificationOutcome.LockedOut, null);
+        }
 
         return new PairingVerificationResult(
             PairingVerificationOutcome.InvalidCode,

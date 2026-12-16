@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 using Microsoft.Win32.SafeHandles;
 
 namespace EtherBus.Service.Hub;
@@ -11,7 +10,7 @@ namespace EtherBus.Service.Hub;
 /// device lifecycle uevents so `HubHostWorker` reconciles hotplug transitions in milliseconds
 /// instead of waiting for periodic sysfs polling. Degrades gracefully to polling if netlink is unavailable.
 /// </summary>
-internal sealed partial class LinuxUsbUeventMonitor
+internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonitor> logger)
 {
     private const int AfNetlink = 16;
     private const int SockDgram = 2;
@@ -29,23 +28,25 @@ internal sealed partial class LinuxUsbUeventMonitor
     private const int Eagain = 11;
     private const int Enobufs = 105;
 
-    private readonly ILogger<LinuxUsbUeventMonitor> _logger;
+    private readonly ILogger<LinuxUsbUeventMonitor> _logger = logger;
     private volatile bool _isActive;
 
     public bool IsActive => _isActive;
 
-    public LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonitor> logger) => _logger = logger;
-
     public Task RunAsync(Action onPhysicalUsbChange, CancellationToken ct)
     {
         if (!OperatingSystem.IsLinux())
+        {
             return Task.CompletedTask;
+        }
 
         return Task.Factory.StartNew(
             () =>
             {
                 if (OperatingSystem.IsLinux())
+                {
                     RunLinuxLoop(onPhysicalUsbChange, ct);
+                }
             },
             ct,
             TaskCreationOptions.LongRunning,
@@ -87,7 +88,7 @@ internal sealed partial class LinuxUsbUeventMonitor
         // Trigger one reconciliation after bind so any hotplug between startup and bind is never missed.
         onPhysicalUsbChange();
 
-        var buffer = new byte[8192];
+        byte[] buffer = new byte[8192];
         try
         {
             while (!ct.IsCancellationRequested)
@@ -95,13 +96,18 @@ internal sealed partial class LinuxUsbUeventMonitor
                 var pfd = new PollFd { Fd = rawFd, Events = PollIn, Revents = 0 };
                 int ready = NativePoll(ref pfd, 1, 250);
                 if (ready == 0)
+                {
                     continue;
+                }
 
                 if (ready < 0)
                 {
                     int err = Marshal.GetLastPInvokeError();
                     if (err == Eintr)
+                    {
                         continue;
+                    }
+
                     _logger.LogWarning("NETLINK_KOBJECT_UEVENT poll failed (errno={Errno}); falling back to periodic polling.", err);
                     break;
                 }
@@ -120,12 +126,17 @@ internal sealed partial class LinuxUsbUeventMonitor
                     _logger.LogWarning("NETLINK_KOBJECT_UEVENT socket error/overflow (errno={Errno}); scheduling full sysfs reconcile.", err);
                     onPhysicalUsbChange();
                     if (err is not (Enobufs or Eagain or Eintr or 0))
+                    {
                         break;
+                    }
+
                     continue;
                 }
 
                 if ((pfd.Revents & PollIn) == 0)
+                {
                     continue;
+                }
 
                 nint received = NativeRecv(handle, buffer, (nuint)buffer.Length, MsgDontWait);
                 if (received < 0)
@@ -138,20 +149,27 @@ internal sealed partial class LinuxUsbUeventMonitor
                         continue;
                     }
                     if (err is Eagain or Eintr)
+                    {
                         continue;
+                    }
+
                     _logger.LogWarning("NETLINK_KOBJECT_UEVENT recv failed (errno={Errno}); falling back to periodic polling.", err);
                     break;
                 }
 
                 if (received > 0 && LinuxUeventParser.IsRelevantPhysicalUsbEvent(buffer.AsSpan(0, (int)received)))
+                {
                     onPhysicalUsbChange();
+                }
             }
         }
         finally
         {
             _isActive = false;
             if (!ct.IsCancellationRequested)
+            {
                 onPhysicalUsbChange();
+            }
         }
     }
 

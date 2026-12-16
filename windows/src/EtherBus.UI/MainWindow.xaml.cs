@@ -38,7 +38,7 @@ public partial class MainWindow : FluentWindow
     {
         InitializeComponent();
         _sidecar = new SidecarManager(_ipc, SetStatus);
-        var uiVer = UiElementFactory.GetUiVersion();
+        string uiVer = UiElementFactory.GetUiVersion();
         txtVersion.Text = $"v{uiVer}";
         txtVersion.ToolTip = $"EtherBus UI v{uiVer}";
         ApplicationAccentColorManager.Apply(
@@ -48,9 +48,17 @@ public partial class MainWindow : FluentWindow
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTickAsync();
         Closing += async (_, e) =>
         {
-            if (_readyToClose) return;
+            if (_readyToClose)
+            {
+                return;
+            }
+
             e.Cancel = true;
-            if (_closing) return;
+            if (_closing)
+            {
+                return;
+            }
+
             _closing = true;
             _autoRefreshTimer.Stop();
             await _windowLifetime.CancelAsync();
@@ -63,25 +71,38 @@ public partial class MainWindow : FluentWindow
         Loaded += async (_, _) =>
         {
             await ConnectOrStartSidecarAsync();
-            if (!_closing) _autoRefreshTimer.Start();
+            if (!_closing)
+            {
+                _autoRefreshTimer.Start();
+            }
         };
     }
 
     private async Task ConnectOrStartSidecarAsync()
     {
         var health = await _sidecar.EnsureConnectedAsync(_windowLifetime.Token);
-        if (_closing) return;
+        if (_closing)
+        {
+            return;
+        }
+
         UpdateServiceBadge(health);
         if (health.IsSuccess)
+        {
             await RefreshSnapshotAsync();
+        }
         else
+        {
             RenderOfflineCard();
+        }
     }
 
     private async Task AutoRefreshTickAsync()
     {
         if (_isAutoPolling || WindowState == WindowState.Minimized)
+        {
             return;
+        }
 
         _isAutoPolling = true;
         _autoRefreshTickCount++;
@@ -92,16 +113,20 @@ public partial class MainWindow : FluentWindow
                 // Re-query active host every 3s (every other 1.5s tick) so hotplug changes show even when unfocused
                 if (_autoRefreshTickCount % 2 == 0)
                 {
-                    var ip = txtHostIp.Text.Trim();
+                    string ip = txtHostIp.Text.Trim();
                     if (!string.IsNullOrWhiteSpace(ip) && DeviceLifecycleEngine.ValidateHostAddress(ip).IsSuccess)
+                    {
                         await _ipc.QueryHostAsync(ip);
+                    }
                 }
                 await RefreshSnapshotAsync(preserveEditingFocus: true, verifyPairedHosts: _autoRefreshTickCount % 6 == 0);
             }
             else if (viewSettings.Visibility == Visibility.Visible)
             {
                 if (_autoRefreshTickCount % 6 == 0)
+                {
                     await RefreshSnapshotAsync(preserveEditingFocus: true, verifyPairedHosts: true);
+                }
             }
             else if (viewGamepads.Visibility == Visibility.Visible)
             {
@@ -119,7 +144,7 @@ public partial class MainWindow : FluentWindow
         if (health.IsSuccess)
         {
             var h = health.Value!;
-            var uiVer = UiElementFactory.GetUiVersion();
+            string uiVer = UiElementFactory.GetUiVersion();
             txtVersion.Text = string.Equals(uiVer, h.Version, StringComparison.OrdinalIgnoreCase)
                 ? $"v{uiVer}"
                 : $"v{uiVer} (svc v{h.Version})";
@@ -172,11 +197,19 @@ public partial class MainWindow : FluentWindow
 
     private async Task RefreshSnapshotAsync(bool preserveEditingFocus = false, bool verifyPairedHosts = false)
     {
-        if (_closing) return;
+        if (_closing)
+        {
+            return;
+        }
+
         var ct = _windowLifetime.Token;
 
         var health = await _ipc.GetHealthAsync(ct);
-        if (_closing) return;
+        if (_closing)
+        {
+            return;
+        }
+
         UpdateServiceBadge(health);
         if (!health.IsSuccess)
         {
@@ -185,7 +218,11 @@ public partial class MainWindow : FluentWindow
         }
 
         var snap = await _ipc.GetSnapshotAsync(ct);
-        if (_closing) return;
+        if (_closing)
+        {
+            return;
+        }
+
         if (!snap.IsSuccess)
         {
             SetStatus($"Snapshot failed: {snap.ErrorMessage}");
@@ -195,7 +232,11 @@ public partial class MainWindow : FluentWindow
         var pairedRes = verifyPairedHosts
             ? await _ipc.VerifyPairedHostsAsync(ct)
             : await _ipc.ListPairedHostsAsync(ct);
-        if (_closing) return;
+        if (_closing)
+        {
+            return;
+        }
+
         if (pairedRes.IsSuccess)
         {
             _pairedHosts = pairedRes.Value!;
@@ -205,15 +246,18 @@ public partial class MainWindow : FluentWindow
         {
             _pairedHostsError = pairedRes.ErrorMessage;
         }
-        var pairedSignature = ComputePairedHostsSignature(_pairedHosts, _pairedHostsError);
+        string pairedSignature = ComputePairedHostsSignature(_pairedHosts, _pairedHostsError);
 
         _lastSnapshot = snap.Value!;
-        var pendingSettings = _settingsLoaded &&
+        bool pendingSettings = _settingsLoaded &&
             (txtDefaultHostIp.Text != _currentConfig.DefaultHostIp || txtSunshinePort.Text != _currentConfig.SunshinePort.ToString());
         if (_lastSnapshot.Config is not null && (!_settingsLoaded || !SnapshotContent.SettingsEqual(_currentConfig, _lastSnapshot.Config))
             && !pendingSettings
             && !viewSettings.IsKeyboardFocusWithin)
+        {
             ApplyConfigToUi(_lastSnapshot.Config);
+        }
+
         var identity = (_lastSnapshot.ServicePid, _lastSnapshot.Version, pairedSignature);
         if (_renderedSnapshot != identity && !(preserveEditingFocus && panelCards.IsKeyboardFocusWithin))
         {
@@ -226,11 +270,19 @@ public partial class MainWindow : FluentWindow
             _renderedSettingsPairedSignature = pairedSignature;
         }
         foreach (var host in _lastSnapshot.DiscoveredHosts)
+        {
             if (_hostLatencyLabels.TryGetValue(host.ServerIp, out var label))
+            {
                 label.Text = $"{host.LatencyMs:F1} ms";
+            }
+        }
 
         var drv = await _ipc.GetDriverStatusAsync(ct);
-        if (_closing) return;
+        if (_closing)
+        {
+            return;
+        }
+
         if (drv.IsSuccess)
         {
             txtDriverTitle.Text = drv.Value!.IsReady ? "USB/IP Driver · Ready" : "USB/IP Driver · Missing";
@@ -239,7 +291,11 @@ public partial class MainWindow : FluentWindow
         }
 
         var gp = await _ipc.GetGamepadSlotsAsync(ct);
-        if (_closing) return;
+        if (_closing)
+        {
+            return;
+        }
+
         if (gp.IsSuccess)
         {
             txtGamepadDriverTitle.Text = gp.Value!.BackendReady
@@ -252,7 +308,7 @@ public partial class MainWindow : FluentWindow
             UpdateGamepadControlStatus(gp.Value);
         }
 
-        var baseStatus = $"Synced snapshot v{_lastSnapshot.Version} ({_lastSnapshot.AttachedDevices.Count} attached, {_lastSnapshot.DiscoveredHosts.Count} host(s)).";
+        string baseStatus = $"Synced snapshot v{_lastSnapshot.Version} ({_lastSnapshot.AttachedDevices.Count} attached, {_lastSnapshot.DiscoveredHosts.Count} host(s)).";
         SetStatus(string.IsNullOrWhiteSpace(_lastSnapshot.PortEnumerationError)
             ? baseStatus
             : $"{baseStatus} USB/IP port warning: {_lastSnapshot.PortEnumerationError}");

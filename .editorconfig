@@ -14,8 +14,54 @@ end_of_line = lf
 indent_size = 2
 
 [*.cs]
-csharp_style_namespace_declarations = file_scoped:suggestion
+csharp_style_namespace_declarations = file_scoped:warning
 dotnet_sort_system_directives_first = true
+
+# C# var and braces conventions (no blanket category-Style override so inline severities apply):
+# explicit built-in primitives (protocol/P-Invoke clarity), `var` when the RHS type is apparent,
+# silent elsewhere, and mandatory braces on all control-flow statements.
+csharp_style_var_for_built_in_types = false:warning
+csharp_style_var_when_type_is_apparent = true:warning
+csharp_style_var_elsewhere = false:silent
+csharp_prefer_braces = true:warning
+
+# Guard against upstream Roslyn IDE0028 regression (dotnet/roslyn#86471) where VS/VS Code offers
+# C# 15 preview `[with(...)]` collection-expression arguments that fail .NET 10 (C# 14) with CS8652.
+# Standard C# 12 collection expressions remain enforced via IDE0300, IDE0301, IDE0305, and IDE0306.
+dotnet_diagnostic.IDE0028.severity = none
+
+# Enforce modern .NET 10 / C# 14 style rules across VS Code Problems, dotnet build, and CI dotnet format.
+dotnet_diagnostic.IDE0001.severity = warning
+dotnet_diagnostic.IDE0004.severity = warning
+# IDE0005 on CLI build requires GenerateDocumentationFile=true (dotnet/roslyn#41640); keep advisory for IDE Problems.
+dotnet_diagnostic.IDE0005.severity = suggestion
+dotnet_diagnostic.IDE0018.severity = warning
+dotnet_diagnostic.IDE0042.severity = warning
+dotnet_diagnostic.IDE0057.severity = warning
+dotnet_diagnostic.IDE0059.severity = warning
+dotnet_diagnostic.IDE0075.severity = warning
+dotnet_diagnostic.IDE0078.severity = warning
+dotnet_diagnostic.IDE0270.severity = warning
+dotnet_diagnostic.IDE0290.severity = warning
+dotnet_diagnostic.IDE0300.severity = warning
+dotnet_diagnostic.IDE0301.severity = warning
+dotnet_diagnostic.IDE0305.severity = warning
+dotnet_diagnostic.IDE0306.severity = warning
+dotnet_diagnostic.IDE0330.severity = warning
+dotnet_diagnostic.IDE0370.severity = warning
+
+# Enforce zero-semantics-change modern .NET performance, source-generator, and interop analyzers.
+dotnet_diagnostic.SYSLIB1045.severity = warning
+dotnet_diagnostic.SYSLIB1054.severity = warning
+dotnet_diagnostic.CA1068.severity = warning
+dotnet_diagnostic.CA1826.severity = warning
+dotnet_diagnostic.CA1859.severity = warning
+dotnet_diagnostic.CA1861.severity = warning
+dotnet_diagnostic.CA1869.severity = warning
+dotnet_diagnostic.CA2101.severity = warning
+
+# Keep .NET 10 logging argument evaluation advisory so routine structured logging stays ergonomic.
+dotnet_diagnostic.CA1873.severity = suggestion
 
 [*.md]
 trim_trailing_whitespace = false

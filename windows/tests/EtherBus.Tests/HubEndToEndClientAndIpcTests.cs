@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using EtherBus.Core;
@@ -24,8 +23,8 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
     [Fact]
     public async Task ControlPlaneServer_WorksEndToEndWithRemoteControlClientAndUsbIpBackendAndEnforcesLockout()
     {
-        var hubStateDir = Path.Combine(_tempDir, "hub-state");
-        var clientStateDir = Path.Combine(_tempDir, "client-state");
+        string hubStateDir = Path.Combine(_tempDir, "hub-state");
+        string clientStateDir = Path.Combine(_tempDir, "client-state");
         Directory.CreateDirectory(clientStateDir);
 
         using var hubIdentity = new HubIdentityStore(hubStateDir);
@@ -61,14 +60,14 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
         Assert.Equal(hubIdentity.GetServerFingerprint(), inspected.Value!.Fingerprint);
 
         // 2. Verify 5-attempt lockout on bad 6-digit pairing codes
-        var lockoutCode = server.CreatePairingCode(60).Value;
+        var (SixDigitCode, ServerFingerprint, TtlSeconds) = server.CreatePairingCode(60).Value;
         for (int i = 0; i < 5; i++)
         {
             var badPair = await controlClient.PairAsync(new PairHostPayload("127.0.0.1", inspected.Value.Fingerprint, "999999"), cts.Token);
             Assert.False(badPair.IsSuccess);
         }
         // Even the real code must fail now that 5 failed attempts locked it out
-        var afterLockout = await controlClient.PairAsync(new PairHostPayload("127.0.0.1", inspected.Value.Fingerprint, lockoutCode.SixDigitCode), cts.Token);
+        var afterLockout = await controlClient.PairAsync(new PairHostPayload("127.0.0.1", inspected.Value.Fingerprint, SixDigitCode), cts.Token);
         Assert.False(afterLockout.IsSuccess);
 
         // 3. Generate fresh code and pair via real RemoteControlClient
@@ -80,11 +79,11 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
         using var backend = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance, controlClient);
         var hostQuery = await backend.QueryHostAsync(
             "127.0.0.1",
-            cts.Token,
             controlPort: 1, // unreachable TCP 3241 proves TLS 3246 LIST succeeded without falling back
             usbIpPort: 1,
             controlTimeout: TimeSpan.FromSeconds(3),
-            usbIpTimeout: TimeSpan.FromSeconds(1));
+            usbIpTimeout: TimeSpan.FromSeconds(1),
+            ct: cts.Token);
         Assert.True(hostQuery.IsSuccess);
         var dev = Assert.Single(hostQuery.Value!.Devices);
         Assert.Equal("1-1.3", dev.BusId);
@@ -104,7 +103,7 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
     [Fact]
     public async Task NamedPipeIpcServer_EnforcesRootOnlyAdminCommandsAndRejectsMissingCredentialsConcurrently()
     {
-        var stateDir = Path.Combine(_tempDir, "ipc-state");
+        string stateDir = Path.Combine(_tempDir, "ipc-state");
         Directory.CreateDirectory(stateDir);
         var stateStore = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, Path.Combine(stateDir, "state.json"));
         using var hubIdentity = new HubIdentityStore(stateDir);
@@ -119,8 +118,8 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
 
         using var backend = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance);
         var creds = new ControlCredentialStore(stateStore);
-        using var gamepadWorker = new EtherBus.Service.Gamepads.GamepadSlotWorker(
-            NullLogger<EtherBus.Service.Gamepads.GamepadSlotWorker>.Instance,
+        using var gamepadWorker = new Service.Gamepads.GamepadSlotWorker(
+            NullLogger<Service.Gamepads.GamepadSlotWorker>.Instance,
             stateStore,
             new NullVirtualGamepadBackend(),
             new RemoteControlClient(creds));
@@ -139,7 +138,7 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
 
         // Concurrent non-root, missing-credential, and root calls across all admin commands
         var tasks = new List<Task>();
-        foreach (var adminCmd in IpcPeerIdentity.AdminOnlyCommands)
+        foreach (string adminCmd in IpcPeerIdentity.AdminOnlyCommands)
         {
             tasks.Add(Task.Run(async () =>
             {
@@ -187,13 +186,13 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
             NumInterfaces: 1,
             Interfaces: [(0xFF, 0xFF, 0xFF)]);
 
-        var devListBytes = LinuxUsbIpHostListener.BuildDevListReply([descriptor]);
+        byte[] devListBytes = LinuxUsbIpHostListener.BuildDevListReply([descriptor]);
         Assert.Equal(12 + LinuxUsbIpHostListener.WireDescriptorBytes + 4, devListBytes.Length);
         Assert.Equal(LinuxUsbIpHostListener.ProtocolVersion, BinaryPrimitives.ReadUInt16BigEndian(devListBytes.AsSpan(0, 2)));
         Assert.Equal(LinuxUsbIpHostListener.OpRepDevList, BinaryPrimitives.ReadUInt16BigEndian(devListBytes.AsSpan(2, 2)));
         Assert.Equal(1u, BinaryPrimitives.ReadUInt32BigEndian(devListBytes.AsSpan(8, 4)));
 
-        var importBytes = LinuxUsbIpHostListener.BuildImportReplySuccess(descriptor);
+        byte[] importBytes = LinuxUsbIpHostListener.BuildImportReplySuccess(descriptor);
         Assert.Equal(8 + LinuxUsbIpHostListener.WireDescriptorBytes, importBytes.Length);
         Assert.Equal(LinuxUsbIpHostListener.OpRepImport, BinaryPrimitives.ReadUInt16BigEndian(importBytes.AsSpan(2, 2)));
         Assert.Equal(0u, BinaryPrimitives.ReadUInt32BigEndian(importBytes.AsSpan(4, 4)));
@@ -205,14 +204,16 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
     private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)
     {
         while (!predicate())
+        {
             await Task.Delay(25, ct).ConfigureAwait(false);
+        }
     }
 
     private sealed class FakeHostExporter : IUsbHostExporter
     {
         public bool IsHostDriverAvailable(out string diagnosticMessage) { diagnosticMessage = "fake"; return true; }
-        public IReadOnlyList<PhysicalUsbDevice> EnumeratePhysicalDevices() => Array.Empty<PhysicalUsbDevice>();
-        public IReadOnlyList<string> ReadKernelMatchBusIds() => Array.Empty<string>();
+        public IReadOnlyList<PhysicalUsbDevice> EnumeratePhysicalDevices() => [];
+        public IReadOnlyList<string> ReadKernelMatchBusIds() => [];
         public Result<LinuxUsbIpKernelStatus> ReadKernelDeviceStatus(string busId) => Result<LinuxUsbIpKernelStatus>.Ok(LinuxUsbIpKernelStatus.Available);
         public Result<UsbIpDeviceWireDescriptor> ReadWireDescriptor(string busId) => Result<UsbIpDeviceWireDescriptor>.Fail("NONE", "none");
         public Result<bool> BindDevice(string busId) => Result<bool>.Ok(true);

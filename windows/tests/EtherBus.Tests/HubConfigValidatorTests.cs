@@ -94,7 +94,7 @@ public sealed class HubConfigValidatorTests
         Assert.True(groupUser.AuthorizeCommand("GetHubStatus").IsSuccess);
         Assert.True(groupUser.AuthorizeCommand("ListHubDevices").IsSuccess);
 
-        foreach (var adminCmd in IpcPeerIdentity.AdminOnlyCommands)
+        foreach (string adminCmd in IpcPeerIdentity.AdminOnlyCommands)
         {
             Assert.False(groupUser.AuthorizeCommand(adminCmd).IsSuccess);
             Assert.Equal("IPC_ADMIN_REQUIRED", groupUser.AuthorizeCommand(adminCmd).ErrorCode);
