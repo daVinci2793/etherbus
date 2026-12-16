@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Threading.Channels;
 using EtherBus.Core;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -41,6 +42,9 @@ public sealed class HubHostWorker(
     private readonly Dictionary<string, KernelExportState> _kernelStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HubPolicyEvaluation> _lastEvaluations = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ownedBusIds = new(StringComparer.Ordinal);
+    private readonly Channel<bool> _hotplugSignals = Channel.CreateBounded<bool>(
+        new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
+    private LinuxUsbUeventMonitor? _ueventMonitor;
 
     private volatile HubExportedDeviceSummary[] _deviceSummariesSnapshot = [];
     private volatile UsbIpDeviceWireDescriptor[] _availableDescriptorsSnapshot = [];
@@ -106,6 +110,8 @@ public sealed class HubHostWorker(
 
             _kernelStates[validated.Value!] = HubKernelStateEngine.BeginReclaim(
                 current, GetMonotonicMs(), "Administrator requested detach.");
+            PublishSnapshotsLocked();
+            _hotplugSignals.Writer.TryWrite(true);
             _logger.LogInformation("Administrator initiated kernel detach for {BusId}; entering Reclaiming state.", validated.Value);
             return Result<bool>.Ok(true);
         }
@@ -161,6 +167,8 @@ public sealed class HubHostWorker(
             _config.Role, _config.MaxBoundDevices, _identityStore.GetServerFingerprint());
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        _ueventMonitor = new LinuxUsbUeventMonitor(_loggerFactory.CreateLogger<LinuxUsbUeventMonitor>());
+        var ueventTask = _ueventMonitor.RunAsync(() => _hotplugSignals.Writer.TryWrite(true), linkedCts.Token);
         var controlTask = _controlServer.RunAsync(linkedCts.Token);
         var dataTask = dataListener.RunAsync(linkedCts.Token);
         var reconcileTask = RunReconcileLoopAsync(linkedCts.Token);
@@ -176,7 +184,7 @@ public sealed class HubHostWorker(
                 _logger.LogError("Hub host listener exited early; cancelling sibling tasks. {Error}", _configurationError);
             }
             await linkedCts.CancelAsync().ConfigureAwait(false);
-            try { await Task.WhenAll(controlTask, dataTask, reconcileTask).ConfigureAwait(false); }
+            try { await Task.WhenAll(controlTask, dataTask, reconcileTask, ueventTask).ConfigureAwait(false); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
             catch (Exception ex) { _logger.LogError(ex, "Hub host task terminated with error."); }
         }
@@ -263,7 +271,36 @@ public sealed class HubHostWorker(
         {
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                bool hasReclaiming = _deviceSummariesSnapshot.Any(d =>
+                    string.Equals(d.KernelStatus, nameof(KernelDeviceStatus.Reclaiming), StringComparison.Ordinal));
+                bool hasActive = _deviceSummariesSnapshot.Any(d =>
+                    string.Equals(d.KernelStatus, nameof(KernelDeviceStatus.Active), StringComparison.Ordinal) ||
+                    string.Equals(d.KernelStatus, nameof(KernelDeviceStatus.Attaching), StringComparison.Ordinal));
+                var interval = HubSocketTuning.ComputeReconcileInterval(
+                    hasReclaiming,
+                    hasActive,
+                    _ueventMonitor?.IsActive == true);
+
+                using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                waitCts.CancelAfter(interval);
+                bool triggeredByUevent = false;
+                try
+                {
+                    await _hotplugSignals.Reader.ReadAsync(waitCts.Token).ConfigureAwait(false);
+                    triggeredByUevent = true;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // Adaptive periodic fallback tick elapsed cleanly.
+                }
+
+                if (triggeredByUevent)
+                {
+                    // Brief debounce coalesces rapid USB plug/interface bursts before reading sysfs.
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false);
+                    while (_hotplugSignals.Reader.TryRead(out _)) { }
+                }
+
                 await _stateLock.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
@@ -306,12 +343,12 @@ public sealed class HubHostWorker(
         {
             _exporter.RequestKernelDisconnect(staleBusId);
             var unbound = _exporter.UnbindDevice(staleBusId);
+            _kernelStates.Remove(staleBusId);
             if (unbound.IsSuccess)
             {
                 _ownedBusIds.Remove(staleBusId);
-                _kernelStates.Remove(staleBusId);
             }
-            else
+            else if (unbound.ErrorCode != "MATCH_BUSID_STILL_PRESENT")
             {
                 _logger.LogWarning("Retaining ownership of {BusId} to retry failed cleanup: {Error}", staleBusId, unbound.ErrorMessage);
             }
@@ -320,6 +357,21 @@ public sealed class HubHostWorker(
         // Bind newly allowed devices (or adopt already-bound EtherBus-owned devices after a daemon crash)
         // while enforcing mainline Linux MAX_BUSID <= 16.
         var currentMatches = new HashSet<string>(_exporter.ReadKernelMatchBusIds(), StringComparer.Ordinal);
+
+        // Prune retained ownership entries that are no longer present in kernel match_busid, active kernel
+        // states, or currently allowed devices so a future external registration at that port is never adopted.
+        if (_exporter.IsHostDriverAvailable(out _))
+        {
+            foreach (var ownedBusId in _ownedBusIds.ToArray())
+            {
+                if (!currentMatches.Contains(ownedBusId) &&
+                    !_kernelStates.ContainsKey(ownedBusId) &&
+                    !currentlyAllowed.Contains(ownedBusId))
+                {
+                    _ownedBusIds.Remove(ownedBusId);
+                }
+            }
+        }
         foreach (var busId in currentlyAllowed)
         {
             if (_kernelStates.ContainsKey(busId))
@@ -383,8 +435,8 @@ public sealed class HubHostWorker(
             var observed = _exporter.ReadKernelDeviceStatus(busId);
             if (!observed.IsSuccess)
             {
-                var cleared = _exporter.RemoveMatchBusId(busId);
-                if (cleared.IsSuccess)
+                _exporter.RemoveMatchBusId(busId);
+                if (!_exporter.ReadKernelMatchBusIds().Contains(busId, StringComparer.Ordinal))
                     _ownedBusIds.Remove(busId);
                 _kernelStates.Remove(busId);
                 continue;
@@ -422,7 +474,9 @@ public sealed class HubHostWorker(
                     KernelStatus: kState?.Status.ToString() ?? "Unbound",
                     ActiveRemoteIp: kState?.ActiveRemoteIp,
                     PolicyOutcome: e.Outcome.ToString(),
-                    RuleId: e.MatchedRule?.Id);
+                    RuleId: e.MatchedRule?.Id,
+                    ControllerPath: e.Device.ControllerPath,
+                    PortChain: e.Device.PortChain);
             })];
 
         var descriptors = new List<UsbIpDeviceWireDescriptor>();
@@ -500,12 +554,14 @@ public sealed class HubHostWorker(
                     _kernelStates[busId] = HubKernelStateEngine.BeginReclaim(attaching.Value!, GetMonotonicMs(), handoff.ErrorMessage);
                     _exporter.RequestKernelDisconnect(busId);
                     PublishSnapshotsLocked();
+                    _hotplugSignals.Writer.TryWrite(true);
                     return Result<UsbIpDeviceWireDescriptor>.Fail(handoff.ErrorCode, handoff.ErrorMessage);
                 }
 
                 var active = HubKernelStateEngine.CompleteAttach(attaching.Value!, GetMonotonicMs());
                 _kernelStates[busId] = active.Value!;
                 PublishSnapshotsLocked();
+                _hotplugSignals.Writer.TryWrite(true);
                 return desc;
             }
             catch (Exception ex)
@@ -514,6 +570,7 @@ public sealed class HubHostWorker(
                 _kernelStates[busId] = HubKernelStateEngine.BeginReclaim(attaching.Value!, GetMonotonicMs(), ex.Message);
                 _exporter.RequestKernelDisconnect(busId);
                 PublishSnapshotsLocked();
+                _hotplugSignals.Writer.TryWrite(true);
                 if (ex is OperationCanceledException)
                     throw;
                 return Result<UsbIpDeviceWireDescriptor>.Fail("IMPORT_IO_ERROR", ex.Message);

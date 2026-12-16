@@ -19,7 +19,9 @@ public sealed record HubExportedDeviceSummary(
     string KernelStatus,
     string? ActiveRemoteIp,
     string PolicyOutcome,
-    string? RuleId);
+    string? RuleId,
+    string ControllerPath = "",
+    string PortChain = "");
 
 /// <summary>
 /// Exact v2-compatible pinned-TLS TCP 3246 control plane server matching `RemoteControlClient.cs`
@@ -42,7 +44,7 @@ public sealed class HubControlPlaneServer(
     private readonly HubConfiguration _config = config;
     private readonly Func<IReadOnlyList<HubExportedDeviceSummary>> _listExportedDevices = listExportedDevices;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-    private readonly object _pairingGate = new();
+    private readonly Lock _pairingGate = new();
     private readonly int _port = port;
     private HubPairingCode? _activePairingCode;
 

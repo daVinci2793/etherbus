@@ -170,7 +170,13 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
             var descriptorsPath = Path.Combine(devDir, "descriptors");
             if (File.Exists(descriptorsPath))
             {
-                var raw = File.ReadAllBytes(descriptorsPath);
+                const int maxSysfsDescriptorBytes = 65553;
+                var raw = ReadVirtualFileBytes(descriptorsPath, maxBytes: maxSysfsDescriptorBytes + 1);
+                if (raw.Length > maxSysfsDescriptorBytes)
+                {
+                    return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_TRUNCATED",
+                        $"Sysfs descriptors for '{busId}' exceeded {maxSysfsDescriptorBytes} bytes; refusing partial classification.");
+                }
                 return UsbDescriptorParser.ParseInterfaceClasses(raw);
             }
 
@@ -230,6 +236,28 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Reads a Linux `/sys/` virtual binary attribute until EOF without trusting `st_size`
+    /// (`sysfs` reports 65553 for `descriptors`, which causes `File.ReadAllBytes` to throw `EndOfStreamException`).
+    /// </summary>
+    private static byte[] ReadVirtualFileBytes(string filePath, int maxBytes)
+    {
+        using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var ms = new MemoryStream(256);
+        var buf = new byte[4096];
+        int total = 0;
+        while (total < maxBytes)
+        {
+            int toRead = Math.Min(buf.Length, maxBytes - total);
+            int read = fs.Read(buf, 0, toRead);
+            if (read <= 0)
+                break;
+            ms.Write(buf, 0, read);
+            total += read;
+        }
+        return ms.ToArray();
     }
 
     private static string? ReadTrimmed(string filePath)
