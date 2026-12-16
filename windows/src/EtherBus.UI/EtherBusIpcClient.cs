@@ -5,14 +5,9 @@ using EtherBus.Core;
 
 namespace EtherBus.UI;
 
-public sealed class EtherBusIpcClient
+public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
 {
-    private readonly string _pipeName;
-
-    public EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
-    {
-        _pipeName = pipeName;
-    }
+    private readonly string _pipeName = pipeName;
 
     public Task<Result<ServiceHealth>> GetHealthAsync(CancellationToken ct = default) =>
         SendAsync<ServiceHealth>(IpcCommands.GetHealth, null, ct);

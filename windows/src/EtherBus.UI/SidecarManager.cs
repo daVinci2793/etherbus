@@ -5,18 +5,12 @@ using Microsoft.Win32;
 
 namespace EtherBus.UI;
 
-internal sealed class SidecarManager
+internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> reportStatus)
 {
-    private readonly EtherBusIpcClient _ipc;
-    private readonly Action<string> _reportStatus;
+    private readonly EtherBusIpcClient _ipc = ipc;
+    private readonly Action<string> _reportStatus = reportStatus;
     private Process? _ownedSidecar;
     private EventWaitHandle? _sidecarShutdown;
-
-    public SidecarManager(EtherBusIpcClient ipc, Action<string> reportStatus)
-    {
-        _ipc = ipc;
-        _reportStatus = reportStatus;
-    }
 
     public async Task<Result<ServiceHealth>> EnsureConnectedAsync(CancellationToken ct)
     {

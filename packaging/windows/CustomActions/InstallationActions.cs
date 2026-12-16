@@ -413,18 +413,11 @@ public static class InstallationActions
         if (!success) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
-    private sealed class PinnedArtifact
+    private sealed class PinnedArtifact(string path, string expectedHash, string label)
     {
-        public string Path { get; }
-        public string ExpectedHash { get; }
-        public string Label { get; }
-
-        public PinnedArtifact(string path, string expectedHash, string label)
-        {
-            Path = path;
-            ExpectedHash = expectedHash;
-            Label = label;
-        }
+        public string Path { get; } = path;
+        public string ExpectedHash { get; } = expectedHash;
+        public string Label { get; } = label;
     }
 
     [DataContract]

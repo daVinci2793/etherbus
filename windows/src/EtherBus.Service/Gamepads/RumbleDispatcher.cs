@@ -4,17 +4,12 @@ namespace EtherBus.Service.Gamepads;
 /// Thread-safe 30 Hz rumble rate-limiter. Motor stops are sent immediately; non-zero updates
 /// inside the interval are coalesced so the latest requested level is sent when it elapses.
 /// </summary>
-public sealed class RumbleRateLimiter
+public sealed class RumbleRateLimiter(int maxHz = 30)
 {
-    private readonly TimeSpan _minInterval;
+    private readonly TimeSpan _minInterval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(maxHz, 1, 120));
     private readonly Dictionary<int, TimeSpan> _lastSent = new();
     private readonly Dictionary<int, (byte Large, byte Small)> _pending = new();
     private readonly Lock _gate = new();
-
-    public RumbleRateLimiter(int maxHz = 30)
-    {
-        _minInterval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(maxHz, 1, 120));
-    }
 
     /// <summary>
     /// Returns <see cref="RumbleSubmission.SendNow"/> when the update may be sent immediately.
@@ -102,31 +97,22 @@ public readonly record struct RumbleFlush(bool Pending, bool Due, (byte Large, b
 /// a delayed nonzero flush can never overtake a (0, 0) motor stop, and flushes pending updates
 /// using exact remaining-delay calculations until due or canceled.
 /// </summary>
-internal sealed class RumbleDispatcher : IDisposable
+internal sealed class RumbleDispatcher(
+    TimeProvider clock,
+    long startedAt,
+    Action<int, byte, byte> sendLocked,
+    Action<int, Exception>? onFlushError = null,
+    int maxHz = 30) : IDisposable
 {
-    private readonly RumbleRateLimiter _limiter;
-    private readonly TimeProvider _clock;
-    private readonly long _startedAt;
-    private readonly Action<int, byte, byte> _sendLocked;
-    private readonly Action<int, Exception>? _onFlushError;
+    private readonly RumbleRateLimiter _limiter = new(maxHz);
+    private readonly TimeProvider _clock = clock;
+    private readonly long _startedAt = startedAt;
+    private readonly Action<int, byte, byte> _sendLocked = sendLocked;
+    private readonly Action<int, Exception>? _onFlushError = onFlushError;
     private readonly Lock _gate = new();
     private readonly Dictionary<int, CancellationTokenSource> _flushCts = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private bool _disposed;
-
-    public RumbleDispatcher(
-        TimeProvider clock,
-        long startedAt,
-        Action<int, byte, byte> sendLocked,
-        Action<int, Exception>? onFlushError = null,
-        int maxHz = 30)
-    {
-        _clock = clock;
-        _startedAt = startedAt;
-        _sendLocked = sendLocked;
-        _onFlushError = onFlushError;
-        _limiter = new RumbleRateLimiter(maxHz);
-    }
 
     public void Submit(int slotIndex, byte largeMotor, byte smallMotor)
     {

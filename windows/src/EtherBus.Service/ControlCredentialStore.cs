@@ -60,11 +60,11 @@ public sealed class ControlCredentialStore(ServiceStateStore stateStore)
             if (!loaded.IsSuccess) return Result<PairedHost>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
             var existing = loaded.Value!.FirstOrDefault(c => string.Equals(c.Fingerprint, credential.Fingerprint, StringComparison.OrdinalIgnoreCase));
             var next = loaded.Value!.Where(c => !string.Equals(c.Fingerprint, credential.Fingerprint, StringComparison.OrdinalIgnoreCase))
-                .Select(c => c with { Hosts = c.Hosts.Where(h => !string.Equals(h, host, StringComparison.OrdinalIgnoreCase)).ToArray() })
+                .Select(c => c with { Hosts = [.. c.Hosts.Where(h => !string.Equals(h, host, StringComparison.OrdinalIgnoreCase))] })
                 .Where(c => c.Hosts.Length > 0)
                 .ToList();
             if (next.Count >= 64) return Result<PairedHost>.Fail("PAIRING_LIMIT", "Forget an existing host before pairing another.");
-            credential = credential with { Hosts = (existing?.Hosts ?? []).Concat(credential.Hosts).Append(host).Distinct(StringComparer.OrdinalIgnoreCase).TakeLast(16).ToArray() };
+            credential = credential with { Hosts = [.. (existing?.Hosts ?? []).Concat(credential.Hosts).Append(host).Distinct(StringComparer.OrdinalIgnoreCase).TakeLast(16)] };
             next.Add(credential);
             var saved = Write(next);
             return saved.IsSuccess ? Result<PairedHost>.Ok(credential.Public) : Result<PairedHost>.Fail(saved.ErrorCode, saved.ErrorMessage);
@@ -105,7 +105,7 @@ public sealed class ControlCredentialStore(ServiceStateStore stateStore)
 
             var updated = existing with
             {
-                Hosts = existing.Hosts.Append(normalizedHost).Distinct(StringComparer.OrdinalIgnoreCase).TakeLast(16).ToArray()
+                Hosts = [.. existing.Hosts.Append(normalizedHost).Distinct(StringComparer.OrdinalIgnoreCase).TakeLast(16)]
             };
             list[index] = updated;
             var saved = Write(list);
@@ -121,8 +121,8 @@ public sealed class ControlCredentialStore(ServiceStateStore stateStore)
         {
             var loaded = Load();
             if (!loaded.IsSuccess) return Result<bool>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
-            return Write(loaded.Value!.Where(c => !c.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase) &&
-                !string.Equals(c.Fingerprint, host, StringComparison.OrdinalIgnoreCase)).ToList());
+            return Write([.. loaded.Value!.Where(c => !c.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase) &&
+                !string.Equals(c.Fingerprint, host, StringComparison.OrdinalIgnoreCase))]);
         }
     }
 

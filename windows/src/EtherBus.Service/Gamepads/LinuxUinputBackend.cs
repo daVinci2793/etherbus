@@ -525,7 +525,7 @@ public sealed class LinuxUinputBackend : IVirtualGamepadBackend
         {
             if (_disposed) return ValueTask.CompletedTask;
             _disposed = true;
-            toRelease = _slots.Values.ToList();
+            toRelease = [.. _slots.Values];
             _slots.Clear();
         }
         foreach (var slot in toRelease)
