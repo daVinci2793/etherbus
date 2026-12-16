@@ -83,7 +83,7 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 2009, Level = LogLevel.Error, Message = "Unhandled error dispatching IPC command {Command}")]
     public static partial void IpcDispatchUnhandledError(ILogger logger, Exception ex, string command);
 
-    [LoggerMessage(EventId = 2020, Level = LogLevel.Information, Message = "Generated single-use 6-digit hub pairing code (TTL={Ttl}s, MaxAttempts={Max}).")]
+    [LoggerMessage(EventId = 2020, Level = LogLevel.Information, Message = "Generated single-use 6-digit hub pairing code (TTL {Ttl}s, max {Max} attempts).")]
     public static partial void HubPairingCodeGenerated(ILogger logger, int ttl, int max);
 
     [LoggerMessage(EventId = 2021, Level = LogLevel.Information, Message = "Hub pinned-TLS control plane listening on {Endpoint}.")]
@@ -118,6 +118,9 @@ internal static partial class EtherBusLog
 
     [LoggerMessage(EventId = 2031, Level = LogLevel.Warning, Message = "Could not parse existing hub peers file at {Path}.")]
     public static partial void HubPeersParseFailed(ILogger logger, Exception ex, string path);
+
+    [LoggerMessage(EventId = 2032, Level = LogLevel.Information, Message = "Administrator revoked hub control peer {ClientId}.")]
+    public static partial void HubPeerRevokedByAdmin(ILogger logger, string clientId);
 
     // =========================================================================
     // 3000..3999: USB/IP client attach/detach, reconciler, LAN discovery
@@ -178,7 +181,7 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 4002, Level = LogLevel.Error, Message = "Hub configuration '{Path}' failed validation ({Code}): {Message}")]
     public static partial void HubConfigValidationFailed(ILogger logger, string path, string code, string message);
 
-    [LoggerMessage(EventId = 4003, Level = LogLevel.Information, Message = "Loaded validated hub configuration from '{Path}' (Role={Role}, Rules={RuleCount}, BindAddresses={BindCount}).")]
+    [LoggerMessage(EventId = 4003, Level = LogLevel.Information, Message = "Loaded validated hub configuration from '{Path}' (role {Role}, {RuleCount} rules, {BindCount} bind addresses).")]
     public static partial void HubConfigLoaded(ILogger logger, string path, NodeRole role, int ruleCount, int bindCount);
 
     [LoggerMessage(EventId = 4004, Level = LogLevel.Error, Message = "Failed to read or parse hub configuration '{Path}'.")]
@@ -196,7 +199,7 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 4013, Level = LogLevel.Error, Message = "EtherBus node role is {Role}, but Linux host driver is unavailable: {Diagnostic}")]
     public static partial void HubHostDriverUnavailable(ILogger logger, NodeRole role, string diagnostic);
 
-    [LoggerMessage(EventId = 4014, Level = LogLevel.Information, Message = "EtherBus Linux USB/IP Host active (Role={Role}, MaxBoundDevices={Max}, Cert={Fingerprint}).")]
+    [LoggerMessage(EventId = 4014, Level = LogLevel.Information, Message = "EtherBus Linux USB/IP Host active (role {Role}, max {Max} bound devices, cert {Fingerprint}).")]
     public static partial void HubHostActive(ILogger logger, NodeRole role, int max, string fingerprint);
 
     [LoggerMessage(EventId = 4015, Level = LogLevel.Error, Message = "Hub host listener exited early; cancelling sibling tasks. {Error}")]

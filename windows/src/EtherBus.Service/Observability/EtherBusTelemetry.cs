@@ -26,6 +26,7 @@ public sealed class EtherBusTelemetry : IDisposable
     // Linux USB/IP host & netlink instruments
     private readonly Counter<long> _hubAttaches;
     private readonly Histogram<double> _hubAttachDurationMs;
+    private readonly Histogram<double> _hubSessionDurationMs;
     private readonly Histogram<double> _hubReclaimDurationMs;
     private readonly Counter<long> _hubQuarantines;
     private readonly Histogram<double> _hubHotplugReconcileDurationMs;
@@ -66,16 +67,23 @@ public sealed class EtherBusTelemetry : IDisposable
             "etherbus.hub.devices_bound", () => _hubCountsProvider().Bound, "{device}", "Physical USB devices currently bound to usbip-host.");
         _meter.CreateObservableGauge(
             "etherbus.hub.sessions_active", () => _hubCountsProvider().Active, "{session}", "Active USB/IP client attachments (usbip_status = 2).");
+        var latencyAdvice = new InstrumentAdvice<double>
+        {
+            HistogramBucketBoundaries = TelemetryConstants.DefaultHistogramBucketsMs
+        };
+
         _hubAttaches = _meter.CreateCounter<long>(
             "etherbus.hub.attaches", "{attach}", "Incoming TCP 3240 OP_REQ_IMPORT handoff outcomes.");
-        _hubAttachDurationMs = _meter.CreateHistogram<double>(
-            "etherbus.hub.attach.duration", "ms", "Time from OP_REQ_IMPORT accept to usbip_sockfd kernel handoff completion.");
-        _hubReclaimDurationMs = _meter.CreateHistogram<double>(
-            "etherbus.hub.reclaim.duration", "ms", "Time spent reclaiming a device back to usbip_status = 1.");
+        _hubAttachDurationMs = _meter.CreateHistogram(
+            "etherbus.hub.attach.duration", "ms", "Time from OP_REQ_IMPORT accept to usbip_sockfd kernel handoff completion.", advice: latencyAdvice);
+        _hubSessionDurationMs = _meter.CreateHistogram(
+            "etherbus.hub.session.duration", "ms", "Lifetime of an active USB/IP client session from attach until release or kernel error.", advice: latencyAdvice);
+        _hubReclaimDurationMs = _meter.CreateHistogram(
+            "etherbus.hub.reclaim.duration", "ms", "Time spent reclaiming a device back to usbip_status = 1.", advice: latencyAdvice);
         _hubQuarantines = _meter.CreateCounter<long>(
             "etherbus.hub.quarantines", "{quarantine}", "Devices entering KernelDeviceStatus.Error quarantine.");
-        _hubHotplugReconcileDurationMs = _meter.CreateHistogram<double>(
-            "etherbus.hub.hotplug.reconcile.duration", "ms", "Duration of each sysfs discovery and policy reconcile pass.");
+        _hubHotplugReconcileDurationMs = _meter.CreateHistogram(
+            "etherbus.hub.hotplug.reconcile.duration", "ms", "Duration of each sysfs discovery and policy reconcile pass.", advice: latencyAdvice);
         _hubNetlinkOverflows = _meter.CreateCounter<long>(
             "etherbus.hub.netlink.overflows", "{overflow}", "NETLINK_KOBJECT_UEVENT ENOBUFS/POLLERR overflow recoveries.");
         _hubPolicyEvaluations = _meter.CreateCounter<long>(
@@ -83,8 +91,8 @@ public sealed class EtherBusTelemetry : IDisposable
 
         _ipcRequests = _meter.CreateCounter<long>(
             "etherbus.ipc.requests", "{request}", "Local Named Pipe / UDS control requests.");
-        _ipcRequestDurationMs = _meter.CreateHistogram<double>(
-            "etherbus.ipc.request.duration", "ms", "Local IPC request execution latency.");
+        _ipcRequestDurationMs = _meter.CreateHistogram(
+            "etherbus.ipc.request.duration", "ms", "Local IPC request execution latency.", advice: latencyAdvice);
         _controlTlsRequests = _meter.CreateCounter<long>(
             "etherbus.control.tls.requests", "{request}", "Authenticated TCP 3246 TLS control RPCs.");
         _usbIpClientOps = _meter.CreateCounter<long>(
@@ -136,6 +144,13 @@ public sealed class EtherBusTelemetry : IDisposable
         TagList durationTags = default;
         durationTags.Add("outcome", string.Equals(outcome, "ok", StringComparison.Ordinal) ? "ok" : "error");
         _hubAttachDurationMs.Record(Math.Max(0.0, durationMs), durationTags);
+    }
+
+    public void RecordHubSessionDuration(string outcome, double durationMs)
+    {
+        TagList tags = default;
+        tags.Add("outcome", outcome);
+        _hubSessionDurationMs.Record(Math.Max(0.0, durationMs), tags);
     }
 
     public void RecordHubReclaim(string outcome, double durationMs)

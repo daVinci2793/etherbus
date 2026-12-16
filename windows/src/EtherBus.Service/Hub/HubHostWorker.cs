@@ -128,10 +128,16 @@ public sealed class HubHostWorker(
 
     public IReadOnlyList<HubPairedClientSummary> ListPairedClients() => _identityStore.ListClients();
 
-    public Result<bool> RevokePairedClient(string clientId) =>
-        _identityStore.RevokeClient(clientId)
-            ? Result<bool>.Ok(true)
-            : Result<bool>.Fail("PEER_NOT_FOUND", $"Paired client '{clientId}' was not found.");
+    public Result<bool> RevokePairedClient(string clientId)
+    {
+        if (!_identityStore.RevokeClient(clientId))
+        {
+            return Result<bool>.Fail("PEER_NOT_FOUND", $"Paired client '{clientId}' was not found.");
+        }
+
+        EtherBusLog.HubPeerRevokedByAdmin(_logger, clientId);
+        return Result<bool>.Ok(true);
+    }
 
     public async Task<Result<bool>> ForceDetachDeviceAsync(string busId, CancellationToken ct)
     {
@@ -395,7 +401,10 @@ public sealed class HubHostWorker(
     private void ReconcileLocked(string trigger = "startup")
     {
         long startedAt = Stopwatch.GetTimestamp();
-        using var span = _telemetry?.StartHubReconcile(trigger);
+        // Record metrics on every tick; emit Tempo spans only for event-driven/startup passes so idle periodic polls never flood traces.
+        using var span = !string.Equals(trigger, "periodic", StringComparison.Ordinal)
+            ? _telemetry?.StartHubReconcile(trigger)
+            : null;
         var devices = _exporter.EnumeratePhysicalDevices();
         var evaluations = HubPolicyEngine.EvaluateBatch(devices, _config.AllowlistRules ?? []);
 
@@ -535,6 +544,13 @@ public sealed class HubHostWorker(
                 state, observed.Value, nowMs, _config.ReclaimTimeoutSeconds);
             if (next != state)
             {
+                if (state.Status == KernelDeviceStatus.Active && next.Status != KernelDeviceStatus.Active)
+                {
+                    double sessionMs = Math.Max(0.0, nowMs - state.StateEnteredMonotonicMs);
+                    string sessionOutcome = next.Status == KernelDeviceStatus.Available ? "released" : "kernel_error";
+                    _telemetry?.RecordHubSessionDuration(sessionOutcome, sessionMs);
+                }
+
                 if (state.Status == KernelDeviceStatus.Reclaiming)
                 {
                     double reclaimMs = Math.Max(0.0, nowMs - state.StateEnteredMonotonicMs);

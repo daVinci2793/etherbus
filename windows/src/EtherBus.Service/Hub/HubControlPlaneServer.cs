@@ -185,6 +185,8 @@ public sealed class HubControlPlaneServer(
     internal string DispatchCommandLine(string line, string remoteIp)
     {
         string trimmed = line.Trim();
+        string initialVerb = ExtractSafeControlVerb(trimmed);
+        using var span = _telemetry?.StartControlTlsRpc(initialVerb, ActivityKind.Server);
         HubPairedClientSummary? authenticatedClient = null;
 
         if (trimmed.StartsWith("AUTH ", StringComparison.Ordinal))
@@ -194,6 +196,8 @@ public sealed class HubControlPlaneServer(
             if (spaceIdx <= 0)
             {
                 _telemetry?.RecordControlTlsRequest("inbound", "unauthorized");
+                span?.SetTag("etherbus.outcome", "unauthorized");
+                span?.SetStatus(ActivityStatusCode.Error, "UNAUTHORIZED");
                 EtherBusEventSource.Log.SecurityRejection("tls-control-server", "malformed_auth");
                 return JsonSerializer.Serialize(new { status = "UNAUTHORIZED" });
             }
@@ -203,6 +207,8 @@ public sealed class HubControlPlaneServer(
             if (authenticatedClient is null)
             {
                 _telemetry?.RecordControlTlsRequest("inbound", "unauthorized");
+                span?.SetTag("etherbus.outcome", "unauthorized");
+                span?.SetStatus(ActivityStatusCode.Error, "UNAUTHORIZED");
                 EtherBusEventSource.Log.SecurityRejection("tls-control-server", "invalid_token");
                 EtherBusLog.HubControlUnauthorizedRequest(_logger, remoteIp);
                 return JsonSerializer.Serialize(new { status = "UNAUTHORIZED" });
@@ -210,11 +216,6 @@ public sealed class HubControlPlaneServer(
 
             trimmed = rest[(spaceIdx + 1)..].Trim();
         }
-
-        string verb = trimmed.StartsWith("PAIR ", StringComparison.Ordinal) ? "PAIR"
-            : trimmed is "VERIFY" or "UNPAIR" or "LIST" or "METRICS" ? trimmed
-            : "OTHER";
-        using var span = _telemetry?.StartControlTlsRpc(verb, ActivityKind.Server);
 
         if (trimmed.StartsWith("PAIR ", StringComparison.Ordinal))
         {
@@ -224,6 +225,7 @@ public sealed class HubControlPlaneServer(
             span?.SetTag("etherbus.outcome", pairOk ? "ok" : "unauthorized");
             if (!pairOk)
             {
+                span?.SetStatus(ActivityStatusCode.Error, "PAIR_DENIED");
                 EtherBusEventSource.Log.SecurityRejection("tls-control-server", "pair_denied");
             }
             return pairResp;
@@ -233,6 +235,7 @@ public sealed class HubControlPlaneServer(
         {
             _telemetry?.RecordControlTlsRequest("inbound", "unauthorized");
             span?.SetTag("etherbus.outcome", "unauthorized");
+            span?.SetStatus(ActivityStatusCode.Error, "UNAUTHORIZED");
             EtherBusEventSource.Log.SecurityRejection("tls-control-server", "missing_auth");
             EtherBusLog.HubControlUnauthenticatedCommand(_logger, remoteIp);
             return JsonSerializer.Serialize(new { status = "UNAUTHORIZED" });
@@ -299,7 +302,30 @@ public sealed class HubControlPlaneServer(
 
         _telemetry?.RecordControlTlsRequest("inbound", "error");
         span?.SetTag("etherbus.outcome", "error");
+        span?.SetStatus(ActivityStatusCode.Error, "UNSUPPORTED_COMMAND");
         return JsonSerializer.Serialize(new { status = "UNSUPPORTED_COMMAND", message = "Unsupported hub control command." });
+    }
+
+    private static string ExtractSafeControlVerb(string trimmed)
+    {
+        string body = trimmed;
+        if (body.StartsWith("AUTH ", StringComparison.Ordinal))
+        {
+            string rest = body["AUTH ".Length..];
+            int spaceIdx = rest.IndexOf(' ');
+            if (spaceIdx <= 0)
+            {
+                return "AUTH";
+            }
+            body = rest[(spaceIdx + 1)..].Trim();
+        }
+
+        if (body.StartsWith("PAIR ", StringComparison.Ordinal))
+        {
+            return "PAIR";
+        }
+
+        return body is "VERIFY" or "UNPAIR" or "LIST" or "METRICS" ? body : "OTHER";
     }
 
     private string HandlePair(string jsonPayload, string remoteIp)

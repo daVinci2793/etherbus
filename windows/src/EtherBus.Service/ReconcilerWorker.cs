@@ -49,7 +49,6 @@ public sealed class ReconcilerWorker(
 
     private async Task ReconcileOnceAsync(CancellationToken ct)
     {
-        using var tickSpan = _telemetry?.StartReconcilerTick();
         var snap = _ipcServer.BuildSnapshot();
         var cfg = snap.Config ?? new ServiceConfig();
 
@@ -77,12 +76,13 @@ public sealed class ReconcilerWorker(
         var livePorts = await _backend.ListAttachedPortsAsync(ct).ConfigureAwait(false);
         if (!livePorts.IsSuccess)
         {
-            tickSpan?.SetTag("etherbus.outcome", "port_list_error");
+            using var errSpan = _telemetry?.StartReconcilerTick();
+            errSpan?.SetTag("etherbus.outcome", "port_list_error");
+            errSpan?.SetStatus(ActivityStatusCode.Error, livePorts.ErrorCode);
             EtherBusLog.ReconcilerPortSnapshotUnknown(_logger, livePorts.ErrorCode, livePorts.ErrorMessage);
             return;
         }
-        tickSpan?.SetTag("etherbus.attached_count", livePorts.Value!.Count);
-        tickSpan?.SetTag("etherbus.outcome", "ok");
+
         var updatedSnap = _ipcServer.BuildSnapshot();
         var plan = DeviceLifecycleEngine.Reconcile(
             livePorts.Value!,
@@ -90,6 +90,14 @@ public sealed class ReconcilerWorker(
             isStreamActive: updatedSnap.IsStreamActive,
             isPowerSuspended: updatedSnap.IsPowerSuspended && cfg.AutoDetachOnSleep,
             persistentGamepadSlots: cfg.GamepadSlots);
+
+        // Emit a trace span only when the tick actually performs attach/detach work so idle polls never flood Tempo.
+        using var tickSpan = (plan.PortsToDetach.Count > 0 || plan.FavoritesToAttach.Count > 0)
+            ? _telemetry?.StartReconcilerTick()
+            : null;
+        tickSpan?.SetTag("etherbus.attached_count", livePorts.Value!.Count);
+        tickSpan?.SetTag("etherbus.detached_count", plan.PortsToDetach.Count);
+        tickSpan?.SetTag("etherbus.outcome", "ok");
 
         foreach (int port in plan.PortsToDetach)
         {

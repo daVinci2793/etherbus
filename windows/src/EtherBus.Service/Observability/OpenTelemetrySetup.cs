@@ -69,6 +69,14 @@ public static class OpenTelemetrySetup
                 }))
             .WithMetrics(metrics => metrics
                 .AddMeter(TelemetryConstants.MeterName)
+                .AddView(instrument =>
+                    string.Equals(instrument.Meter.Name, TelemetryConstants.MeterName, StringComparison.Ordinal) &&
+                    instrument.Name.EndsWith(".duration", StringComparison.Ordinal)
+                        ? new ExplicitBucketHistogramConfiguration
+                        {
+                            Boundaries = TelemetryConstants.DefaultHistogramBucketsMs
+                        }
+                        : null)
                 .AddOtlpExporter((options, readerOptions) =>
                 {
                     options.Endpoint = metricsEndpoint;

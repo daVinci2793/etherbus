@@ -11,7 +11,7 @@ All metric names follow OpenTelemetry dot-separated lowercase naming (`etherbus.
 ### Virtual Gamepad & UDP 3245 (`GamepadSlotWorker`, `RumbleDispatcher`)
 
 | Metric Name | Instrument | Unit | Bounded Tags | Description |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `etherbus.gamepad.packets` | `Counter<long>` | `{packet}` | `outcome` (`accepted`, `invalid_hmac`, `replay`, `malformed`, `unmapped_slot`) | Inbound UDP 3245 gamepad frames by disposition |
 | `etherbus.gamepad.deadman_triggers` | `Counter<long>` | `{trigger}` | `slot` (`1`..`4`) | 100 ms dead-man neutralizations triggered per virtual slot |
 | `etherbus.gamepad.rumble_packets` | `Counter<long>` | `{packet}` | `outcome` (`sent`, `coalesced`, `send_error`) | Reverse force-feedback rumble packet outcomes |
@@ -21,11 +21,12 @@ All metric names follow OpenTelemetry dot-separated lowercase naming (`etherbus.
 ### Linux USB/IP Host & Netlink (`HubHostWorker`, `LinuxUsbIpHostListener`, `LinuxUsbUeventMonitor`)
 
 | Metric Name | Instrument | Unit | Bounded Tags | Description |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `etherbus.hub.devices_bound` | `ObservableGauge<int>` | `{device}` | none | Physical USB devices currently bound to `usbip-host` |
 | `etherbus.hub.sessions_active` | `ObservableGauge<int>` | `{session}` | none | Active USB/IP client attachments (`usbip_status = 2`) |
 | `etherbus.hub.attaches` | `Counter<long>` | `{attach}` | `outcome` (`ok`, `not_exported`, `device_gone`, `policy_denied`, `handoff_failed`, `protocol_error`) | Incoming TCP 3240 `OP_REQ_IMPORT` handoff outcomes |
 | `etherbus.hub.attach.duration` | `Histogram<double>` | `ms` | `outcome` (`ok`, `error`) | Time from `OP_REQ_IMPORT` accept to `usbip_sockfd` kernel handoff completion |
+| `etherbus.hub.session.duration` | `Histogram<double>` | `ms` | `outcome` (`released`, `kernel_error`) | Lifetime of an active USB/IP client session from attach until release or kernel error |
 | `etherbus.hub.reclaim.duration` | `Histogram<double>` | `ms` | `outcome` (`available`, `timeout_quarantined`, `kernel_error`) | Time spent reclaiming a device back to `usbip_status = 1` |
 | `etherbus.hub.quarantines` | `Counter<long>` | `{quarantine}` | `reason` (`startup_error`, `kernel_error`, `reclaim_timeout`) | Devices entering `KernelDeviceStatus.Error` quarantine (both startup and live reclaim) |
 | `etherbus.hub.hotplug.reconcile.duration` | `Histogram<double>` | `ms` | `trigger` (`netlink`, `periodic`, `reload`) | Duration of each sysfs discovery and policy reconcile pass |
@@ -35,7 +36,7 @@ All metric names follow OpenTelemetry dot-separated lowercase naming (`etherbus.
 ### Local IPC, USB/IP Client & TLS Control (`NamedPipeIpcServer`, `HubControlPlaneServer`, `RemoteControlClient`, `UsbIpBackend`)
 
 | Metric Name | Instrument | Unit | Bounded Tags | Description |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | `etherbus.ipc.requests` | `Counter<long>` | `{request}` | `command` (known `IpcCommands`), `outcome` (`ok`, `auth_denied`, `protocol_mismatch`, `error`) | Local Named Pipe / UDS control requests |
 | `etherbus.ipc.request.duration` | `Histogram<double>` | `ms` | `command` | Local IPC request execution latency |
 | `etherbus.control.tls.requests` | `Counter<long>` | `{request}` | `direction` (`inbound`, `outbound`), `outcome` (`ok`, `unauthorized`, `identity_changed`, `timeout`, `error`) | Authenticated TCP 3246 TLS control RPCs |
@@ -48,7 +49,7 @@ All metric names follow OpenTelemetry dot-separated lowercase naming (`etherbus.
 All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` values are validated via `CorrelationIdPolicy` before attaching to spans or log scopes; raw `bus_id` values are omitted from exported trace attributes by default (retained only in local structured logs after `ValidateBusId`). Cross-node spans propagate optionally over authenticated TLS `3246` in Phase 2 (`TRACE <traceparent>` for compatible peers); fixed USB/IP TCP `3240` frames carry no trace context and produce independent server/client spans linked by session metadata.
 
 | Span Name | Kind | Key Bounded Attributes | Parent / Trigger |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `etherbus.ipc.dispatch` | `Server` | `etherbus.ipc.command` (allowlisted or `"unknown"`), `etherbus.correlation_id`, `etherbus.outcome` | Inbound Named Pipe / UDS IPC frame |
 | `etherbus.control.tls.rpc` | `Client` / `Server` | `etherbus.control.verb`, `etherbus.outcome` | Outbound `RemoteControlClient.SendAsync` or inbound `HubControlPlaneServer` |
 | `etherbus.usbip.client.op` | `Client` | `etherbus.usbip.op`, `etherbus.outcome` | `UsbIpBackend` attach/detach/query |
@@ -62,7 +63,7 @@ All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` 
 ## 3. Structured Log Event ID Ranges (`[LoggerMessage]`)
 
 | Range | Subsystem | Default Windows EventLog Level |
-|---|---|---|
+| --- | --- | --- |
 | `1000`..`1999` | Service lifecycle, startup/shutdown, OS power suspend/resume, state migration | `Information` (milestones), `Warning`/`Error` (faults) |
 | `2000`..`2999` | Local IPC transport, `SO_PEERCRED`/ACL denials, TLS 3246 auth & pairing | `Information` (pairing/reload), `Warning` (auth denials) |
 | `3000`..`3999` | USB/IP client attach/detach, reconciler, driver health | `Information` (attach/detach), `Warning`/`Error` (faults) |
@@ -74,11 +75,13 @@ All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` 
 ## 4. Windows Event Log & Native ETW Contract
 
 ### Windows Event Log (Windows Service Mode Only)
+
 - **LogName**: `"Application"`
 - **SourceName**: `"EtherBusService"` (registered during privileged `WindowsInstallation.InstallOrRepair`; skipped cleanly in `--ephemeral` and `--console` modes so non-elevated runs never throw `SecurityException`).
 - **EventLog Provider Filter**: `EtherBus.* = Information`, `Microsoft.* = Warning`, `Default = Warning`.
 
 ### Native ETW / EventPipe Providers
+
 1. **`EtherBus-Service`** (custom `EtherBusEventSource`; explicit `[Event(id)]` / `WriteEvent(id, ...)` parity, `[NonEvent]` helpers, verified with `ThrowOnEventWriteErrors` in unit tests):
    - `EventId 1` (`ServiceLifecycle`, `Informational`): `(string stage, string mode)`
    - `EventId 2` (`IpcCommandCompleted`, `Informational`): `(string correlationId, string command, bool ok, double durationMs)`
@@ -97,6 +100,7 @@ All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` 
 - **IPC Command**: `GET_METRICS` (read-only; permitted for non-root `etherbus` group and `INTERACTIVE` desktop users; `IpcPeerIdentity.RequiresAdmin("GET_METRICS") == false`).
 - **CLI Command**: `etherbus-cli metrics [--json]`
 - **JSON Response Payload** (`IpcResponse.Payload` serialized from `LocalMetricsSnapshot`, `MaxSeries = 512`, explicit `truncated` flag and fixed histogram buckets):
+
   ```json
   {
     "capturedAtUtc": "2026-12-16T20:00:00Z",
@@ -130,6 +134,7 @@ All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` 
 ## 6. Opt-In External Export & Remote Host Counter Contract (Phase 2)
 
 ### Opt-In OTLP Configuration (Fail-Closed)
+
 - **Activation**: Inactive unless administrator-owned `telemetry.json` (`/etc/etherbus/telemetry.json` or `%ProgramData%\EtherBus\telemetry.json`) sets `"enabled": true` AND specifies a validated `"otlpEndpoint"`. Inherited process environment variables (`OTEL_EXPORTER_OTLP_*`) never activate export on their own and cannot override validated per-signal endpoints.
 - **Validation**: Rejects non-HTTP(S) schemes and any URI containing embedded credentials (`user:pass@host`); warns on non-loopback plaintext `http://`. Never logs exporter headers or secret-bearing query strings.
 - **Per-Signal Transport & Shutdown Budget**:
@@ -139,9 +144,12 @@ All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` 
   - Total shutdown flush capped at `2000 ms` (well within the 5-second stop SLA), dropping pending batches cleanly on timeout.
 
 ### Authenticated Remote Host Counters (TCP 3246)
+
 - **Request**: `AUTH <token> METRICS\n`
 - **Response** (`<= 4 KB`, single-line JSON; platform-unavailable fields omitted/`null` rather than zero):
+
   ```json
   {"status":"OK","platform":"android","uptimeSeconds":3600,"activeSessions":1,"exportedDevices":2,"gamepadPacketsSent":88000,"rumblePacketsHandled":140,"authRejections":0,"usbUrbErrors":0}
   ```
+
 - **Backward Compatibility & Auth Preservation**: `RemoteControlClient` preserves distinct wire error statuses (`UNAUTHORIZED` always triggers credential cleanup; only `UNSUPPORTED_COMMAND` or legacy Android `ERROR` on the `METRICS` probe maps to `REMOTE_METRICS_UNSUPPORTED`). `RemoteControlClient` emits optional `TRACE <traceparent>` prefixes only to peers confirmed to support them (keeping legacy Android hosts 100% compatible).
