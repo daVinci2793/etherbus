@@ -146,6 +146,12 @@ if (OperatingSystem.IsWindows())
 
 builder.Services.AddSingleton<LocalMetricsCollector>();
 builder.Services.AddSingleton<EtherBusTelemetry>();
+
+var telemetryConfigResult = TelemetryConfigLoader.LoadValidatedConfig(isEphemeral: isEphemeral);
+bool otlpExportActive = telemetryConfigResult.Config.IsSuccess &&
+    telemetryConfigResult.Config.Value!.Enabled &&
+    OpenTelemetrySetup.ConfigureOptIn(builder, telemetryConfigResult.Config.Value!);
+builder.Services.AddSingleton(new TelemetryRuntimeState(otlpExportActive));
 builder.Services.AddSingleton(new ServiceRunOptions(isEphemeral, parentPid, parentStartTicks, shutdownEvent));
 builder.Services.AddSingleton<ServiceStateStore>();
 builder.Services.AddSingleton<ControlCredentialStore>();
@@ -192,6 +198,22 @@ if (!logOptionsResult.IsSuccess)
         host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EtherBus.Service.Startup"),
         logOptionsResult.ErrorCode,
         logOptionsResult.ErrorMessage);
+}
+
+if (!telemetryConfigResult.Config.IsSuccess)
+{
+    EtherBusLog.InvalidRuntimeLogConfig(
+        host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EtherBus.Service.Startup"),
+        telemetryConfigResult.Config.ErrorCode,
+        telemetryConfigResult.Config.ErrorMessage);
+}
+else if (telemetryConfigResult.Warnings.Count > 0)
+{
+    var startupLogger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EtherBus.Service.Startup");
+    foreach (string warning in telemetryConfigResult.Warnings)
+    {
+        EtherBusLog.InvalidRuntimeLogConfig(startupLogger, "OTLP_CONFIG_WARNING", warning);
+    }
 }
 
 string runMode = isEphemeral ? "ephemeral" : isConsole ? "console" : runningAsWindowsService ? "windows-service" : "daemon";

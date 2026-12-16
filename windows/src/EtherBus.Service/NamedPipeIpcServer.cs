@@ -24,6 +24,7 @@ public sealed class NamedPipeIpcServer
     private readonly Hub.HubHostWorker? _hubWorker;
     private readonly EtherBusTelemetry? _telemetry;
     private readonly LocalMetricsCollector? _metricsCollector;
+    private readonly TelemetryRuntimeState _telemetryState;
     private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
 
     public NamedPipeIpcServer(
@@ -37,7 +38,8 @@ public sealed class NamedPipeIpcServer
         ControlCredentialStore? credentials = null,
         Hub.HubHostWorker? hubWorker = null,
         EtherBusTelemetry? telemetry = null,
-        LocalMetricsCollector? metricsCollector = null)
+        LocalMetricsCollector? metricsCollector = null,
+        TelemetryRuntimeState? telemetryState = null)
     {
         _logger = logger;
         _backend = backend;
@@ -52,6 +54,7 @@ public sealed class NamedPipeIpcServer
         _hubWorker = hubWorker;
         _telemetry = telemetry;
         _metricsCollector = metricsCollector;
+        _telemetryState = telemetryState ?? new TelemetryRuntimeState(OtlpExportActive: false);
     }
 
     public void SetPowerSuspended(bool suspended) => _snapshotStore.SetPowerSuspended(suspended);
@@ -150,9 +153,23 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.GetMetrics:
                     {
                         var snapshot = _metricsCollector is not null
-                            ? _metricsCollector.CaptureSnapshot(otlpExportActive: false)
-                            : new LocalMetricsSnapshot(DateTimeOffset.UtcNow, 0, false, false, [], [], []);
+                            ? _metricsCollector.CaptureSnapshot(otlpExportActive: _telemetryState.OtlpExportActive)
+                            : new LocalMetricsSnapshot(DateTimeOffset.UtcNow, 0, _telemetryState.OtlpExportActive, false, [], [], []);
                         return Ok(req.RequestId, snapshot);
+                    }
+
+                case IpcCommands.QueryRemoteMetrics:
+                    {
+                        var payload = Deserialize<QueryHostPayload>(req.PayloadJson);
+                        if (payload is null)
+                        {
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "QueryRemoteMetrics payload is required.");
+                        }
+
+                        var metricsRes = await _controlClient.QueryMetricsAsync(payload.ServerIp, ct).ConfigureAwait(false);
+                        return metricsRes.IsSuccess
+                            ? Ok(req.RequestId, metricsRes.Value!)
+                            : Fail(req.RequestId, metricsRes.ErrorCode, metricsRes.ErrorMessage);
                     }
 
                 case IpcCommands.GetHealth:
