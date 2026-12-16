@@ -24,29 +24,45 @@ public static class StreamDetection
             StringComparer.OrdinalIgnoreCase);
 
         if (names.Contains("streaming_client"))
+        {
             return "steam_remote_play";
+        }
 
         string? daemon = null;
         if (names.Contains("vibepollo") || names.Contains("vibepollosvc"))
+        {
             daemon = "vibepollo";
+        }
         else if (names.Contains("apollo") || names.Contains("apollosvc"))
+        {
             daemon = "apollo";
+        }
         else if (names.Contains("vibeshine"))
+        {
             daemon = "vibeshine";
+        }
         else if (names.Contains("sunshine") || names.Contains("sunshinesvc"))
+        {
             daemon = "sunshine";
+        }
 
-        var udpSet = activeLocalUdpPorts as HashSet<int> ?? new HashSet<int>(activeLocalUdpPorts);
+        var udpSet = activeLocalUdpPorts as HashSet<int> ?? [.. activeLocalUdpPorts];
         int matchedPorts = ComputeGameStreamUdpPorts(gameStreamBasePort).Count(udpSet.Contains);
 
         if (daemon is not null && matchedPorts >= 1)
+        {
             return daemon;
+        }
 
         if (daemon is null && matchedPorts >= 2)
+        {
             return "sunshine";
+        }
 
         if (names.Contains("parsec"))
+        {
             return "parsec";
+        }
 
         return null;
     }

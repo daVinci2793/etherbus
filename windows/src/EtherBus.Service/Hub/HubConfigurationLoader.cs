@@ -1,6 +1,5 @@
 using System.Text.Json;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service.Hub;
 
@@ -26,9 +25,11 @@ public sealed class HubConfigurationLoader(ILogger<HubConfigurationLoader> logge
 
     public static string ResolveDefaultPath()
     {
-        var envOverride = Environment.GetEnvironmentVariable("ETHERBUS_HUB_CONFIG");
+        string? envOverride = Environment.GetEnvironmentVariable("ETHERBUS_HUB_CONFIG");
         if (!string.IsNullOrWhiteSpace(envOverride))
+        {
             return envOverride;
+        }
 
         return OperatingSystem.IsLinux()
             ? DefaultLinuxConfigPath
@@ -49,28 +50,39 @@ public sealed class HubConfigurationLoader(ILogger<HubConfigurationLoader> logge
             }
 
             if (info.Attributes.HasFlag(FileAttributes.Directory) || info.Attributes.HasFlag(FileAttributes.Device))
+            {
                 return Result<HubConfiguration>.Fail("HUB_CONFIG_NOT_REGULAR_FILE", $"Hub configuration '{path}' must be a regular file.");
+            }
 
             if (info.Length > MaxConfigBytes)
+            {
                 return Result<HubConfiguration>.Fail("HUB_CONFIG_TOO_LARGE", $"Hub configuration '{path}' exceeds {MaxConfigBytes} bytes.");
+            }
 
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, FileOptions.SequentialScan);
             if (!stream.CanSeek)
+            {
                 return Result<HubConfiguration>.Fail("HUB_CONFIG_NOT_REGULAR_FILE", $"Hub configuration '{path}' must be a seekable regular file (FIFOs and pipes are rejected).");
+            }
 
-            var buffer = new byte[MaxConfigBytes + 1];
+            byte[] buffer = new byte[MaxConfigBytes + 1];
             int total = 0;
             while (total < buffer.Length)
             {
                 int read = stream.Read(buffer, total, buffer.Length - total);
                 if (read == 0)
+                {
                     break;
+                }
+
                 total += read;
             }
             if (total > MaxConfigBytes)
+            {
                 return Result<HubConfiguration>.Fail("HUB_CONFIG_TOO_LARGE", $"Hub configuration '{path}' exceeds {MaxConfigBytes} bytes.");
+            }
 
-            var json = System.Text.Encoding.UTF8.GetString(buffer, 0, total);
+            string json = System.Text.Encoding.UTF8.GetString(buffer, 0, total);
             var parsed = JsonSerializer.Deserialize<HubConfiguration>(json, JsonOptions);
             var validated = HubConfigValidator.Validate(parsed);
             if (!validated.IsSuccess)

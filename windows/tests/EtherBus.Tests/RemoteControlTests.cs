@@ -33,7 +33,7 @@ public sealed class RemoteControlTests
         Assert.Equal(0, host.RequestCount);
 
         Assert.True((await host.Pair()).IsSuccess);
-        var publicState = JsonSerializer.Serialize(host.Store.List().Value, IpcFraming.JsonOptions);
+        string publicState = JsonSerializer.Serialize(host.Store.List().Value, IpcFraming.JsonOptions);
         Assert.False(publicState.Contains(host.Token, StringComparison.Ordinal));
         Assert.False(host.State.Load().Value!.ToString().Contains(host.Token, StringComparison.Ordinal));
         Assert.True((await host.Client.SendAsync("127.0.0.1", _ => "SET_POLICY 1234:abcd always", CancellationToken.None)).IsSuccess);
@@ -51,7 +51,7 @@ public sealed class RemoteControlTests
         var changed = await host.Client.SendAsync("127.0.0.1", _ => "UNPAIR", CancellationToken.None);
         Assert.Equal("HOST_IDENTITY_CHANGED", changed.ErrorCode);
         Assert.Equal(0, host.RequestCount);
-        var path = Path.Combine(Path.GetDirectoryName(host.State.StatePath)!, "controllers.json");
+        string path = Path.Combine(Path.GetDirectoryName(host.State.StatePath)!, "controllers.json");
         await File.WriteAllTextAsync(path, "{");
         var corrupt = await host.Client.SendAsync("127.0.0.1", _ => "UNPAIR", CancellationToken.None);
         Assert.Equal("PAIRING_STORE_ERROR", corrupt.ErrorCode);
@@ -66,26 +66,29 @@ public sealed class RemoteControlTests
         await using var host = new TlsHost();
         Assert.True((await host.Pair()).IsSuccess);
         var slots = new[] { new GamepadSlotConfig(1, "Player 1", BoundHostIp: "127.0.0.1", BoundHardwareId: "045e:028e") };
-        var masterBefore = GamepadSlotWorker.LoadOrCreateSharedKey(host.State.StatePath);
+        byte[] masterBefore = GamepadSlotWorker.LoadOrCreateSharedKey(host.State.StatePath);
         await using (var backend = new NullVirtualGamepadBackend())
         using (var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client))
         {
             Assert.True((await worker.ConfigureSlotsAsync(slots, CancellationToken.None)).IsSuccess);
-            var firstKey = host.ProvisionedKeys.Last();
+            byte[] firstKey = host.ProvisionedKeys.Last();
             var replay = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 7, 1, GamepadInputState.Neutral), firstKey);
-            Assert.True(worker.DecodeAuthenticatedFrame(replay.Value!).IsSuccess);
+            Assert.True(worker.DecodeAuthenticatedFrame(replay.Value).IsSuccess);
             Assert.True((await worker.ConfigureSlotsAsync(slots, CancellationToken.None)).IsSuccess);
-            Assert.False(worker.DecodeAuthenticatedFrame(replay.Value!).IsSuccess);
+            Assert.False(worker.DecodeAuthenticatedFrame(replay.Value).IsSuccess);
         }
         await using (var backend = new NullVirtualGamepadBackend())
         using (var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client))
+        {
             Assert.True((await worker.ConfigureSlotsAsync(slots, CancellationToken.None)).IsSuccess);
-        var keys = host.ProvisionedKeys.ToArray();
+        }
+
+        byte[][] keys = [.. host.ProvisionedKeys];
         Assert.Equal(3, keys.Length);
         var frame = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 7, 1, GamepadInputState.Neutral), keys[0]);
-        Assert.True(GamepadUdpCodec.DecodeInputFrame(frame.Value!, keys[0]).IsSuccess);
-        Assert.False(GamepadUdpCodec.DecodeInputFrame(frame.Value!, keys[1]).IsSuccess);
-        Assert.False(GamepadUdpCodec.DecodeInputFrame(frame.Value!, keys[2]).IsSuccess);
+        Assert.True(GamepadUdpCodec.DecodeInputFrame(frame.Value, keys[0]).IsSuccess);
+        Assert.False(GamepadUdpCodec.DecodeInputFrame(frame.Value, keys[1]).IsSuccess);
+        Assert.False(GamepadUdpCodec.DecodeInputFrame(frame.Value, keys[2]).IsSuccess);
         Assert.True(masterBefore.SequenceEqual(GamepadSlotWorker.LoadOrCreateSharedKey(host.State.StatePath)));
     }
 
@@ -99,8 +102,8 @@ public sealed class RemoteControlTests
         using var worker = new GamepadSlotWorker(NullLogger<GamepadSlotWorker>.Instance, host.State, backend, host.Client, clock);
         Assert.True((await worker.ConfigureSlotsAsync(
             [new(1, "Player", BoundHostIp: "127.0.0.1", BoundHardwareId: "045e:028e")], CancellationToken.None)).IsSuccess);
-        var key = host.ProvisionedKeys.Last();
-        var packet = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 9, 1, GamepadInputState.Neutral), key).Value!;
+        byte[] key = host.ProvisionedKeys.Last();
+        byte[] packet = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 9, 1, GamepadInputState.Neutral), key).Value!;
         Assert.True(worker.DecodeAuthenticatedFrame(packet).IsSuccess);
         clock.Timestamp = 35_001;
         Assert.Equal("LEASE_REQUIRED", worker.DecodeAuthenticatedFrame(packet).ErrorCode);
@@ -136,9 +139,9 @@ public sealed class RemoteControlTests
         ], CancellationToken.None);
         Assert.True(configured.IsSuccess);
         Assert.All(configured.Value!.Hosts!, h => Assert.Null(h.ErrorCode));
-        var key = first.ProvisionedKeys.Last();
-        var own = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 4, 1, GamepadInputState.Neutral), key).Value!;
-        var other = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 2, 4, 1, GamepadInputState.Neutral), key).Value!;
+        byte[] key = first.ProvisionedKeys.Last();
+        byte[] own = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 4, 1, GamepadInputState.Neutral), key).Value!;
+        byte[] other = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 2, 4, 1, GamepadInputState.Neutral), key).Value!;
         Assert.True(worker.DecodeAuthenticatedFrame(own).IsSuccess);
         Assert.Equal("AUTH_FAILED", worker.DecodeAuthenticatedFrame(other).ErrorCode);
     }
@@ -147,9 +150,9 @@ public sealed class RemoteControlTests
     public async Task TryAddHostAlias_DoesNotResurrectForgottenCredential_OrOverwriteRotatedToken()
     {
         await using var host = new TlsHost();
-        var originalToken = new string('a', 32);
-        var rotatedToken = new string('b', 32);
-        var clientId = Guid.NewGuid().ToString();
+        string originalToken = new string('a', 32);
+        string rotatedToken = new string('b', 32);
+        string clientId = Guid.NewGuid().ToString();
 
         // Save initial credential, then forget it; late alias write must no-op without resurrection.
         Assert.True(host.Store.Save(new(host.Fingerprint, clientId, originalToken, [], DateTimeOffset.UtcNow), "127.0.0.1").IsSuccess);
@@ -202,9 +205,9 @@ public sealed class RemoteControlTests
         Assert.Single(host.ProvisionedBindings);
         Assert.Equal([1, 2], host.ProvisionedBindings.Single());
 
-        var sharedKey = host.ProvisionedKeys.Single();
-        var frame1 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 11, 1, GamepadInputState.Neutral), sharedKey).Value!;
-        var frame2 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 2, 12, 1, GamepadInputState.Neutral), sharedKey).Value!;
+        byte[] sharedKey = host.ProvisionedKeys.Single();
+        byte[] frame1 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 1, 11, 1, GamepadInputState.Neutral), sharedKey).Value!;
+        byte[] frame2 = GamepadUdpCodec.EncodeInputFrame(new(GamepadUdpMessageType.State, 2, 12, 1, GamepadInputState.Neutral), sharedKey).Value!;
         Assert.True(worker.DecodeAuthenticatedFrame(frame1).IsSuccess);
         Assert.True(worker.DecodeAuthenticatedFrame(frame2).IsSuccess);
 
@@ -288,7 +291,7 @@ public sealed class RemoteControlTests
             State = new(NullLogger<ServiceStateStore>.Instance, Path.Combine(_directory.FullName, "state.json"));
             Store = sharedStore ?? new(State);
             _listener.Start();
-            var boundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            int boundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
             if (address is null && Socket.OSSupportsIPv6)
             {
                 // Also bind IPv6 loopback on the same port so Windows "localhost" (::1-first) never burns SYN retries.
@@ -327,25 +330,32 @@ public sealed class RemoteControlTests
                             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                         }, _stop.Token);
                         using var reader = new StreamReader(tls, leaveOpen: true);
-                        var line = await reader.ReadLineAsync(_stop.Token);
-                        if (line is null) continue;
+                        string? line = await reader.ReadLineAsync(_stop.Token);
+                        if (line is null)
+                        {
+                            continue;
+                        }
+
                         Interlocked.Increment(ref _requests);
                         string response;
-                        var command = line.StartsWith("AUTH ", StringComparison.Ordinal) ? line.Split(' ', 3)[2] : line;
+                        string command = line.StartsWith("AUTH ", StringComparison.Ordinal) ? line.Split(' ', 3)[2] : line;
                         if (command.StartsWith("PAIR ", StringComparison.Ordinal))
+                        {
                             response = JsonSerializer.Serialize(new { status = "OK", serverId = Fingerprint, clientId = Guid.NewGuid().ToString(), token = Token });
+                        }
                         else if (Revoked || !line.StartsWith($"AUTH {Token} ", StringComparison.Ordinal))
+                        {
                             response = "{\"status\":\"UNAUTHORIZED\"}";
+                        }
                         else
                         {
                             if (command.StartsWith("SET_GAMEPAD_SLOTS ", StringComparison.Ordinal))
                             {
                                 using var json = JsonDocument.Parse(command["SET_GAMEPAD_SLOTS ".Length..]);
                                 ProvisionedKeys.Enqueue(Convert.FromBase64String(json.RootElement.GetProperty("keyBase64").GetString()!));
-                                var slotIndices = json.RootElement.GetProperty("bindings")
+                                int[] slotIndices = [.. json.RootElement.GetProperty("bindings")
                                     .EnumerateArray()
-                                    .Select(b => b.GetProperty("slotIndex").GetInt32())
-                                    .ToArray();
+                                    .Select(b => b.GetProperty("slotIndex").GetInt32())];
                                 ProvisionedBindings.Enqueue(slotIndices);
                             }
                             response = "{\"status\":\"OK\"}";

@@ -30,32 +30,44 @@ public static class HubPolicyEngine
         ArgumentNullException.ThrowIfNull(rules);
 
         if (device.IsImportedVirtualDevice)
+        {
             return new HubPolicyEvaluation(device, HubPolicyOutcome.ExcludedInvariant, null,
                 "Excluded unconditionally: device originates from local vhci_hcd virtual import.");
+        }
 
         if (device.IsRootHub || device.DeviceClass == PhysicalUsbDevice.UsbClassHub)
+        {
             return new HubPolicyEvaluation(device, HubPolicyOutcome.ExcludedInvariant, null,
                 "Excluded unconditionally: USB root hubs and hubs cannot be exported.");
+        }
 
         var matches = new List<AllowlistRule>();
         foreach (var rule in rules)
         {
             if (RuleMatches(device, rule))
+            {
                 matches.Add(rule);
+            }
         }
 
         if (matches.Count == 0)
+        {
             return new HubPolicyEvaluation(device, HubPolicyOutcome.DeniedDefault, null,
                 "Unshared by default: device does not match any explicit allowlist rule.");
+        }
 
         if (matches.Count > 1)
+        {
             return new HubPolicyEvaluation(device, HubPolicyOutcome.DeniedAmbiguous, null,
                 $"Ambiguous policy: device matched {matches.Count} allowlist rules ({string.Join(", ", matches.Select(m => m.Id))}); failing closed.");
+        }
 
         var matched = matches[0];
         if (device.HasMassStorageClass && !matched.AllowMassStorage)
+        {
             return new HubPolicyEvaluation(device, HubPolicyOutcome.DeniedMassStorage, matched,
                 $"Blocked: rule '{matched.Id}' matched a USB Mass Storage (0x08) device without explicit allowMassStorage=true.");
+        }
 
         return new HubPolicyEvaluation(device, HubPolicyOutcome.Allowed, matched,
             $"Allowed by rule '{matched.Id}'.");
@@ -115,7 +127,9 @@ public static class HubPolicyEngine
         if (rule.HardwareId is not null)
         {
             if (!string.Equals(device.HardwareId, rule.HardwareId, StringComparison.OrdinalIgnoreCase))
+            {
                 return false;
+            }
 
             if (rule.SerialNumber is not null &&
                 !string.Equals(device.SerialNumber?.Trim(), rule.SerialNumber, StringComparison.Ordinal))

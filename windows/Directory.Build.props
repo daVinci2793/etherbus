@@ -6,6 +6,7 @@
     <Deterministic>true</Deterministic>
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <Authors>EtherBus Contributors</Authors>
     <Company>EtherBus</Company>
     <Product>EtherBus</Product>

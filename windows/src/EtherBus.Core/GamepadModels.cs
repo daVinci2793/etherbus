@@ -63,36 +63,51 @@ public static partial class GamepadValidation
     public static Result<GamepadSlotConfig> ValidateSlotConfig(GamepadSlotConfig slot)
     {
         if (!Enum.IsDefined(slot.Profile))
+        {
             return Result<GamepadSlotConfig>.Fail("INVALID_PROFILE", "Unknown virtual gamepad profile.");
-        if (slot.SlotIndex is < 1 or > 4)
-            return Result<GamepadSlotConfig>.Fail("INVALID_SLOT_INDEX", $"SlotIndex {slot.SlotIndex} must be between 1 and 4.");
+        }
 
-        var label = slot.Label?.Trim() ?? string.Empty;
+        if (slot.SlotIndex is < 1 or > 4)
+        {
+            return Result<GamepadSlotConfig>.Fail("INVALID_SLOT_INDEX", $"SlotIndex {slot.SlotIndex} must be between 1 and 4.");
+        }
+
+        string label = slot.Label?.Trim() ?? string.Empty;
         if (label.Length is < 1 or > 40)
+        {
             return Result<GamepadSlotConfig>.Fail("INVALID_SLOT_LABEL", "Slot label must be 1 to 40 characters.");
+        }
 
         if (slot.DeadManTimeoutMs is < 200 or > 5000)
+        {
             return Result<GamepadSlotConfig>.Fail("INVALID_DEADMAN_TIMEOUT", $"DeadManTimeoutMs {slot.DeadManTimeoutMs} must be between 200 and 5000.");
+        }
 
         string? normalizedHost = null;
         if (!string.IsNullOrWhiteSpace(slot.BoundHostIp))
         {
             var hostRes = DeviceLifecycleEngine.ValidateHostAddress(slot.BoundHostIp);
             if (!hostRes.IsSuccess)
+            {
                 return Result<GamepadSlotConfig>.Fail(hostRes.ErrorCode, hostRes.ErrorMessage);
+            }
+
             normalizedHost = hostRes.Value;
         }
 
         string? normalizedHwId = null;
         if (!string.IsNullOrWhiteSpace(slot.BoundHardwareId))
         {
-            var trimmedHw = slot.BoundHardwareId.Trim().ToLowerInvariant();
+            string trimmedHw = slot.BoundHardwareId.Trim().ToLowerInvariant();
             if (!HardwareIdRegex().IsMatch(trimmedHw))
+            {
                 return Result<GamepadSlotConfig>.Fail("INVALID_HARDWARE_ID", $"BoundHardwareId '{slot.BoundHardwareId}' must be formatted as vid:pid.");
+            }
+
             normalizedHwId = trimmedHw;
         }
 
-        var normalizedSerial = string.IsNullOrWhiteSpace(slot.BoundSerial) ? null : slot.BoundSerial.Trim();
+        string? normalizedSerial = string.IsNullOrWhiteSpace(slot.BoundSerial) ? null : slot.BoundSerial.Trim();
         return Result<GamepadSlotConfig>.Ok(slot with
         {
             Label = label,

@@ -12,7 +12,11 @@ public partial class MainWindow
     private async Task RefreshGamepadStatusBadgesOnlyAsync()
     {
         var res = await _ipc.GetGamepadSlotsAsync();
-        if (!res.IsSuccess) return;
+        if (!res.IsSuccess)
+        {
+            return;
+        }
+
         _gamepadBackendReady = res.Value!.BackendReady;
         _gamepadBackendSupportsRumble = res.Value.SupportsRumble;
         _lastGamepadStatuses = res.Value.Slots;
@@ -24,7 +28,11 @@ public partial class MainWindow
 
         foreach (var st in res.Value.Slots)
         {
-            if (!_slotStatusPills.TryGetValue(st.Config.SlotIndex, out var ui)) continue;
+            if (!_slotStatusPills.TryGetValue(st.Config.SlotIndex, out var ui))
+            {
+                continue;
+            }
+
             var (text, fg, bgHex) = UiElementFactory.FormatSlotBadge(st, statusOk, statusWarn, fgSecondary);
             ui.Label.Text = text;
             ui.Label.Foreground = fg;
@@ -55,7 +63,7 @@ public partial class MainWindow
         bannerGamepadElevation.Visibility = data.BackendReady ? Visibility.Collapsed : Visibility.Visible;
         txtElevationBannerMsg.Text = data.BackendStatus;
 
-        _committedSlots = data.Slots.Select(s => s.Config).ToList();
+        _committedSlots = [.. data.Slots.Select(s => s.Config)];
         _editableSlots = [.. _committedSlots];
         RenderGamepadSlotEditors(data.Slots);
         UpdateGamepadEditorButtons();
@@ -63,14 +71,14 @@ public partial class MainWindow
 
     private void UpdateGamepadControlStatus(GamepadSlotsResponse data)
     {
-        var backend = data.BackendReady ? "Keep Player 1-4 assignments stable across sleep." : data.BackendStatus;
+        string backend = data.BackendReady ? "Keep Player 1-4 assignments stable across sleep." : data.BackendStatus;
         txtGamepadBackendStatus.Text = string.Join("\n", new[] { backend }
             .Concat((data.Hosts ?? []).Select(h => $"{h.Host}: {h.Message}")));
     }
 
     private void UpdateGamepadEditorButtons()
     {
-        var dirty = !GamepadSlotEditor.AreEquivalent(_editableSlots, _committedSlots);
+        bool dirty = !GamepadSlotEditor.AreEquivalent(_editableSlots, _committedSlots);
         btnAddGamepadSlot.IsEnabled = _gamepadBackendReady && _editableSlots.Count < GamepadSlotEditor.MaxSlots;
         btnAddGamepadSlot.Appearance = !dirty && _editableSlots.Count == 0
             ? ControlAppearance.Primary
@@ -96,9 +104,15 @@ public partial class MainWindow
             .Select(c =>
             {
                 if (!string.IsNullOrWhiteSpace(c.BoundHardwareId) && existingByHw.TryGetValue(c.BoundHardwareId, out var byHw))
+                {
                     return byHw with { Config = c };
+                }
+
                 if (existingByIndex.TryGetValue(c.SlotIndex, out var byIdx))
+                {
                     return byIdx with { Config = c };
+                }
+
                 return new GamepadSlotStatus(c, GamepadSlotState.Idle, SupportsRumble: _gamepadBackendSupportsRumble);
             })
             .ToList();
@@ -109,9 +123,9 @@ public partial class MainWindow
 
     private void BtnAddGamepadSlot_Click(object sender, RoutedEventArgs e)
     {
-        var defaultHost = !string.IsNullOrWhiteSpace(_currentConfig.DefaultHostIp)
+        string? defaultHost = !string.IsNullOrWhiteSpace(_currentConfig.DefaultHostIp)
             ? _currentConfig.DefaultHostIp
-            : _pairedHosts.FirstOrDefault()?.Hosts.FirstOrDefault();
+            : _pairedHosts.Count > 0 && _pairedHosts[0].Hosts.Count > 0 ? _pairedHosts[0].Hosts[0] : null;
         var added = GamepadSlotEditor.AddSlot(_editableSlots, defaultHost);
         if (!added.IsSuccess)
         {
@@ -145,7 +159,11 @@ public partial class MainWindow
     private void MoveEditableSlot(int slotIndex, int delta)
     {
         var moved = GamepadSlotEditor.MoveSlot(_editableSlots, slotIndex, delta);
-        if (!moved.IsSuccess) return;
+        if (!moved.IsSuccess)
+        {
+            return;
+        }
+
         _editableSlots = [.. moved.Value!];
         RenderEditableSlotPreview();
     }
@@ -242,13 +260,17 @@ public partial class MainWindow
                 foreach (var d in h.Devices)
                 {
                     if (!string.IsNullOrWhiteSpace(d.HardwareId) && seenHw.Add(d.HardwareId))
+                    {
                         knownControllers.Add(($"{d.Description} ({d.HardwareId})", d.HardwareId, h.ServerIp));
+                    }
                 }
             }
             foreach (var f in _lastSnapshot.Favorites)
             {
                 if (!string.IsNullOrWhiteSpace(f.HardwareId) && seenHw.Add(f.HardwareId))
+                {
                     knownControllers.Add(($"{f.Description} ({f.HardwareId})", f.HardwareId, f.ServerIp));
+                }
             }
         }
 
@@ -256,10 +278,10 @@ public partial class MainWindow
         {
             int idx = i;
             var cfg = _editableSlots[idx];
-            var slotNumber = cfg.SlotIndex;
+            int slotNumber = cfg.SlotIndex;
             var st = statuses.FirstOrDefault(s => s.Config.SlotIndex == slotNumber);
             var profileInfo = GamepadSlotEditor.DescribeProfile(cfg.Profile, _gamepadBackendSupportsRumble);
-            var rumbleNote = _gamepadBackendSupportsRumble && !profileInfo.SupportsRumble
+            string? rumbleNote = _gamepadBackendSupportsRumble && !profileInfo.SupportsRumble
                 ? profileInfo.CapabilitySummary
                 : null;
 
@@ -280,9 +302,15 @@ public partial class MainWindow
             var (pillText, pillFg, pillBg) = UiElementFactory.FormatSlotBadge(st, statusOk, statusWarn, fgSecondary);
             var statePill = UiElementFactory.MakePill(pillText, pillFg, pillBg);
             if (rumbleNote is not null)
+            {
                 statePill.ToolTip = rumbleNote;
+            }
+
             if (statePill.Child is System.Windows.Controls.TextBlock pillLabel)
+            {
                 _slotStatusPills[slotNumber] = (statePill, pillLabel);
+            }
+
             hdrLeft.Children.Add(statePill);
 
             var hdrNoteBlock = new System.Windows.Controls.TextBlock
@@ -294,8 +322,8 @@ public partial class MainWindow
             };
             void UpdateSlotHeaderNote(VirtualGamepadProfileInfo info)
             {
-                var pNote = _gamepadBackendSupportsRumble && !info.SupportsRumble ? info.CapabilitySummary : null;
-                var combined = string.Join(" · ", new[] { st?.ConflictReason, pNote }.Where(static s => !string.IsNullOrWhiteSpace(s)));
+                string? pNote = _gamepadBackendSupportsRumble && !info.SupportsRumble ? info.CapabilitySummary : null;
+                string combined = string.Join(" · ", new[] { st?.ConflictReason, pNote }.Where(static s => !string.IsNullOrWhiteSpace(s)));
                 hdrNoteBlock.Text = combined;
                 hdrNoteBlock.ToolTip = string.IsNullOrEmpty(combined) ? null : combined;
                 hdrNoteBlock.Foreground = st?.ConflictReason is not null ? statusWarn : fgSecondary;
@@ -390,17 +418,23 @@ public partial class MainWindow
                 ToolTip = "Select a discovered or favorited controller, or type a custom VID:PID (e.g. 2dc8:310b)"
             };
             hwCombo.Items.Add(new ComboBoxItem { Content = "(Unassigned)", Tag = "" });
-            foreach (var kc in knownControllers)
-                hwCombo.Items.Add(new ComboBoxItem { Content = kc.Display, Tag = kc.HardwareId });
+            foreach (var (Display, HardwareId, HostIp) in knownControllers)
+            {
+                hwCombo.Items.Add(new ComboBoxItem { Content = Display, Tag = HardwareId });
+            }
 
             if (!string.IsNullOrWhiteSpace(cfg.BoundHardwareId))
             {
                 var matchingItem = hwCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(ci =>
                     string.Equals(ci.Tag as string, cfg.BoundHardwareId, StringComparison.OrdinalIgnoreCase));
                 if (matchingItem is not null)
+                {
                     hwCombo.SelectedItem = matchingItem;
+                }
                 else
+                {
                     hwCombo.Text = cfg.BoundHardwareId;
+                }
             }
             else
             {
@@ -416,17 +450,17 @@ public partial class MainWindow
                 }
                 else
                 {
-                    var raw = hwCombo.Text?.Trim() ?? "";
+                    string raw = hwCombo.Text?.Trim() ?? "";
                     if (!string.IsNullOrEmpty(raw) && raw != "(Unassigned)")
                     {
-                        var m = Regex.Match(raw, @"([0-9a-fA-F]{4}:[0-9a-fA-F]{4})");
+                        var m = HardwareIdPattern().Match(raw);
                         hw = m.Success ? m.Groups[1].Value.ToLowerInvariant() : raw;
                     }
                 }
-                var hostIp = knownControllers.FirstOrDefault(k => string.Equals(k.HardwareId, hw, StringComparison.OrdinalIgnoreCase)).HostIp
+                string? hostIp = knownControllers.FirstOrDefault(k => string.Equals(k.HardwareId, hw, StringComparison.OrdinalIgnoreCase)).HostIp
                     ?? (!string.IsNullOrWhiteSpace(_currentConfig.DefaultHostIp)
                         ? _currentConfig.DefaultHostIp
-                        : _pairedHosts.FirstOrDefault()?.Hosts.FirstOrDefault());
+                        : _pairedHosts.Count > 0 && _pairedHosts[0].Hosts.Count > 0 ? _pairedHosts[0].Hosts[0] : null);
                 _editableSlots[idx] = _editableSlots[idx] with { BoundHardwareId = hw, BoundHostIp = hostIp };
                 UpdateGamepadEditorButtons();
             }
@@ -456,7 +490,9 @@ public partial class MainWindow
                 };
                 profBox.Items.Add(item);
                 if (p == cfg.Profile)
+                {
                     profBox.SelectedItem = item;
+                }
             }
             profBox.SelectionChanged += (_, _) =>
             {
@@ -504,4 +540,7 @@ public partial class MainWindow
             SetStatus($"Slot save failed: {res.ErrorMessage}");
         }
     }
+
+    [GeneratedRegex(@"([0-9a-fA-F]{4}:[0-9a-fA-F]{4})")]
+    private static partial Regex HardwareIdPattern();
 }

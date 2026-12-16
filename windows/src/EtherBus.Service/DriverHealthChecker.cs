@@ -8,18 +8,22 @@ namespace EtherBus.Service;
 /// </summary>
 public sealed class DriverHealthChecker(TimeProvider? timeProvider = null, Func<DriverStatus>? probe = null)
 {
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly Func<DriverStatus> _probe = probe ?? Probe;
     private DriverStatus? _cached;
     private long _checkedAt;
+    private static readonly string[] UnixUsbIpPaths = ["/usr/sbin/usbip", "/usr/bin/usbip", "/sbin/usbip"];
 
     public DriverStatus Check()
     {
         lock (_gate)
         {
             if (_cached is not null && _time.GetElapsedTime(_checkedAt) < TimeSpan.FromSeconds(10))
+            {
                 return _cached;
+            }
+
             try { _cached = _probe(); }
             catch (Exception ex)
             {
@@ -35,13 +39,13 @@ public sealed class DriverHealthChecker(TimeProvider? timeProvider = null, Func<
     {
         if (OperatingSystem.IsWindowsVersionAtLeast(6))
         {
-            var candidates = new[]
-            {
+            string[] candidates =
+            [
                 Path.Combine(AppContext.BaseDirectory, "usbip.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EtherBus", "usbip.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "usbip-win2", "usbip.exe")
-            };
-            var exe = candidates.FirstOrDefault(File.Exists);
+            ];
+            string? exe = candidates.FirstOrDefault(File.Exists);
             if (exe is null)
             {
                 return new DriverStatus(
@@ -51,7 +55,7 @@ public sealed class DriverHealthChecker(TimeProvider? timeProvider = null, Func<
                     Summary: "usbip-win2 driver binary not found in trusted paths.");
             }
 
-            var ready = WindowsInstallation.HubExists(requireStarted: true);
+            bool ready = WindowsInstallation.HubExists(requireStarted: true);
             return new DriverStatus(
                 IsReady: ready,
                 Platform: "Windows",
@@ -60,8 +64,8 @@ public sealed class DriverHealthChecker(TimeProvider? timeProvider = null, Func<
                     : "USB/IP tools are present, but no healthy started root hub was found. Install or repair the MSI, then check Device Manager.");
         }
 
-        var unixExe = new[] { "/usr/sbin/usbip", "/usr/bin/usbip", "/sbin/usbip" }.FirstOrDefault(File.Exists);
-        var vhciLoaded = Directory.Exists("/sys/module/vhci_hcd");
+        string? unixExe = UnixUsbIpPaths.FirstOrDefault(File.Exists);
+        bool vhciLoaded = Directory.Exists("/sys/module/vhci_hcd");
         if (unixExe is null)
         {
             return new DriverStatus(false, "Linux", null, "usbip userspace tools not installed (apt install usbip).");

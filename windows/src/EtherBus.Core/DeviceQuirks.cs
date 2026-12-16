@@ -18,12 +18,16 @@ public static class DeviceQuirks
 
     public static Result<string> ValidateCustomSerial(string? serial)
     {
-        var trimmed = serial?.Trim() ?? string.Empty;
-        if (trimmed.Length == 0 || trimmed.Length > 15)
+        string trimmed = serial?.Trim() ?? string.Empty;
+        if (trimmed.Length is 0 or > 15)
+        {
             return Result<string>.Fail("INVALID_SERIAL", "USB serial number must be 1 to 15 printable ASCII characters.");
+        }
 
-        if (trimmed.Any(c => c < 0x20 || c > 0x7E))
+        if (trimmed.Any(c => c is < (char)0x20 or > (char)0x7E))
+        {
             return Result<string>.Fail("INVALID_SERIAL", "USB serial number must contain printable ASCII characters only.");
+        }
 
         return Result<string>.Ok(trimmed);
     }

@@ -11,5 +11,7 @@
     "**/obj": true,
     "**/build": true
   },
-  "files.eol": "\n"
+  "files.eol": "\n",
+  "dotnet.backgroundAnalysis.compilerDiagnosticsScope": "fullSolution",
+  "dotnet.backgroundAnalysis.analyzerDiagnosticsScope": "fullSolution"
 }

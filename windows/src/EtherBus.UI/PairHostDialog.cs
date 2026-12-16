@@ -218,29 +218,39 @@ internal sealed class PairHostDialog : FluentWindow
             ClearButtonEnabled = false,
             Height = 52
         };
-        var formattingCode = false;
+        bool formattingCode = false;
         _codeInput.TextChanged += (_, _) =>
         {
             HideError();
-            if (formattingCode) return;
-            var current = _codeInput.Text ?? string.Empty;
-            var caret = Math.Clamp(_codeInput.CaretIndex, 0, current.Length);
-            var digitsBeforeCaret = 0;
+            if (formattingCode)
+            {
+                return;
+            }
+
+            string current = _codeInput.Text ?? string.Empty;
+            int caret = Math.Clamp(_codeInput.CaretIndex, 0, current.Length);
+            int digitsBeforeCaret = 0;
             for (int i = 0; i < caret; i++)
             {
                 if (char.IsAsciiDigit(current[i]))
+                {
                     digitsBeforeCaret++;
+                }
             }
 
-            var formatted = PairingDisplay.FormatPartialPairingCode(current);
+            string formatted = PairingDisplay.FormatPartialPairingCode(current);
             if (!string.Equals(current, formatted, StringComparison.Ordinal))
             {
                 formattingCode = true;
                 try
                 {
                     _codeInput.Text = formatted;
-                    var mappedCaret = Math.Min(digitsBeforeCaret, 6);
-                    if (mappedCaret > 3) mappedCaret++;
+                    int mappedCaret = Math.Min(digitsBeforeCaret, 6);
+                    if (mappedCaret > 3)
+                    {
+                        mappedCaret++;
+                    }
+
                     _codeInput.CaretIndex = Math.Min(mappedCaret, formatted.Length);
                 }
                 finally
@@ -345,7 +355,11 @@ internal sealed class PairHostDialog : FluentWindow
 
     private void ShowStep1()
     {
-        if (_isSubmitting) return;
+        if (_isSubmitting)
+        {
+            return;
+        }
+
         HideError();
         _txtSubtitle.Text = $"Step 1 of 2 · Confirm host identity for {_host}";
         _step1Panel.Visibility = Visibility.Visible;
@@ -358,7 +372,11 @@ internal sealed class PairHostDialog : FluentWindow
 
     private void ShowStep2()
     {
-        if (_isSubmitting) return;
+        if (_isSubmitting)
+        {
+            return;
+        }
+
         HideError();
         _txtSubtitle.Text = $"Step 2 of 2 · Enter the six-digit code for {_host}";
         _step1Panel.Visibility = Visibility.Collapsed;
@@ -379,7 +397,9 @@ internal sealed class PairHostDialog : FluentWindow
     private void HideError()
     {
         if (_errorBanner.Visibility == Visibility.Visible)
+        {
             _errorBanner.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void SetSubmitting(bool submitting)
@@ -394,7 +414,10 @@ internal sealed class PairHostDialog : FluentWindow
 
     private async Task SubmitCodeAsync()
     {
-        if (_isSubmitting || _isClosing) return;
+        if (_isSubmitting || _isClosing)
+        {
+            return;
+        }
 
         var normalized = PairingDisplay.NormalizePairingCode(_codeInput.Text);
         if (!normalized.IsSuccess)
@@ -415,7 +438,10 @@ internal sealed class PairHostDialog : FluentWindow
         try
         {
             var result = await _submitCodeAsync(normalized.Value!, cts.Token);
-            if (_isClosing) return;
+            if (_isClosing)
+            {
+                return;
+            }
 
             if (result.IsSuccess)
             {
@@ -438,7 +464,11 @@ internal sealed class PairHostDialog : FluentWindow
         }
         catch (Exception ex)
         {
-            if (_isClosing) return;
+            if (_isClosing)
+            {
+                return;
+            }
+
             SetSubmitting(false);
             ShowError(ex.Message);
             _codeInput.Focus();

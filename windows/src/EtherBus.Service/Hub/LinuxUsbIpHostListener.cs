@@ -3,7 +3,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service.Hub;
 
@@ -38,7 +37,7 @@ public sealed class LinuxUsbIpHostListener(
         var listeners = new List<Socket>();
         try
         {
-            foreach (var bindAddress in _config.BindAddresses ?? Array.Empty<string>())
+            foreach (string bindAddress in _config.BindAddresses ?? [])
             {
                 var ip = IPAddress.Parse(bindAddress);
                 var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -50,14 +49,18 @@ public sealed class LinuxUsbIpHostListener(
             }
 
             if (listeners.Count == 0)
+            {
                 return;
+            }
 
             await Task.WhenAll(listeners.Select(l => AcceptLoopAsync(l, ct))).ConfigureAwait(false);
         }
         finally
         {
             foreach (var l in listeners)
+            {
                 l.Dispose();
+            }
         }
     }
 
@@ -87,18 +90,20 @@ public sealed class LinuxUsbIpHostListener(
 
     internal async Task HandleClientAsync(Socket client, CancellationToken ct)
     {
-        var remoteIp = (client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
+        string remoteIp = (client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
         try
         {
             using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             handshakeCts.CancelAfter(TimeSpan.FromSeconds(5));
 
-            var header = new byte[8];
+            byte[] header = new byte[8];
             if (!await ReceiveExactAsync(client, header, handshakeCts.Token).ConfigureAwait(false))
+            {
                 return;
+            }
 
-            var version = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0, 2));
-            var opCode = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(2, 2));
+            ushort version = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(0, 2));
+            ushort opCode = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(2, 2));
             if (version != ProtocolVersion)
             {
                 _logger.LogWarning("Rejected USB/IP client {RemoteIp}: unsupported protocol version 0x{Version:X4}.", remoteIp, version);
@@ -136,12 +141,14 @@ public sealed class LinuxUsbIpHostListener(
 
     private async Task HandleImportAsync(Socket client, string remoteIp, CancellationToken ct)
     {
-        var busIdBytes = new byte[32];
+        byte[] busIdBytes = new byte[32];
         if (!await ReceiveExactAsync(client, busIdBytes, ct).ConfigureAwait(false))
+        {
             return;
+        }
 
-        var zeroIndex = Array.IndexOf(busIdBytes, (byte)0);
-        var busId = Encoding.ASCII.GetString(busIdBytes, 0, zeroIndex >= 0 ? zeroIndex : busIdBytes.Length).Trim();
+        int zeroIndex = Array.IndexOf(busIdBytes, (byte)0);
+        string busId = Encoding.ASCII.GetString(busIdBytes, 0, zeroIndex >= 0 ? zeroIndex : busIdBytes.Length).Trim();
 
         ApplyKernelKeepAlives(client, _config);
 
@@ -194,7 +201,7 @@ public sealed class LinuxUsbIpHostListener(
 
     internal static byte[] BuildImportReplySuccess(UsbIpDeviceWireDescriptor descriptor)
     {
-        var payload = new byte[8 + WireDescriptorBytes];
+        byte[] payload = new byte[8 + WireDescriptorBytes];
         BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(0, 2), ProtocolVersion);
         BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(2, 2), OpRepImport);
         BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(4, 4), 0);
@@ -205,7 +212,7 @@ public sealed class LinuxUsbIpHostListener(
     internal static byte[] BuildDevListReply(IReadOnlyList<UsbIpDeviceWireDescriptor> devices)
     {
         int totalBytes = 12 + devices.Sum(d => WireDescriptorBytes + (d.Interfaces.Count * 4));
-        var payload = new byte[totalBytes];
+        byte[] payload = new byte[totalBytes];
         BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(0, 2), ProtocolVersion);
         BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(2, 2), OpRepDevList);
         BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(4, 4), 0);
@@ -216,11 +223,11 @@ public sealed class LinuxUsbIpHostListener(
         {
             WriteDeviceDescriptor(payload.AsSpan(offset, WireDescriptorBytes), dev);
             offset += WireDescriptorBytes;
-            foreach (var iface in dev.Interfaces)
+            foreach (var (Class, SubClass, Protocol) in dev.Interfaces)
             {
-                payload[offset] = iface.Class;
-                payload[offset + 1] = iface.SubClass;
-                payload[offset + 2] = iface.Protocol;
+                payload[offset] = Class;
+                payload[offset + 1] = SubClass;
+                payload[offset + 2] = Protocol;
                 payload[offset + 3] = 0;
                 offset += 4;
             }
@@ -250,7 +257,7 @@ public sealed class LinuxUsbIpHostListener(
 
     private static void WriteNullTerminatedAscii(Span<byte> target, string value)
     {
-        var bytes = Encoding.ASCII.GetBytes(value);
+        byte[] bytes = Encoding.ASCII.GetBytes(value);
         int len = Math.Min(bytes.Length, target.Length - 1);
         bytes.AsSpan(0, len).CopyTo(target);
         target[len] = 0;
@@ -258,13 +265,13 @@ public sealed class LinuxUsbIpHostListener(
 
     private static async Task SendDevListReplyAsync(Socket client, IReadOnlyList<UsbIpDeviceWireDescriptor> devices, CancellationToken ct)
     {
-        var reply = BuildDevListReply(devices);
+        byte[] reply = BuildDevListReply(devices);
         await SendAllAsync(client, reply, ct).ConfigureAwait(false);
     }
 
     private static async Task SendImportErrorAsync(Socket client, CancellationToken ct)
     {
-        var reply = new byte[8];
+        byte[] reply = new byte[8];
         BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(0, 2), ProtocolVersion);
         BinaryPrimitives.WriteUInt16BigEndian(reply.AsSpan(2, 2), OpRepImport);
         BinaryPrimitives.WriteUInt32BigEndian(reply.AsSpan(4, 4), 1);
@@ -278,7 +285,10 @@ public sealed class LinuxUsbIpHostListener(
         {
             int sent = await socket.SendAsync(data[offset..], SocketFlags.None, ct).ConfigureAwait(false);
             if (sent <= 0)
+            {
                 throw new IOException("Socket closed while writing USB/IP reply.");
+            }
+
             offset += sent;
         }
     }
@@ -290,7 +300,10 @@ public sealed class LinuxUsbIpHostListener(
         {
             int read = await socket.ReceiveAsync(buffer[offset..], SocketFlags.None, ct).ConfigureAwait(false);
             if (read == 0)
+            {
                 return false;
+            }
+
             offset += read;
         }
         return true;

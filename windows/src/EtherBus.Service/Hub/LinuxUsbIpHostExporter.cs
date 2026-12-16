@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net.Sockets;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service.Hub;
 
@@ -46,19 +45,21 @@ public sealed class LinuxUsbIpHostExporter(
 
     public IReadOnlyList<string> ReadKernelMatchBusIds()
     {
-        var path = Path.Combine(_usbipHostDriverRoot, "match_busid");
+        string path = Path.Combine(_usbipHostDriverRoot, "match_busid");
         if (!File.Exists(path))
-            return Array.Empty<string>();
+        {
+            return [];
+        }
 
         try
         {
-            var raw = File.ReadAllText(path);
+            string raw = File.ReadAllText(path);
             return raw.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Could not read {Path}", path);
-            return Array.Empty<string>();
+            return [];
         }
     }
 
@@ -66,16 +67,20 @@ public sealed class LinuxUsbIpHostExporter(
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<LinuxUsbIpKernelStatus>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
-        var statusPath = Path.Combine(_usbDevicesRoot, validated.Value!, "usbip_status");
+        string statusPath = Path.Combine(_usbDevicesRoot, validated.Value!, "usbip_status");
         if (!File.Exists(statusPath))
+        {
             return Result<LinuxUsbIpKernelStatus>.Fail("NOT_BOUND", $"Device '{validated.Value}' is not currently bound to usbip-host.");
+        }
 
         try
         {
-            var text = File.ReadAllText(statusPath).Trim();
-            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code) ||
+            string text = File.ReadAllText(statusPath).Trim();
+            if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int code) ||
                 !Enum.IsDefined(typeof(LinuxUsbIpKernelStatus), code))
             {
                 return Result<LinuxUsbIpKernelStatus>.Fail("INVALID_KERNEL_STATUS", $"Unexpected usbip_status '{text}' for '{validated.Value}'.");
@@ -93,25 +98,29 @@ public sealed class LinuxUsbIpHostExporter(
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<bool>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
         busId = validated.Value!;
-        var statusPath = Path.Combine(_usbDevicesRoot, busId, "usbip_status");
+        string statusPath = Path.Combine(_usbDevicesRoot, busId, "usbip_status");
         if (File.Exists(statusPath))
+        {
             return Result<bool>.Fail("EXTERNAL_DEVICE_BOUND", $"Device '{busId}' is already bound to usbip-host externally; refusing takeover.");
+        }
 
-        var addedMatch = false;
-        var unboundGeneric = false;
+        bool addedMatch = false;
+        bool unboundGeneric = false;
         try
         {
             // Mainline Linux stub_main.c stores raw bytes verbatim without stripping '\n'; write exact busId without newline.
             File.WriteAllText(Path.Combine(_usbipHostDriverRoot, "match_busid"), $"add {busId}");
             addedMatch = true;
 
-            var currentDriverLink = Path.Combine(_usbDevicesRoot, busId, "driver");
+            string currentDriverLink = Path.Combine(_usbDevicesRoot, busId, "driver");
             if (Directory.Exists(currentDriverLink))
             {
-                var unbindPath = Path.Combine(currentDriverLink, "unbind");
+                string unbindPath = Path.Combine(currentDriverLink, "unbind");
                 if (File.Exists(unbindPath))
                 {
                     File.WriteAllText(unbindPath, busId);
@@ -121,7 +130,9 @@ public sealed class LinuxUsbIpHostExporter(
 
             File.WriteAllText(Path.Combine(_usbipHostDriverRoot, "bind"), busId);
             if (!File.Exists(statusPath))
+            {
                 throw new IOException($"usbip_status attribute did not appear for '{busId}' after bind.");
+            }
 
             _logger.LogInformation("Bound physical USB device {BusId} to mainline usbip-host.", busId);
             return Result<bool>.Ok(true);
@@ -130,9 +141,15 @@ public sealed class LinuxUsbIpHostExporter(
         {
             _logger.LogError(ex, "Failed to bind {BusId} to usbip-host; rolling back match_busid and restoring generic driver.", busId);
             if (addedMatch)
+            {
                 TryWriteSysfs(Path.Combine(_usbipHostDriverRoot, "match_busid"), $"del {busId}");
+            }
+
             if (unboundGeneric)
+            {
                 TryWriteSysfs(Path.Combine(_genericUsbDriverRoot, "bind"), busId);
+            }
+
             return Result<bool>.Fail("USBIP_BIND_FAILED", $"Failed to bind '{busId}' to usbip-host: {ex.Message}");
         }
     }
@@ -141,7 +158,9 @@ public sealed class LinuxUsbIpHostExporter(
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<bool>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
         busId = validated.Value!;
         try
@@ -150,16 +169,18 @@ public sealed class LinuxUsbIpHostExporter(
             // 1. `del <busId>` marks STUB_BUSID_REMOV (when bound).
             // 2. `unbind` detaches usbip-host.
             // 3. `rebind` sets STUB_BUSID_OTHER, reattaches generic usb, and calls del_match_busid() to zero the table slot.
-            var statusPath = Path.Combine(_usbDevicesRoot, busId, "usbip_status");
-            var matchPath = Path.Combine(_usbipHostDriverRoot, "match_busid");
-            var rebindPath = Path.Combine(_usbipHostDriverRoot, "rebind");
+            string statusPath = Path.Combine(_usbDevicesRoot, busId, "usbip_status");
+            string matchPath = Path.Combine(_usbipHostDriverRoot, "match_busid");
+            string rebindPath = Path.Combine(_usbipHostDriverRoot, "rebind");
             bool devicePresent = Directory.Exists(Path.Combine(_usbDevicesRoot, busId));
             bool wasBoundToUsbIp = File.Exists(statusPath);
 
             TryWriteSysfs(matchPath, $"del {busId}");
 
             if (wasBoundToUsbIp)
+            {
                 File.WriteAllText(Path.Combine(_usbipHostDriverRoot, "unbind"), busId);
+            }
 
             // Only invoke usbip-host `rebind` when this exact live device was bound to usbip-host.
             // Calling `rebind` for an unbound replacement device can touch a stale kernel udev pointer in stub_main.c.
@@ -186,9 +207,9 @@ public sealed class LinuxUsbIpHostExporter(
             TryWriteSysfs(matchPath, $"del {busId}");
 
             // Read match_busid directly without swallowing IOException so verification failures retain ownership.
-            var matchEntries = File.Exists(matchPath)
+            string[] matchEntries = File.Exists(matchPath)
                 ? File.ReadAllText(matchPath).Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
-                : Array.Empty<string>();
+                : [];
             bool stillInMatchTable = matchEntries.Contains(busId, StringComparer.Ordinal);
             if (stillInMatchTable)
             {
@@ -210,11 +231,15 @@ public sealed class LinuxUsbIpHostExporter(
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<bool>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
-        var matchPath = Path.Combine(_usbipHostDriverRoot, "match_busid");
+        string matchPath = Path.Combine(_usbipHostDriverRoot, "match_busid");
         if (!File.Exists(matchPath))
+        {
             return Result<bool>.Ok(true);
+        }
 
         try
         {
@@ -231,11 +256,15 @@ public sealed class LinuxUsbIpHostExporter(
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<bool>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
-        var sockfdPath = Path.Combine(_usbDevicesRoot, validated.Value!, "usbip_sockfd");
+        string sockfdPath = Path.Combine(_usbDevicesRoot, validated.Value!, "usbip_sockfd");
         if (!File.Exists(sockfdPath))
+        {
             return Result<bool>.Fail("NOT_BOUND", $"usbip_sockfd is not present for '{validated.Value}'.");
+        }
 
         var handle = acceptedSocket.SafeHandle;
         bool addedRef = false;
@@ -253,7 +282,9 @@ public sealed class LinuxUsbIpHostExporter(
         finally
         {
             if (addedRef)
+            {
                 handle.DangerousRelease();
+            }
         }
     }
 
@@ -261,11 +292,15 @@ public sealed class LinuxUsbIpHostExporter(
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
+        {
             return Result<bool>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
-        var sockfdPath = Path.Combine(_usbDevicesRoot, validated.Value!, "usbip_sockfd");
+        string sockfdPath = Path.Combine(_usbDevicesRoot, validated.Value!, "usbip_sockfd");
         if (!File.Exists(sockfdPath))
+        {
             return Result<bool>.Ok(true);
+        }
 
         try
         {
@@ -283,7 +318,9 @@ public sealed class LinuxUsbIpHostExporter(
         try
         {
             if (File.Exists(path))
+            {
                 File.WriteAllText(path, content);
+            }
         }
         catch (Exception ex)
         {

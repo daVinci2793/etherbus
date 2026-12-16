@@ -45,7 +45,9 @@ public sealed class UinputForceFeedbackState
         TimeSpan now = default)
     {
         if (effectType != FfRumbleType)
+        {
             return null;
+        }
 
         _effects[effectId] = new UploadedEffect(
             ScaleMagnitude(strongMagnitude),
@@ -54,7 +56,9 @@ public sealed class UinputForceFeedbackState
             delayMs);
 
         if (!_playing.ContainsKey(effectId))
+        {
             return null;
+        }
 
         return Evaluate(now, allowRefresh: false);
     }
@@ -67,7 +71,9 @@ public sealed class UinputForceFeedbackState
     {
         _effects.Remove(effectId);
         if (!_playing.Remove(effectId))
+        {
             return null;
+        }
 
         return Evaluate(now, allowRefresh: false);
     }
@@ -81,7 +87,9 @@ public sealed class UinputForceFeedbackState
         if (repeatCount > 0)
         {
             if (!_effects.TryGetValue(effectId, out var eff))
+            {
                 return null;
+            }
 
             var startAt = now + TimeSpan.FromMilliseconds(eff.DelayMs);
             TimeSpan? expiresAt = eff.LengthMs == 0
@@ -109,33 +117,45 @@ public sealed class UinputForceFeedbackState
     /// </summary>
     public int GetNextPollTimeoutMs(TimeSpan now, int maxWaitMs = 50)
     {
-        var minDelayMs = maxWaitMs;
-        var hasActiveNonZero = false;
+        int minDelayMs = maxWaitMs;
+        bool hasActiveNonZero = false;
 
         foreach (var (id, window) in _playing)
         {
             if (now < window.ActiveFrom)
             {
-                var ms = (int)Math.Ceiling((window.ActiveFrom - now).TotalMilliseconds);
-                if (ms < minDelayMs) minDelayMs = ms;
+                int ms = (int)Math.Ceiling((window.ActiveFrom - now).TotalMilliseconds);
+                if (ms < minDelayMs)
+                {
+                    minDelayMs = ms;
+                }
+
                 continue;
             }
 
             if (window.ExpiresAt is { } end)
             {
-                var ms = (int)Math.Ceiling((end - now).TotalMilliseconds);
-                if (ms < minDelayMs) minDelayMs = ms;
+                int ms = (int)Math.Ceiling((end - now).TotalMilliseconds);
+                if (ms < minDelayMs)
+                {
+                    minDelayMs = ms;
+                }
             }
 
             if (_effects.TryGetValue(id, out var eff) && (eff.LargeMotor > 0 || eff.SmallMotor > 0))
+            {
                 hasActiveNonZero = true;
+            }
         }
 
         if (hasActiveNonZero && _lastEmitAt is { } last)
         {
             var refreshAt = last + SustainedRefreshInterval;
-            var ms = (int)Math.Ceiling((refreshAt - now).TotalMilliseconds);
-            if (ms < minDelayMs) minDelayMs = ms;
+            int ms = (int)Math.Ceiling((refreshAt - now).TotalMilliseconds);
+            if (ms < minDelayMs)
+            {
+                minDelayMs = ms;
+            }
         }
 
         return Math.Clamp(minDelayMs, 1, maxWaitMs);
@@ -164,19 +184,30 @@ public sealed class UinputForceFeedbackState
             }
 
             if (now < window.ActiveFrom)
+            {
                 continue;
+            }
 
             if (_effects.TryGetValue(id, out var eff))
             {
-                if (eff.LargeMotor > maxLarge) maxLarge = eff.LargeMotor;
-                if (eff.SmallMotor > maxSmall) maxSmall = eff.SmallMotor;
+                if (eff.LargeMotor > maxLarge)
+                {
+                    maxLarge = eff.LargeMotor;
+                }
+
+                if (eff.SmallMotor > maxSmall)
+                {
+                    maxSmall = eff.SmallMotor;
+                }
             }
         }
 
         if (expired is not null)
         {
-            foreach (var id in expired)
+            foreach (int id in expired)
+            {
                 _playing.Remove(id);
+            }
         }
 
         var next = new RumbleLevels(maxLarge, maxSmall);

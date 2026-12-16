@@ -16,7 +16,9 @@ internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> repor
     {
         var health = await _ipc.GetHealthAsync(ct);
         if (health.IsSuccess || ct.IsCancellationRequested)
+        {
             return health;
+        }
 
         TryStartEphemeral();
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -36,7 +38,11 @@ internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> repor
 
     public void TryStartEphemeral()
     {
-        if (_ownedSidecar is { HasExited: false }) return;
+        if (_ownedSidecar is { HasExited: false })
+        {
+            return;
+        }
+
         using var installed = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\EtherBusService");
         if (installed is not null)
         {
@@ -44,8 +50,11 @@ internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> repor
             return;
         }
 
-        var svcExe = ResolveServiceExe();
-        if (svcExe is null) return;
+        string? svcExe = ResolveServiceExe();
+        if (svcExe is null)
+        {
+            return;
+        }
 
         EventWaitHandle? shutdownEvent = null;
         try
@@ -55,7 +64,7 @@ internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> repor
             _sidecarShutdown?.Dispose();
             _sidecarShutdown = null;
 
-            var eventName = @"Local\EtherBus.Sidecar." + Guid.NewGuid().ToString("N");
+            string eventName = @"Local\EtherBus.Sidecar." + Guid.NewGuid().ToString("N");
             shutdownEvent = new EventWaitHandle(false, EventResetMode.ManualReset, eventName);
             using var current = Process.GetCurrentProcess();
             var started = Process.Start(new ProcessStartInfo
@@ -87,7 +96,11 @@ internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> repor
     public async Task StopAsync()
     {
         var process = _ownedSidecar;
-        if (process is null) return;
+        if (process is null)
+        {
+            return;
+        }
+
         try
         {
             _sidecarShutdown?.Set();
@@ -116,13 +129,13 @@ internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> repor
 
     public static string? ResolveServiceExe()
     {
-        var candidates = new[]
-        {
+        string[] candidates =
+        [
             Path.Combine(AppContext.BaseDirectory, "EtherBus.Service.exe"),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\EtherBus.Service\bin\Release\net10.0\EtherBus.Service.exe")),
             Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, @"..\..\..\..\EtherBus.Service\bin\Debug\net10.0\EtherBus.Service.exe")),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EtherBus", "EtherBus.Service.exe")
-        };
+        ];
         return candidates.FirstOrDefault(File.Exists);
     }
 }

@@ -33,7 +33,7 @@ public sealed record HubConfiguration(
     public static HubConfiguration DefaultClient => new(
         SchemaVersion: CurrentSchemaVersion,
         Role: NodeRole.Client,
-        BindAddresses: Array.Empty<string>(),
-        StaticPeers: Array.Empty<StaticPeerEntry>(),
-        AllowlistRules: Array.Empty<AllowlistRule>());
+        BindAddresses: [],
+        StaticPeers: [],
+        AllowlistRules: []);
 }

@@ -11,7 +11,7 @@ if (args is ["--help"] or ["-h"])
     return 0;
 }
 
-var seconds = 30;
+int seconds = 30;
 if (args.Length != 0 &&
     (args is not ["--seconds", _] || !int.TryParse(args[1], out seconds) || seconds is < 1 or > 3600))
 {
@@ -26,7 +26,7 @@ if (!OperatingSystem.IsWindows())
 
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
-var previous = new string?[4];
+string?[] previous = new string?[4];
 var elapsed = Stopwatch.StartNew();
 Console.WriteLine($"Reading XInput slots for {seconds} seconds. No input is injected.");
 try
@@ -35,9 +35,9 @@ try
     {
         for (uint slot = 0; slot < 4; slot++)
         {
-            var result = NativeXInput.GetState(slot, out var state);
+            uint result = NativeXInput.GetState(slot, out var state);
             var pad = state.Gamepad;
-            var value = result switch
+            string value = result switch
             {
                 0 => $"Buttons=0x{pad.Buttons:X4} LT={pad.LeftTrigger} RT={pad.RightTrigger} LS=({pad.LeftX},{pad.LeftY}) RS=({pad.RightX},{pad.RightY})",
                 1167 => "Disconnected",

@@ -37,10 +37,14 @@ public static class HubSocketTuning
         bool ueventMonitorActive)
     {
         if (hasReclaimingDevices)
+        {
             return TimeSpan.FromSeconds(1);
+        }
 
         if (hasActiveSessions || !ueventMonitorActive)
+        {
             return TimeSpan.FromSeconds(2);
+        }
 
         return TimeSpan.FromSeconds(15);
     }

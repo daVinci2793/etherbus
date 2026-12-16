@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -11,7 +10,7 @@ namespace EtherBus.Service;
 /// Thread-safe, serialized USB/IP host query and VHCI port management backend.
 /// All host/busId inputs pass pure functional validation before any socket or process call.
 /// </summary>
-public sealed class UsbIpBackend : IDisposable
+public sealed partial class UsbIpBackend : IDisposable
 {
     private readonly ILogger<UsbIpBackend> _logger;
     private readonly SemaphoreSlim _mutationLock = new(1, 1);
@@ -38,25 +37,27 @@ public sealed class UsbIpBackend : IDisposable
     public Task<Result<DiscoveredHost>> QueryHostAsync(string rawHost, CancellationToken ct) =>
         QueryHostAsync(
             rawHost,
-            ct,
             controlPort: 3241,
             usbIpPort: 3240,
             controlTimeout: TimeSpan.FromSeconds(3),
-            usbIpTimeout: TimeSpan.FromSeconds(2));
+            usbIpTimeout: TimeSpan.FromSeconds(2),
+            ct: ct);
 
     internal async Task<Result<DiscoveredHost>> QueryHostAsync(
         string rawHost,
-        CancellationToken ct,
         int controlPort,
         int usbIpPort,
         TimeSpan controlTimeout,
-        TimeSpan usbIpTimeout)
+        TimeSpan usbIpTimeout,
+        CancellationToken ct)
     {
         var validated = DeviceLifecycleEngine.ValidateHostAddress(rawHost);
         if (!validated.IsSuccess)
+        {
             return Result<DiscoveredHost>.Fail(validated.ErrorCode, validated.ErrorMessage);
+        }
 
-        var host = validated.Value!;
+        string host = validated.Value!;
         var sw = Stopwatch.StartNew();
 
         // Query paired Linux/symmetric hosts via authenticated pinned-TLS TCP 3246 LIST first;
@@ -80,7 +81,9 @@ public sealed class UsbIpBackend : IDisposable
 
                     // Never downgrade pinned-identity mismatch or revoked pairing to plaintext TCP 3241.
                     if (tlsList.ErrorCode is "HOST_IDENTITY_CHANGED" or "UNAUTHORIZED")
+                    {
                         return Result<DiscoveredHost>.Fail(tlsList.ErrorCode, tlsList.ErrorMessage);
+                    }
 
                     _logger.LogDebug("Authenticated TLS LIST on {Host} fell back to TCP {Port}: {Code}",
                         host, controlPort, tlsList.ErrorCode);
@@ -102,12 +105,12 @@ public sealed class UsbIpBackend : IDisposable
             sw.Stop();
 
             await using var stream = tcp.GetStream();
-            var cmd = Encoding.UTF8.GetBytes("LIST\n");
+            byte[] cmd = Encoding.UTF8.GetBytes("LIST\n");
             await stream.WriteAsync(cmd, cts.Token).ConfigureAwait(false);
             await stream.FlushAsync(cts.Token).ConfigureAwait(false);
 
             using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
-            var line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+            string? line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(line))
             {
                 var devices = ParseControlApiDevices(host, line);
@@ -136,7 +139,7 @@ public sealed class UsbIpBackend : IDisposable
             cts.CancelAfter(usbIpTimeout);
             await tcp.ConnectAsync(host, usbIpPort, cts.Token).ConfigureAwait(false);
             sw.Stop();
-            return Result<DiscoveredHost>.Ok(new DiscoveredHost(host, sw.Elapsed.TotalMilliseconds, Array.Empty<RemoteUsbDevice>(), DateTimeOffset.UtcNow));
+            return Result<DiscoveredHost>.Ok(new DiscoveredHost(host, sw.Elapsed.TotalMilliseconds, [], DateTimeOffset.UtcNow));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -151,21 +154,32 @@ public sealed class UsbIpBackend : IDisposable
     public async Task<Result<string>> AttachDeviceAsync(string rawHost, string rawBusId, CancellationToken ct)
     {
         var hostRes = DeviceLifecycleEngine.ValidateHostAddress(rawHost);
-        if (!hostRes.IsSuccess) return hostRes;
+        if (!hostRes.IsSuccess)
+        {
+            return hostRes;
+        }
 
         var busRes = DeviceLifecycleEngine.ValidateBusId(rawBusId);
-        if (!busRes.IsSuccess) return busRes;
+        if (!busRes.IsSuccess)
+        {
+            return busRes;
+        }
 
-        var usbipExe = _resolveExecutable();
+        string? usbipExe = _resolveExecutable();
         if (usbipExe is null)
+        {
             return Result<string>.Fail("DRIVER_MISSING", "usbip.exe was not found in the trusted installation directory.");
+        }
 
         await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var existingPorts = await ListAttachedPortsUnlockedAsync(usbipExe, ct).ConfigureAwait(false);
             if (!existingPorts.IsSuccess)
+            {
                 return Result<string>.Fail(existingPorts.ErrorCode, existingPorts.ErrorMessage);
+            }
+
             var alreadyAttached = existingPorts.Value!.FirstOrDefault(p =>
                 string.Equals(p.ServerIp, hostRes.Value!, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(p.BusId, busRes.Value!, StringComparison.OrdinalIgnoreCase));
@@ -186,12 +200,16 @@ public sealed class UsbIpBackend : IDisposable
 
     public async Task<Result<string>> DetachPortAsync(int port, CancellationToken ct)
     {
-        if (port < 0 || port > 127)
+        if (port is < 0 or > 127)
+        {
             return Result<string>.Fail("INVALID_PORT", $"Invalid VHCI port {port}.");
+        }
 
-        var usbipExe = _resolveExecutable();
+        string? usbipExe = _resolveExecutable();
         if (usbipExe is null)
+        {
             return Result<string>.Fail("DRIVER_MISSING", "usbip.exe was not found in the trusted installation directory.");
+        }
 
         await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -206,9 +224,11 @@ public sealed class UsbIpBackend : IDisposable
 
     public async Task<Result<IReadOnlyList<AttachedUsbDevice>>> ListAttachedPortsAsync(CancellationToken ct)
     {
-        var usbipExe = _resolveExecutable();
+        string? usbipExe = _resolveExecutable();
         if (usbipExe is null)
+        {
             return Result<IReadOnlyList<AttachedUsbDevice>>.Fail("DRIVER_MISSING", "USB/IP was not found in the trusted installation directories.");
+        }
 
         await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -233,21 +253,21 @@ public sealed class UsbIpBackend : IDisposable
     {
         if (OperatingSystem.IsWindows())
         {
-            var winCandidates = new[]
-            {
+            string[] winCandidates =
+            [
                 Path.Combine(AppContext.BaseDirectory, "usbip.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EtherBus", "usbip.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "usbip-win2", "usbip.exe")
-            };
+            ];
             return winCandidates.FirstOrDefault(File.Exists);
         }
 
-        var unixCandidates = new[]
-        {
+        string[] unixCandidates =
+        [
             "/usr/sbin/usbip",
             "/usr/bin/usbip",
             "/sbin/usbip"
-        };
+        ];
         return unixCandidates.FirstOrDefault(File.Exists);
     }
 
@@ -261,8 +281,10 @@ public sealed class UsbIpBackend : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        foreach (var arg in args)
+        foreach (string arg in args)
+        {
             psi.ArgumentList.Add(arg);
+        }
 
         using var proc = new Process { StartInfo = psi };
         return await ProcessRunner.RunAsync(proc, TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
@@ -270,21 +292,26 @@ public sealed class UsbIpBackend : IDisposable
 
     public void Dispose() => _mutationLock.Dispose();
 
-    private static IReadOnlyList<RemoteUsbDevice> ParseControlApiDevices(string host, string jsonLine)
+    private static List<RemoteUsbDevice> ParseControlApiDevices(string host, string jsonLine)
     {
         var result = new List<RemoteUsbDevice>();
         using var doc = JsonDocument.Parse(jsonLine);
         if (!doc.RootElement.TryGetProperty("devices", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        {
             return result;
+        }
 
         foreach (var el in arr.EnumerateArray())
         {
-            var busId = el.TryGetProperty("busid", out var b) ? b.GetString() ?? "" : "";
-            if (!DeviceLifecycleEngine.ValidateBusId(busId).IsSuccess) continue;
+            string busId = el.TryGetProperty("busid", out var b) ? b.GetString() ?? "" : "";
+            if (!DeviceLifecycleEngine.ValidateBusId(busId).IsSuccess)
+            {
+                continue;
+            }
 
-            var vid = el.TryGetProperty("vid", out var v) ? v.GetString() ?? "" : "";
-            var pid = el.TryGetProperty("pid", out var p) ? p.GetString() ?? "" : "";
-            var desc = el.TryGetProperty("description", out var d) ? d.GetString() ?? $"USB Device {busId}" : $"USB Device {busId}";
+            string vid = el.TryGetProperty("vid", out var v) ? v.GetString() ?? "" : "";
+            string pid = el.TryGetProperty("pid", out var p) ? p.GetString() ?? "" : "";
+            string desc = el.TryGetProperty("description", out var d) ? d.GetString() ?? $"USB Device {busId}" : $"USB Device {busId}";
             FavoriteAttachPolicy? hostPolicy = el.TryGetProperty("policy", out var pol) ? pol.GetString()?.ToLowerInvariant() switch
             {
                 "always" => FavoriteAttachPolicy.Always,
@@ -300,13 +327,23 @@ public sealed class UsbIpBackend : IDisposable
 
     public async Task<Result<bool>> SetRemotePolicyAsync(string rawHost, string hardwareId, FavoriteAttachPolicy policy, CancellationToken ct)
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(hardwareId ?? "", "^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$"))
+        if (!HardwareIdRegex().IsMatch(hardwareId ?? ""))
+        {
             return Result<bool>.Fail("INVALID_HARDWARE_ID", "A VID:PID hardware ID is required.");
-        var hostRes = DeviceLifecycleEngine.ValidateHostAddress(rawHost);
-        if (!hostRes.IsSuccess) return Result<bool>.Fail(hostRes.ErrorCode, hostRes.ErrorMessage);
-        if (_controlClient is null) return Result<bool>.Fail("NOT_PAIRED", "Pair this host before updating its policy.");
+        }
 
-        var polStr = policy switch
+        var hostRes = DeviceLifecycleEngine.ValidateHostAddress(rawHost);
+        if (!hostRes.IsSuccess)
+        {
+            return Result<bool>.Fail(hostRes.ErrorCode, hostRes.ErrorMessage);
+        }
+
+        if (_controlClient is null)
+        {
+            return Result<bool>.Fail("NOT_PAIRED", "Pair this host before updating its policy.");
+        }
+
+        string polStr = policy switch
         {
             FavoriteAttachPolicy.Always => "always",
             FavoriteAttachPolicy.OnlyDuringStream => "stream_only",
@@ -316,4 +353,7 @@ public sealed class UsbIpBackend : IDisposable
         var result = await _controlClient.SendAsync(hostRes.Value!, _ => $"SET_POLICY {hardwareId!.ToLowerInvariant()} {polStr}", ct).ConfigureAwait(false);
         return result.Map(_ => true);
     }
+
+    [System.Text.RegularExpressions.GeneratedRegex("^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$")]
+    private static partial System.Text.RegularExpressions.Regex HardwareIdRegex();
 }

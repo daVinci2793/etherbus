@@ -15,7 +15,7 @@ public sealed class HubTuningAndUeventTests
         static byte[] MakeUevent(params string[] lines) =>
             Encoding.UTF8.GetBytes(string.Join('\0', lines) + "\0");
 
-        var usbAdd = MakeUevent(
+        byte[] usbAdd = MakeUevent(
             "add@/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.3",
             "ACTION=add",
             "DEVPATH=/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.3",
@@ -23,21 +23,21 @@ public sealed class HubTuningAndUeventTests
             "DEVTYPE=usb_device");
         Assert.True(LinuxUeventParser.IsRelevantPhysicalUsbEvent(usbAdd));
 
-        var usbInterfaceNoise = MakeUevent(
+        byte[] usbInterfaceNoise = MakeUevent(
             "ACTION=add",
             "DEVPATH=/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.3/1-1.3:1.0",
             "SUBSYSTEM=usb",
             "DEVTYPE=usb_interface");
         Assert.False(LinuxUeventParser.IsRelevantPhysicalUsbEvent(usbInterfaceNoise));
 
-        var vhciImported = MakeUevent(
+        byte[] vhciImported = MakeUevent(
             "ACTION=add",
             "DEVPATH=/devices/platform/vhci_hcd.0/usb3/3-1",
             "SUBSYSTEM=usb",
             "DEVTYPE=usb_device");
         Assert.False(LinuxUeventParser.IsRelevantPhysicalUsbEvent(vhciImported));
 
-        var netEvent = MakeUevent(
+        byte[] netEvent = MakeUevent(
             "ACTION=change",
             "DEVPATH=/devices/virtual/net/wg0",
             "SUBSYSTEM=net");
@@ -85,7 +85,7 @@ public sealed class HubTuningAndUeventTests
 
         if (OperatingSystem.IsLinux())
         {
-            var raw = new byte[4];
+            byte[] raw = new byte[4];
             int len = socket.GetRawSocketOption(
                 HubSocketTuning.LinuxSolTcp,
                 HubSocketTuning.LinuxTcpUserTimeoutOption,
@@ -130,11 +130,11 @@ public sealed class HubTuningAndUeventTests
     [Fact]
     public void UnbindDevice_SkipsRebind_WhenDeviceNotBoundToUsbIpHost()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"etherbus-unbind-test-{Guid.NewGuid():N}");
-        var devRoot = Path.Combine(tempRoot, "devices");
-        var devDir = Path.Combine(devRoot, "1-1");
-        var usbipDriver = Path.Combine(tempRoot, "usbip-host");
-        var genericDriver = Path.Combine(tempRoot, "usb");
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"etherbus-unbind-test-{Guid.NewGuid():N}");
+        string devRoot = Path.Combine(tempRoot, "devices");
+        string devDir = Path.Combine(devRoot, "1-1");
+        string usbipDriver = Path.Combine(tempRoot, "usbip-host");
+        string genericDriver = Path.Combine(tempRoot, "usb");
         Directory.CreateDirectory(devDir);
         Directory.CreateDirectory(usbipDriver);
         Directory.CreateDirectory(genericDriver);

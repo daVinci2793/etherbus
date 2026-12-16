@@ -40,7 +40,9 @@ public sealed record IpcPeerIdentity(bool IsAdmin, uint? Uid, uint? Gid)
     public Result<bool> AuthorizeCommand(string command)
     {
         if (RequiresAdmin(command) && !IsAdmin)
+        {
             return Result<bool>.Fail("IPC_ADMIN_REQUIRED", $"Command '{command}' requires root/administrator privileges.");
+        }
 
         return Result<bool>.Ok(true);
     }
@@ -103,19 +105,25 @@ public static partial class HubSysfsTopology
         string? busId)
     {
         if (string.IsNullOrWhiteSpace(canonicalSysfsPath) || !canonicalSysfsPath.StartsWith("/sys/devices/", StringComparison.Ordinal))
+        {
             return Result<(string, string)>.Fail("INVALID_SYSFS_PATH", "Canonical sysfs path must start with '/sys/devices/'.");
+        }
 
         if (canonicalSysfsPath.Contains("/vhci_hcd.", StringComparison.Ordinal))
+        {
             return Result<(string, string)>.Fail("VHCI_EXCLUDED", "Virtual VHCI imported devices cannot be hosted.");
+        }
 
-        var trimmedBusId = busId?.Trim() ?? string.Empty;
+        string trimmedBusId = busId?.Trim() ?? string.Empty;
         var busMatch = BusAndPortChainRegex().Match(trimmedBusId);
         if (!busMatch.Success)
+        {
             return Result<(string, string)>.Fail("INVALID_BUS_ID", $"Invalid physical USB bus ID '{busId}'.");
+        }
 
-        var portChain = busMatch.Groups[1].Value;
-        var relative = canonicalSysfsPath["/sys/devices/".Length..].TrimEnd('/');
-        var segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        string portChain = busMatch.Groups[1].Value;
+        string relative = canonicalSysfsPath["/sys/devices/".Length..].TrimEnd('/');
+        string[] segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
         int usbRootIndex = -1;
         for (int i = 0; i < segments.Length; i++)
@@ -128,9 +136,11 @@ public static partial class HubSysfsTopology
         }
 
         if (usbRootIndex <= 0)
+        {
             return Result<(string, string)>.Fail("INVALID_CONTROLLER_PATH", $"Could not determine USB controller ancestor from '{canonicalSysfsPath}'.");
+        }
 
-        var controllerPath = string.Join('/', segments.Take(usbRootIndex));
+        string controllerPath = string.Join('/', segments.Take(usbRootIndex));
         return Result<(string, string)>.Ok((controllerPath, portChain));
     }
 }
@@ -152,10 +162,14 @@ public static class UsbDescriptorParser
     public static Result<IReadOnlyList<byte>> ParseInterfaceClasses(ReadOnlySpan<byte> rawDescriptors)
     {
         if (rawDescriptors.Length < DeviceDescriptorLength)
+        {
             return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_TRUNCATED", "Raw USB descriptor buffer is shorter than the 18-byte device descriptor.");
+        }
 
         if (rawDescriptors[0] < DeviceDescriptorLength || rawDescriptors[1] != DescriptorTypeDevice)
+        {
             return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_MALFORMED", "Raw USB descriptor buffer does not start with a valid device descriptor.");
+        }
 
         byte expectedConfigs = rawDescriptors[17];
         var classes = new List<byte>();
@@ -165,18 +179,24 @@ public static class UsbDescriptorParser
         {
             byte length = rawDescriptors[offset];
             if (length < 2 || offset + length > rawDescriptors.Length)
+            {
                 return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_MALFORMED", $"Invalid USB descriptor length {length} at offset {offset}.");
+            }
 
             byte descriptorType = rawDescriptors[offset + 1];
             if (descriptorType == DescriptorTypeConfiguration)
             {
                 if (length < MinConfigDescriptorLength)
+                {
                     return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_MALFORMED", $"Invalid USB configuration descriptor length {length} at offset {offset}.");
+                }
 
                 ushort totalLength = (ushort)(rawDescriptors[offset + 2] | (rawDescriptors[offset + 3] << 8));
                 if (totalLength < length || offset + totalLength > rawDescriptors.Length)
+                {
                     return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_TRUNCATED",
                         $"USB configuration descriptor at offset {offset} declares wTotalLength={totalLength}, exceeding available buffer ({rawDescriptors.Length - offset} bytes).");
+                }
 
                 seenConfigs++;
             }
@@ -189,8 +209,10 @@ public static class UsbDescriptorParser
         }
 
         if (seenConfigs < expectedConfigs)
+        {
             return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_TRUNCATED",
                 $"USB device descriptor declares {expectedConfigs} configuration(s), but only {seenConfigs} were present in sysfs descriptors.");
+        }
 
         return Result<IReadOnlyList<byte>>.Ok(classes);
     }

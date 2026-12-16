@@ -23,8 +23,8 @@ internal sealed partial class UnixIpcEndpoint
 
     private static string ResolveUserSocketPath()
     {
-        var runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-        var directory = !string.IsNullOrWhiteSpace(runtime) && Path.IsPathFullyQualified(runtime)
+        string? runtime = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        string directory = !string.IsNullOrWhiteSpace(runtime) && Path.IsPathFullyQualified(runtime)
             ? runtime
             : LinuxStateStorage.ResolveDirectory(isRoot: false);
         return Path.Combine(directory, "etherbus-runtime", "control.sock");
@@ -37,7 +37,10 @@ internal sealed partial class UnixIpcEndpoint
         if (ControlGroup is uint group)
         {
             if (Chown(directory, ServiceUid, group) != 0)
+            {
                 throw new Win32Exception(Marshal.GetLastPInvokeError(), "Cannot assign the EtherBus IPC group.");
+            }
+
             File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
                 UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
         }
@@ -47,7 +50,10 @@ internal sealed partial class UnixIpcEndpoint
     internal async Task RemoveStaleSocketAsync(CancellationToken ct)
     {
         if (!File.Exists(SocketPath))
+        {
             return;
+        }
+
         using var probe = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(1));
@@ -69,7 +75,10 @@ internal sealed partial class UnixIpcEndpoint
         if (ControlGroup is uint group)
         {
             if (Chown(SocketPath, ServiceUid, group) != 0)
+            {
                 throw new Win32Exception(Marshal.GetLastPInvokeError(), "Cannot assign the EtherBus IPC socket group.");
+            }
+
             mode |= UnixFileMode.GroupRead | UnixFileMode.GroupWrite;
         }
         File.SetUnixFileMode(SocketPath, mode);
@@ -85,9 +94,14 @@ internal sealed partial class UnixIpcEndpoint
         {
             var (uid, gid) = GetPeerIdentity(socket);
             if (UnixPeerPolicy.IsAllowed(ServiceUid, uid, gid, ControlGroup, []))
+            {
                 return Result<IpcPeerIdentity>.Ok(new IpcPeerIdentity(IsAdmin: uid == 0, Uid: uid, Gid: gid));
+            }
+
             if (ServiceUid != 0 || ControlGroup is null)
+            {
                 return Result<IpcPeerIdentity>.Fail("IPC_UNAUTHORIZED", "UID/group is not authorized.");
+            }
 
             // Linux NGROUPS_MAX is 65536. SO_PEERGROUPS is a connect-time kernel snapshot.
             groups = ArrayPool<byte>.Shared.Rent(65536 * sizeof(uint));
@@ -107,7 +121,9 @@ internal sealed partial class UnixIpcEndpoint
         finally
         {
             if (groups is not null)
+            {
                 ArrayPool<byte>.Shared.Return(groups);
+            }
         }
     }
 
@@ -115,7 +131,10 @@ internal sealed partial class UnixIpcEndpoint
     {
         Span<byte> credentials = stackalloc byte[12];
         if (socket.GetRawSocketOption(1, 17, credentials) != credentials.Length)
+        {
             throw new SocketException((int)SocketError.AccessDenied);
+        }
+
         return (BitConverter.ToUInt32(credentials[4..8]), BitConverter.ToUInt32(credentials[8..12]));
     }
 
@@ -158,7 +177,10 @@ internal sealed partial class UnixIpcEndpoint
                 uint expectedUid = string.Equals(path, systemSocketPath, StringComparison.Ordinal) ? 0 : uid;
                 uint actualUid = getPeerUid is not null ? getPeerUid(socket) : GetPeerIdentity(socket).Uid;
                 if (actualUid != expectedUid)
+                {
                     throw new IOException("The IPC server has an unexpected owner.");
+                }
+
                 return new NetworkStream(socket, ownsSocket: true);
             }
             catch (SocketException ex) when (
@@ -181,14 +203,19 @@ internal sealed partial class UnixIpcEndpoint
     {
         for (int size = 4096; size <= 1024 * 1024; size *= 2)
         {
-            var buffer = new byte[size];
+            byte[] buffer = new byte[size];
             fixed (byte* pointer = buffer)
             {
                 int error = GetGroupByName("etherbus", out var group, pointer, (nuint)size, out nint result);
                 if (error == 0)
+                {
                     return result == 0 ? null : group.Gid;
+                }
+
                 if (error != 34)
+                {
                     throw new Win32Exception(error, "Cannot resolve the EtherBus IPC group.");
+                }
             }
         }
         throw new IOException("The EtherBus IPC group record exceeds the supported size.");

@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Net.NetworkInformation;
 using EtherBus.Core;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -27,7 +25,9 @@ public sealed class ReconcilerWorker(
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
         {
             if (_hubWorker?.CurrentConfiguration.Role == NodeRole.Host)
+            {
                 continue;
+            }
 
             try
             {
@@ -51,19 +51,19 @@ public sealed class ReconcilerWorker(
 
         if (cfg.SunshineHandoff)
         {
-            var procNames = Process.GetProcesses().Select(p =>
+            string[] procNames = [.. Process.GetProcesses().Select(p =>
             {
                 try { return p.ProcessName; }
                 catch { return string.Empty; }
                 finally { p.Dispose(); }
-            }).Where(n => n.Length > 0).ToArray();
+            }).Where(n => n.Length > 0)];
 
-            var udpPorts = GetActiveUdpPorts();
-            var provider = StreamDetection.DetectActiveStreamingProvider(procNames, udpPorts, cfg.SunshinePort);
+            int[] udpPorts = GetActiveUdpPorts();
+            string? provider = StreamDetection.DetectActiveStreamingProvider(procNames, udpPorts, cfg.SunshinePort);
             _ipcServer.SetStreamActive(provider is not null);
         }
 
-        var hasBoundSlots = cfg.GamepadSlots is { Count: > 0 };
+        bool hasBoundSlots = cfg.GamepadSlots is { Count: > 0 };
         if ((!cfg.AutoConnectFavorites || snap.Favorites.Count == 0) && !hasBoundSlots)
         {
             await ProbeStaticPeersBoundedAsync(ct).ConfigureAwait(false);
@@ -85,12 +85,14 @@ public sealed class ReconcilerWorker(
             isPowerSuspended: updatedSnap.IsPowerSuspended && cfg.AutoDetachOnSleep,
             persistentGamepadSlots: cfg.GamepadSlots);
 
-        foreach (var port in plan.PortsToDetach)
+        foreach (int port in plan.PortsToDetach)
         {
             _logger.LogInformation("Reconciler detaching port {Port}.", port);
             var detached = await _backend.DetachPortAsync(port, ct).ConfigureAwait(false);
             if (!detached.IsSuccess)
+            {
                 _logger.LogWarning("Detach of port {Port} failed: {Message}", port, detached.ErrorMessage);
+            }
         }
 
         foreach (var fav in plan.FavoritesToAttach)
@@ -98,7 +100,10 @@ public sealed class ReconcilerWorker(
             try
             {
                 var hostRes = await _backend.QueryHostAsync(fav.ServerIp, ct).ConfigureAwait(false);
-                if (!hostRes.IsSuccess) continue;
+                if (!hostRes.IsSuccess)
+                {
+                    continue;
+                }
 
                 var target = DeviceLifecycleEngine.ResolveFavoriteTarget(fav, hostRes.Value!.Devices);
                 if (!target.IsSuccess)
@@ -111,8 +116,10 @@ public sealed class ReconcilerWorker(
                     fav.Description, fav.ServerIp, target.Value!.BusId);
                 var attached = await _backend.AttachDeviceAsync(fav.ServerIp, target.Value!.BusId, ct).ConfigureAwait(false);
                 if (!attached.IsSuccess)
+                {
                     _logger.LogWarning("Attach of {Host}/{BusId} failed: {Message}",
                         fav.ServerIp, target.Value!.BusId, attached.ErrorMessage);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -132,7 +139,9 @@ public sealed class ReconcilerWorker(
     {
         var staticPeers = _hubWorker?.CurrentConfiguration.StaticPeers;
         if (staticPeers is not { Count: > 0 })
+        {
             return;
+        }
 
         using var gate = new SemaphoreSlim(4, 4);
         await Task.WhenAll(staticPeers.Select(async peer =>
@@ -144,7 +153,9 @@ public sealed class ReconcilerWorker(
                 peerCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
                 var query = await _backend.QueryHostAsync(peer.Host, peerCts.Token).ConfigureAwait(false);
                 if (query.IsSuccess)
+                {
                     _ipcServer.SyncDiscoveredHost(query.Value!);
+                }
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -157,18 +168,17 @@ public sealed class ReconcilerWorker(
         })).ConfigureAwait(false);
     }
 
-    private static IReadOnlyCollection<int> GetActiveUdpPorts()
+    private static int[] GetActiveUdpPorts()
     {
         try
         {
-            return IPGlobalProperties.GetIPGlobalProperties()
+            return [.. IPGlobalProperties.GetIPGlobalProperties()
                 .GetActiveUdpListeners()
-                .Select(ep => ep.Port)
-                .ToArray();
+                .Select(ep => ep.Port)];
         }
         catch
         {
-            return Array.Empty<int>();
+            return [];
         }
     }
 }

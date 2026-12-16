@@ -14,19 +14,19 @@ public static class FirewallActions
     private const string PrivateRuleName = "EtherBus Service (UDP 3245 Gamepad Slots)";
     private const string DomainRuleName = "EtherBus Gamepad (Domain)";
     private static readonly string[] ManagedRuleNames =
-    {
+    [
         PrivateRuleName,
         DomainRuleName
-    };
+    ];
 
     [CustomAction]
     public static ActionResult PrepareFirewallRollback(Session session) => Run(session, policy =>
     {
-        var productCode = Guid.Parse(session["ProductCode"]).ToString("B");
-        var executable = GetServiceExecutablePath();
+        string productCode = Guid.Parse(session["ProductCode"]).ToString("B");
+        string executable = GetServiceExecutablePath();
         var plan = new FirewallPlan();
 
-        foreach (var ruleName in ManagedRuleNames)
+        foreach (string ruleName in ManagedRuleNames)
         {
             var existingBackups = policy.FindBackupsForRule(ruleName, executable);
             object original = policy.Find(ruleName);
@@ -79,9 +79,11 @@ public static class FirewallActions
         }
 
         if (plan.Rules.Count == 0 && plan.StaleBackups.Count == 0)
+        {
             return ActionResult.Success;
+        }
 
-        var data = new CustomActionData { ["plan"] = SerializePlan(plan) }.ToString();
+        string data = new CustomActionData { ["plan"] = SerializePlan(plan) }.ToString();
         session["StageFirewallRule"] = data;
         session["RollbackFirewallRule"] = data;
         session["CommitFirewallRule"] = data;
@@ -92,7 +94,7 @@ public static class FirewallActions
     public static ActionResult StageFirewallRule(Session session) => Run(session, policy =>
     {
         var plan = DeserializePlan(session.CustomActionData["plan"]);
-        var executable = GetServiceExecutablePath();
+        string executable = GetServiceExecutablePath();
 
         foreach (var stale in plan.StaleBackups)
         {
@@ -108,7 +110,11 @@ public static class FirewallActions
             }
 
             object backupObj = policy.Find(stale.BackupName);
-            if (backupObj == null) continue;
+            if (backupObj == null)
+            {
+                continue;
+            }
+
             try
             {
                 dynamic backupRule = backupObj;
@@ -158,7 +164,11 @@ public static class FirewallActions
             try
             {
                 staged = policy.Find(entry.BackupName);
-                if (staged == null) continue;
+                if (staged == null)
+                {
+                    continue;
+                }
+
                 policy.TryRemove(entry.RuleName);
                 dynamic rule = staged;
                 rule.Name = entry.RuleName;
@@ -175,7 +185,11 @@ public static class FirewallActions
             }
         }
 
-        if (firstError != null) throw firstError;
+        if (firstError != null)
+        {
+            throw firstError;
+        }
+
         return ActionResult.Success;
     });
 
@@ -183,7 +197,7 @@ public static class FirewallActions
     public static ActionResult CommitFirewallRule(Session session) => Run(session, policy =>
     {
         var plan = DeserializePlan(session.CustomActionData["plan"]);
-        var executable = GetServiceExecutablePath();
+        string executable = GetServiceExecutablePath();
 
         // Validate every replacement rule before deleting any backup so a partial failure preserves full rollback state.
         foreach (var entry in plan.Rules)
@@ -257,10 +271,18 @@ public static class FirewallActions
 
     private static bool IsBackupNameForRule(string candidateName, string ruleName)
     {
-        if (string.IsNullOrEmpty(candidateName)) return false;
-        var prefix = ruleName + " backup ";
-        if (!candidateName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
-        var suffix = candidateName.Substring(prefix.Length);
+        if (string.IsNullOrEmpty(candidateName))
+        {
+            return false;
+        }
+
+        string prefix = ruleName + " backup ";
+        if (!candidateName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string suffix = candidateName.Substring(prefix.Length);
         return Guid.TryParseExact(suffix, "B", out _);
     }
 
@@ -297,7 +319,9 @@ public static class FirewallActions
     private static void Release(object value)
     {
         if (value != null && Marshal.IsComObject(value))
+        {
             Marshal.FinalReleaseComObject(value);
+        }
     }
 
     private sealed class BackupRuleInfo
@@ -364,13 +388,21 @@ public static class FirewallActions
             {
                 while (enumerator.MoveNext())
                 {
-                    var current = enumerator.Current;
+                    object current = enumerator.Current;
                     try
                     {
-                        if (current == null) continue;
+                        if (current == null)
+                        {
+                            continue;
+                        }
+
                         dynamic rule = current;
-                        var candidateName = (string)rule.Name;
-                        if (!IsBackupNameForRule(candidateName, ruleName)) continue;
+                        string candidateName = (string)rule.Name;
+                        if (!IsBackupNameForRule(candidateName, ruleName))
+                        {
+                            continue;
+                        }
+
                         matches.Add(new BackupRuleInfo
                         {
                             Name = candidateName,
@@ -386,7 +418,11 @@ public static class FirewallActions
             }
             finally
             {
-                if (enumerator is IDisposable disposable) disposable.Dispose();
+                if (enumerator is IDisposable disposable)
+                {
+                    disposable.Dispose();
+                }
+
                 Release(enumerator);
             }
 

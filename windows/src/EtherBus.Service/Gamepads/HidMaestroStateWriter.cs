@@ -24,9 +24,12 @@ internal static class HidMaestroStateWriter
             Expression.ElementInit(add, Expression.Constant(Enum.Parse(axisType, axis.Name), axisType),
                 Expression.Invoke(Expression.Constant(axis.Value), input))));
         var hats = Array.CreateInstance(hatType, 9);
-        var hatNames = new[] { "None", "North", "NorthEast", "East", "SouthEast", "South", "SouthWest", "West", "NorthWest" };
-        for (var i = 0; i < hatNames.Length; i++)
+        string[] hatNames = ["None", "North", "NorthEast", "East", "SouthEast", "South", "SouthWest", "West", "NorthWest"];
+        for (int i = 0; i < hatNames.Length; i++)
+        {
             hats.SetValue(Enum.Parse(hatType, hatNames[i]), i);
+        }
+
         var buttons = Expression.Property(input, nameof(GamepadInputState.Buttons));
         var mappedButtons = Expression.Call(typeof(GamepadStateMapping), nameof(GamepadStateMapping.HidButtons), null, buttons);
         var hatIndex = Expression.Call(typeof(GamepadStateMapping), nameof(GamepadStateMapping.HatIndex), null, buttons);

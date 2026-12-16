@@ -67,7 +67,7 @@ public sealed class HubKernelStateEngineTests
     [Fact]
     public void PlanMatchBusIdCleanup_RemovesUnallowedOwnedEntriesWhilePreservingExternalEntries()
     {
-        var kernelMatches = new[] { "1-1.2", "1-1.3", "2-4" };
+        string[] kernelMatches = ["1-1.2", "1-1.3", "2-4"];
         var owned = new HashSet<string>(StringComparer.Ordinal) { "1-1.2", "1-1.3" };
         var allowedNow = new HashSet<string>(StringComparer.Ordinal) { "1-1.3" };
 
@@ -80,8 +80,8 @@ public sealed class HubKernelStateEngineTests
     [Fact]
     public void CanBindAnotherDevice_EnforcesMainlineKernelMaxBusId16()
     {
-        var sixteen = Enumerable.Range(1, 16).Select(i => $"1-{i}").ToArray();
-        var fifteen = Enumerable.Range(1, 15).Select(i => $"1-{i}").ToArray();
+        string[] sixteen = [.. Enumerable.Range(1, 16).Select(i => $"1-{i}")];
+        string[] fifteen = [.. Enumerable.Range(1, 15).Select(i => $"1-{i}")];
 
         Assert.False(HubKernelStateEngine.CanBindAnotherDevice(sixteen, maxBoundDevices: 16));
         Assert.True(HubKernelStateEngine.CanBindAnotherDevice(fifteen, maxBoundDevices: 16));
@@ -101,7 +101,7 @@ public sealed class HubKernelStateEngineTests
             var bad = HubPairingCodeEngine.VerifyAttempt(code, "000000", nowMonotonicMs: 10_000 + i * 1000);
             Assert.Equal(PairingVerificationOutcome.InvalidCode, bad.Outcome);
             Assert.NotNull(bad.UpdatedCode);
-            Assert.Equal(i, bad.UpdatedCode!.FailedAttempts);
+            Assert.Equal(i, bad.UpdatedCode.FailedAttempts);
             code = bad.UpdatedCode;
         }
 
@@ -110,7 +110,7 @@ public sealed class HubKernelStateEngineTests
         Assert.Null(fifthBad.UpdatedCode);
 
         // Fresh code succeeds once and is consumed immediately
-        var fresh = HubPairingCodeEngine.CreateFromCode("123456", nowMonotonicMs: 20_000, ttlSeconds: 60).Value!;
+        var fresh = HubPairingCodeEngine.CreateFromCode("123456", nowMonotonicMs: 20_000, ttlSeconds: 60).Value;
         var ok = HubPairingCodeEngine.VerifyAttempt(fresh, "123456", nowMonotonicMs: 50_000);
         Assert.Equal(PairingVerificationOutcome.Valid, ok.Outcome);
         Assert.Null(ok.UpdatedCode);

@@ -2,7 +2,6 @@ using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -40,7 +39,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
         using var concurrencyGate = new SemaphoreSlim(MaxConcurrentClients, MaxConcurrentClients);
         var activeClientTasks = new List<Task>();
         NamedPipeServerStream? listener = null;
-        var firstInstance = true;
+        bool firstInstance = true;
 
         _logger.LogInformation("Starting Named Pipe IPC server on \\\\.\\pipe\\{PipeName}", IpcConstants.PipeName);
 
@@ -48,7 +47,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                var permitAcquired = false;
+                bool permitAcquired = false;
                 try
                 {
                     if (listener is null)
@@ -97,7 +96,10 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
                     if (permitAcquired)
+                    {
                         concurrencyGate.Release();
+                    }
+
                     break;
                 }
                 catch (Exception ex)
@@ -124,7 +126,9 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                     }
 
                     if (permitAcquired)
+                    {
                         concurrencyGate.Release();
+                    }
 
                     _logger.LogError(ex, "Named Pipe accept loop error; backing off briefly.");
                     await Task.Delay(TimeSpan.FromMilliseconds(500), stoppingToken).ConfigureAwait(false);
@@ -135,7 +139,9 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
         {
             listener?.Dispose();
             if (activeClientTasks.Count > 0)
+            {
                 await Task.WhenAll(activeClientTasks).ConfigureAwait(false);
+            }
         }
     }
 
@@ -175,7 +181,9 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
 
         _logger.LogInformation("Starting Unix Domain Socket IPC server on {SocketPath}", endpoint.SocketPath);
         if (endpoint.ServiceUid == 0 && endpoint.ControlGroup is null)
+        {
             _logger.LogWarning("The etherbus group is absent; IPC access is restricted to root.");
+        }
 
         using var concurrencyGate = new SemaphoreSlim(MaxConcurrentClients, MaxConcurrentClients);
         var activeClientTasks = new List<Task>();
@@ -185,7 +193,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
             while (!stoppingToken.IsCancellationRequested)
             {
                 await concurrencyGate.WaitAsync(stoppingToken).ConfigureAwait(false);
-                var permitHeld = true;
+                bool permitHeld = true;
                 try
                 {
                     var clientSocket = await listener.AcceptAsync(stoppingToken).ConfigureAwait(false);
@@ -199,7 +207,7 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
 
                     var stream = new NetworkStream(clientSocket, ownsSocket: true);
                     permitHeld = false;
-                    var unixPeer = authorized.Value!;
+                    var unixPeer = authorized.Value;
                     var task = RunClientWithPermitAsync(
                         stream,
                         () => clientSocket.Connected,
@@ -213,7 +221,9 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                 finally
                 {
                     if (permitHeld)
+                    {
                         concurrencyGate.Release();
+                    }
                 }
             }
         }
@@ -224,9 +234,14 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
         finally
         {
             if (activeClientTasks.Count > 0)
+            {
                 await Task.WhenAll(activeClientTasks).ConfigureAwait(false);
+            }
+
             if (File.Exists(endpoint.SocketPath))
+            {
                 File.Delete(endpoint.SocketPath);
+            }
         }
     }
 
@@ -277,7 +292,10 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                     if (!readRes.IsSuccess)
                     {
                         if (readRes.ErrorCode != "EOF" && !readDeadline.IsCancellationRequested)
+                        {
                             _logger.LogWarning("Closing IPC client due to framing error {Code}: {Msg}", readRes.ErrorCode, readRes.ErrorMessage);
+                        }
+
                         break;
                     }
 

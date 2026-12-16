@@ -3,7 +3,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -17,7 +16,7 @@ public sealed class ServiceStateStore
 {
     private readonly ILogger<ServiceStateStore> _logger;
     private readonly string _statePath;
-    private readonly object _ioLock = new();
+    private readonly Lock _ioLock = new();
     private string? _healthError;
 
     public ServiceStateStore(ILogger<ServiceStateStore> logger, string? explicitPath = null)
@@ -38,27 +37,32 @@ public sealed class ServiceStateStore
     }
 
     public string StatePath => _statePath;
-    public string? HealthError { get { lock (_ioLock) return _healthError; } }
+    public string? HealthError { get { lock (_ioLock) { return _healthError; } } }
 
     public static string ResolveDefaultStatePath()
     {
         if (OperatingSystem.IsWindows())
         {
-            var isWindowsService = Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService();
+            bool isWindowsService = Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService();
             return ResolveDefaultStatePath(isWindowsService);
         }
 
         if (OperatingSystem.IsLinux())
+        {
             return Path.Combine(LinuxStateStorage.ResolveDirectory(UnixIpcEndpoint.GetEffectiveUid() == 0), "state.json");
+        }
+
         throw new PlatformNotSupportedException("EtherBus supports Windows and Linux service hosts.");
     }
 
     internal static string ResolveDefaultStatePath(bool machineService)
     {
         if (!OperatingSystem.IsWindows())
+        {
             return ResolveDefaultStatePath();
+        }
 
-        var baseDir = Environment.GetFolderPath(machineService
+        string baseDir = Environment.GetFolderPath(machineService
             ? Environment.SpecialFolder.CommonApplicationData
             : Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(baseDir, "EtherBus", "state.json");
@@ -100,12 +104,17 @@ public sealed class ServiceStateStore
             {
                 var current = LoadLocked();
                 if (!current.IsSuccess)
+                {
                     return Result<PersistedServiceState>.Fail(current.ErrorCode, current.ErrorMessage);
+                }
 
                 var next = update(current.Value!);
                 var validation = ServiceConfigurationValidation.Validate(next);
                 if (!validation.IsSuccess)
+                {
                     return Result<PersistedServiceState>.Fail(validation.ErrorCode, validation.ErrorMessage);
+                }
+
                 var save = SaveLocked(next);
                 return save.IsSuccess
                     ? Result<PersistedServiceState>.Ok(next)
@@ -124,9 +133,8 @@ public sealed class ServiceStateStore
     {
         try
         {
-            var json = File.ReadAllText(_statePath);
-            var parsed = JsonSerializer.Deserialize<PersistedServiceState>(json, IpcFraming.JsonOptions);
-            if (parsed is null) throw new InvalidDataException("State file contained an empty document.");
+            string json = File.ReadAllText(_statePath);
+            var parsed = JsonSerializer.Deserialize<PersistedServiceState>(json, IpcFraming.JsonOptions) ?? throw new InvalidDataException("State file contained an empty document.");
             var validation = ServiceConfigurationValidation.Validate(parsed);
             if (!validation.IsSuccess)
             {
@@ -149,15 +157,19 @@ public sealed class ServiceStateStore
         }
     }
 
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new(IpcFraming.JsonOptions) { WriteIndented = true };
+
     private Result<string> SaveLocked(PersistedServiceState state)
     {
         try
         {
-            var dir = Path.GetDirectoryName(_statePath);
+            string? dir = Path.GetDirectoryName(_statePath);
             if (!string.IsNullOrEmpty(dir))
+            {
                 PrivateStateFile.CreateDirectory(dir);
+            }
 
-            var json = JsonSerializer.Serialize(state, new JsonSerializerOptions(IpcFraming.JsonOptions) { WriteIndented = true });
+            string json = JsonSerializer.Serialize(state, IndentedJsonOptions);
             PrivateStateFile.WriteAtomic(_statePath, Encoding.UTF8.GetBytes(json), overwrite: true);
             _healthError = null;
             return Result<string>.Ok(_statePath);

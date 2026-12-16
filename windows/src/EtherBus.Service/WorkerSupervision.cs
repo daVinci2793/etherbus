@@ -1,5 +1,3 @@
-using Microsoft.Extensions.Logging;
-
 namespace EtherBus.Service;
 
 internal static class WorkerSupervision

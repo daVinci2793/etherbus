@@ -42,7 +42,10 @@ public static class HidMaestroRumbleDecoder
         if (source == XInputOutputSource)
         {
             if (profile is not (VirtualGamepadProfile.Xbox360 or VirtualGamepadProfile.XboxOne))
+            {
                 return false;
+            }
+
             if (data.Length >= 5 && (data[4] & XusbVibrationFlag) != 0)
             {
                 (largeMotor, smallMotor) = (data[2], data[3]);
@@ -52,7 +55,9 @@ public static class HidMaestroRumbleDecoder
         }
 
         if (source != HidOutputSource)
+        {
             return false;
+        }
 
         return profile switch
         {
@@ -74,19 +79,21 @@ public static class HidMaestroRumbleDecoder
     {
         (largeMotor, smallMotor) = (0, 0);
         if (fields is null)
+        {
             return false;
+        }
 
         // DualSense USB output reports carry validFlag0 where bits 0..1 enable vibration/haptics;
         // ignore LED-only or trigger-only packets that do not update motor levels.
-        if (fields.TryGetValue("validFlag0", out var validFlagObj) &&
-            TryConvertByte(validFlagObj, out var validFlag0) &&
+        if (fields.TryGetValue("validFlag0", out object? validFlagObj) &&
+            TryConvertByte(validFlagObj, out byte validFlag0) &&
             (validFlag0 & DualSenseRumbleValidMask) == 0)
         {
             return false;
         }
 
-        var hasLeft = fields.TryGetValue("leftMotor", out var leftObj) && TryConvertByte(leftObj, out largeMotor);
-        var hasRight = fields.TryGetValue("rightMotor", out var rightObj) && TryConvertByte(rightObj, out smallMotor);
+        bool hasLeft = fields.TryGetValue("leftMotor", out object? leftObj) && TryConvertByte(leftObj, out largeMotor);
+        bool hasRight = fields.TryGetValue("rightMotor", out object? rightObj) && TryConvertByte(rightObj, out smallMotor);
         return hasLeft || hasRight;
     }
 
@@ -115,26 +122,44 @@ public static class HidMaestroRumbleDecoder
         // [0]=enableMask (bit1=leftMain, bit0=rightMain), [1]=leftTrig, [2]=rightTrig,
         // [3]=leftMain (0..100), [4]=rightMain (0..100), [5]=duration (10ms units), [6]=delay, [7]=loop.
         if (reportId is not (0x00 or XboxOneBtReportId) || data.Length < 6)
+        {
             return false;
+        }
 
-        var enableMask = data[0];
-        var duration = data[5];
-        var touchesLeft = (enableMask & XboxOneLeftMainBit) != 0;
-        var touchesRight = (enableMask & XboxOneRightMainBit) != 0;
+        byte enableMask = data[0];
+        byte duration = data[5];
+        bool touchesLeft = (enableMask & XboxOneLeftMainBit) != 0;
+        bool touchesRight = (enableMask & XboxOneRightMainBit) != 0;
         if (!touchesLeft && !touchesRight)
+        {
             return false;
+        }
 
         if (duration == 0)
         {
-            if (touchesLeft) largeMotor = 0;
-            if (touchesRight) smallMotor = 0;
+            if (touchesLeft)
+            {
+                largeMotor = 0;
+            }
+
+            if (touchesRight)
+            {
+                smallMotor = 0;
+            }
+
             return true;
         }
 
         if (touchesLeft)
+        {
             largeMotor = (byte)((Math.Min(data[3], (byte)100) * 255 + 50) / 100);
+        }
+
         if (touchesRight)
+        {
             smallMotor = (byte)((Math.Min(data[4], (byte)100) * 255 + 50) / 100);
+        }
+
         return true;
     }
 
@@ -150,7 +175,10 @@ public static class HidMaestroRumbleDecoder
         if (reportId == DualSenseUsbReportId && data.Length >= 4)
         {
             if ((data[0] & DualSenseRumbleValidMask) == 0)
+            {
                 return false;
+            }
+
             (largeMotor, smallMotor) = (data[3], data[2]);
             return true;
         }
@@ -159,7 +187,10 @@ public static class HidMaestroRumbleDecoder
         if (reportId == DualSenseBtReportId && data.Length >= 5)
         {
             if ((data[1] & DualSenseRumbleValidMask) == 0)
+            {
                 return false;
+            }
+
             (largeMotor, smallMotor) = (data[4], data[3]);
             return true;
         }

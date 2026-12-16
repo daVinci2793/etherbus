@@ -40,12 +40,20 @@ public static class InstallationActions
         try
         {
             using var manager = PInvoke.OpenSCManager(null, null, 1);
-            if (manager.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (manager.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
             using var service = PInvoke.OpenService(manager, ServiceName, 1);
             if (service.IsInvalid)
             {
-                var error = Marshal.GetLastWin32Error();
-                if (error == 1060) return ActionResult.Success;
+                int error = Marshal.GetLastWin32Error();
+                if (error == 1060)
+                {
+                    return ActionResult.Success;
+                }
+
                 throw new Win32Exception(error);
             }
             using var controller = new ServiceController(ServiceName);
@@ -61,7 +69,7 @@ public static class InstallationActions
                 RebootMessage = recovery->lpRebootMsg.ToString(),
                 Actions = new uint[checked((int)recovery->cActions * 2)]
             };
-            for (var index = 0; index < recovery->cActions; index++)
+            for (int index = 0; index < recovery->cActions; index++)
             {
                 snapshot.Actions[index * 2] = (uint)recovery->lpsaActions[index].Type;
                 snapshot.Actions[index * 2 + 1] = recovery->lpsaActions[index].Delay;
@@ -91,9 +99,17 @@ public static class InstallationActions
             using var input = new MemoryStream(Convert.FromBase64String(session.CustomActionData["snapshot"]));
             var snapshot = (ServiceSnapshot)new DataContractJsonSerializer(typeof(ServiceSnapshot)).ReadObject(input);
             using var manager = PInvoke.OpenSCManager(null, null, 1);
-            if (manager.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (manager.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
             using var service = PInvoke.OpenService(manager, ServiceName, 0x0002 | 0x0010);
-            if (service.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (service.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
             using var controller = new ServiceController(ServiceName);
             if (!snapshot.WasRunning && controller.Status != ServiceControllerStatus.Stopped)
             {
@@ -105,8 +121,11 @@ public static class InstallationActions
             var delayed = new SERVICE_DELAYED_AUTO_START_INFO { fDelayedAutostart = snapshot.Delayed };
             Check(PInvoke.ChangeServiceConfig2W(service, SERVICE_CONFIG.SERVICE_CONFIG_DELAYED_AUTO_START_INFO, &delayed));
             var actions = new SC_ACTION[Math.Max(1, snapshot.Actions.Length / 2)];
-            for (var index = 0; index < snapshot.Actions.Length / 2; index++)
+            for (int index = 0; index < snapshot.Actions.Length / 2; index++)
+            {
                 actions[index] = new SC_ACTION { Type = (SC_ACTION_TYPE)snapshot.Actions[index * 2], Delay = snapshot.Actions[index * 2 + 1] };
+            }
+
             fixed (SC_ACTION* nativeActions = actions)
             fixed (char* command = snapshot.Command ?? "")
             fixed (char* rebootMessage = snapshot.RebootMessage ?? "")
@@ -125,21 +144,33 @@ public static class InstallationActions
             if (snapshot.WasRunning && controller.Status != ServiceControllerStatus.Running)
             {
                 if (controller.Status == ServiceControllerStatus.StopPending)
+                {
                     controller.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(30));
+                }
+
                 if (snapshot.StartType == (int)ServiceStartMode.Disabled)
+                {
                     Check(PInvoke.ChangeServiceConfig(service, (ENUM_SERVICE_TYPE)uint.MaxValue,
                         SERVICE_START_TYPE.SERVICE_DEMAND_START, (SERVICE_ERROR)uint.MaxValue, null, null, null, null, null, null));
+                }
+
                 try
                 {
                     controller.Refresh();
-                    if (controller.Status == ServiceControllerStatus.Stopped) controller.Start();
+                    if (controller.Status == ServiceControllerStatus.Stopped)
+                    {
+                        controller.Start();
+                    }
+
                     controller.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
                 }
                 finally
                 {
                     if (snapshot.StartType == (int)ServiceStartMode.Disabled)
+                    {
                         Check(PInvoke.ChangeServiceConfig(service, (ENUM_SERVICE_TYPE)uint.MaxValue,
                             SERVICE_START_TYPE.SERVICE_DISABLED, (SERVICE_ERROR)uint.MaxValue, null, null, null, null, null, null));
+                    }
                 }
             }
             return ActionResult.Success;
@@ -157,8 +188,8 @@ public static class InstallationActions
         try
         {
             _ = Guid.Parse(session.CustomActionData["ProductCode"]);
-            var directory = GetInstallDirectory();
-            var driversDirectory = Path.Combine(directory, "drivers");
+            string directory = GetInstallDirectory();
+            string driversDirectory = Path.Combine(directory, "drivers");
             ValidateProtectedInstallDirectory(directory);
             ValidateProtectedInstallDirectory(driversDirectory);
 
@@ -169,7 +200,7 @@ public static class InstallationActions
                 new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.cat"), session.CustomActionData["UdeCatHash"], "drivers\\usbip2_ude.cat")
             };
 
-            var exitCode = RunInstalledHelper(session, "--install-driver", pinnedArtifacts);
+            int exitCode = RunInstalledHelper(session, "--install-driver", pinnedArtifacts);
             if (exitCode == 3010)
             {
                 RecordPendingDriverReboot();
@@ -194,10 +225,13 @@ public static class InstallationActions
     {
         try
         {
-            var mode = session.CustomActionData["StartMode"].TrimStart('#');
-            if (mode != "" && mode != "2" && mode != "3" && mode != "4")
+            string mode = session.CustomActionData["StartMode"].TrimStart('#');
+            if (mode is not "" and not "2" and not "3" and not "4")
+            {
                 throw new InvalidDataException("Invalid service startup mode.");
-            return RunInstalledHelper(session, "--install --start-mode=" + mode, Array.Empty<PinnedArtifact>()) == 0
+            }
+
+            return RunInstalledHelper(session, "--install --start-mode=" + mode, []) == 0
                 ? ActionResult.Success : ActionResult.Failure;
         }
         catch (Exception ex)
@@ -227,7 +261,11 @@ public static class InstallationActions
 
     private static bool IsTrustedAdminSid(string sid)
     {
-        if (string.IsNullOrWhiteSpace(sid)) return false;
+        if (string.IsNullOrWhiteSpace(sid))
+        {
+            return false;
+        }
+
         return sid.Equals(LocalSystemSid, StringComparison.OrdinalIgnoreCase)
             || sid.Equals(BuiltinAdministratorsSid, StringComparison.OrdinalIgnoreCase)
             || sid.Equals(TrustedInstallerSid, StringComparison.OrdinalIgnoreCase);
@@ -236,14 +274,18 @@ public static class InstallationActions
     private static void ValidateProtectedInstallDirectory(string directoryPath)
     {
         if (!Directory.Exists(directoryPath))
+        {
             throw new DirectoryNotFoundException($"Protected installation directory does not exist: '{directoryPath}'.");
+        }
 
         var info = new DirectoryInfo(directoryPath);
         if ((info.Attributes & System.IO.FileAttributes.ReparsePoint) != 0)
+        {
             throw new InvalidOperationException($"Installation directory must not be a reparse point: '{directoryPath}'.");
+        }
 
         var security = Directory.GetAccessControl(directoryPath, AccessControlSections.Owner | AccessControlSections.Access);
-        var ownerSid = security.GetOwner(typeof(SecurityIdentifier))?.Value;
+        string ownerSid = security.GetOwner(typeof(SecurityIdentifier))?.Value;
         if (!IsTrustedAdminSid(ownerSid))
         {
             throw new InvalidOperationException(
@@ -253,13 +295,24 @@ public static class InstallationActions
         var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
         foreach (FileSystemAccessRule rule in rules)
         {
-            if (rule.AccessControlType != AccessControlType.Allow) continue;
-            var sid = rule.IdentityReference.Value;
-            if (IsTrustedAdminSid(sid)) continue;
-            var isInheritOnly = (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0;
-            if (string.Equals(sid, CreatorOwnerSid, StringComparison.OrdinalIgnoreCase) && isInheritOnly) continue;
+            if (rule.AccessControlType != AccessControlType.Allow)
+            {
+                continue;
+            }
 
-            var mask = unchecked((uint)rule.FileSystemRights);
+            string sid = rule.IdentityReference.Value;
+            if (IsTrustedAdminSid(sid))
+            {
+                continue;
+            }
+
+            bool isInheritOnly = (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0;
+            if (string.Equals(sid, CreatorOwnerSid, StringComparison.OrdinalIgnoreCase) && isInheritOnly)
+            {
+                continue;
+            }
+
+            uint mask = unchecked((uint)rule.FileSystemRights);
             if ((mask & NonAdminForbiddenWriteMask) != 0)
             {
                 throw new InvalidOperationException(
@@ -270,13 +323,18 @@ public static class InstallationActions
 
     private static bool IsSha256Hex(string value)
     {
-        if (string.IsNullOrEmpty(value) || value.Length != 64) return false;
-        foreach (var ch in value)
+        if (string.IsNullOrEmpty(value) || value.Length != 64)
         {
-            var isHex = (ch >= '0' && ch <= '9')
-                || (ch >= 'a' && ch <= 'f')
-                || (ch >= 'A' && ch <= 'F');
-            if (!isHex) return false;
+            return false;
+        }
+
+        foreach (char ch in value)
+        {
+            bool isHex = ch is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
+            if (!isHex)
+            {
+                return false;
+            }
         }
         return true;
     }
@@ -284,22 +342,31 @@ public static class InstallationActions
     private static FileStream OpenAndVerifyArtifact(string path, string expectedHash, string label)
     {
         if (!IsSha256Hex(expectedHash))
+        {
             throw new InvalidDataException($"Missing or invalid pinned SHA-256 hash for '{label}'.");
+        }
 
         var attributes = File.GetAttributes(path);
         if ((attributes & System.IO.FileAttributes.ReparsePoint) != 0)
+        {
             throw new IOException($"Installation artifact must not be a reparse point: '{path}'.");
+        }
+
         if ((attributes & System.IO.FileAttributes.Directory) != 0)
+        {
             throw new IOException($"Installation artifact must be a regular file: '{path}'.");
+        }
 
         var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
             if ((File.GetAttributes(path) & System.IO.FileAttributes.ReparsePoint) != 0)
+            {
                 throw new IOException($"Installation artifact must not be a reparse point: '{path}'.");
+            }
 
             using var sha256 = SHA256.Create();
-            var actualHash = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "");
+            string actualHash = BitConverter.ToString(sha256.ComputeHash(stream)).Replace("-", "");
             if (!string.Equals(actualHash, expectedHash, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException(
@@ -317,21 +384,27 @@ public static class InstallationActions
 
     private static unsafe int RunInstalledHelper(Session session, string arguments, IReadOnlyList<PinnedArtifact> additionalArtifacts)
     {
-        var directory = GetInstallDirectory();
+        string directory = GetInstallDirectory();
         ValidateProtectedInstallDirectory(directory);
-        var executable = Path.Combine(directory, "EtherBus.Service.exe");
+        string executable = Path.Combine(directory, "EtherBus.Service.exe");
 
         var lockedStreams = new List<FileStream>(1 + additionalArtifacts.Count);
         try
         {
             lockedStreams.Add(OpenAndVerifyArtifact(executable, session.CustomActionData["ExpectedHash"], "EtherBus.Service.exe"));
             foreach (var artifact in additionalArtifacts)
+            {
                 lockedStreams.Add(OpenAndVerifyArtifact(artifact.Path, artifact.ExpectedHash, artifact.Label));
+            }
 
-            var gateName = @"Local\EtherBus.DriverSetup." + Guid.NewGuid().ToString("N");
+            string gateName = @"Local\EtherBus.DriverSetup." + Guid.NewGuid().ToString("N");
             using var gate = new EventWaitHandle(false, EventResetMode.ManualReset, gateName);
             using var job = PInvoke.CreateJobObject(null, null);
-            if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (job.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
             var limits = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             Check(PInvoke.SetInformationJobObject(job, JOBOBJECTINFOCLASS.JobObjectExtendedLimitInformation,
@@ -350,14 +423,26 @@ public static class InstallationActions
             var diagnostic = new StringBuilder();
             void Capture(object sender, DataReceivedEventArgs args)
             {
-                if (args.Data == null) return;
+                if (args.Data == null)
+                {
+                    return;
+                }
+
                 lock (diagnostic)
+                {
                     if (diagnostic.Length < 16384)
+                    {
                         diagnostic.AppendLine(args.Data.Substring(0, Math.Min(args.Data.Length, 16384 - diagnostic.Length)));
+                    }
+                }
             }
             process.OutputDataReceived += Capture;
             process.ErrorDataReceived += Capture;
-            if (!process.Start()) throw new InvalidOperationException("Could not start installation maintenance.");
+            if (!process.Start())
+            {
+                throw new InvalidOperationException("Could not start installation maintenance.");
+            }
+
             try
             {
                 process.BeginOutputReadLine();
@@ -367,13 +452,18 @@ public static class InstallationActions
                 // The helper waits before spawning driver tools, closing the job-assignment race.
                 gate.Set();
                 if (!process.WaitForExit(300000))
+                {
                     throw new System.TimeoutException("Installation maintenance exceeded five minutes.");
+                }
+
                 job.Dispose();
                 process.WaitForExit();
-                if (process.ExitCode != 0 && process.ExitCode != 3010)
+                if (process.ExitCode is not 0 and not 3010)
                 {
                     lock (diagnostic)
+                    {
                         session.Log("Installation maintenance failed with {0}: {1}", process.ExitCode, diagnostic.ToString());
+                    }
                 }
                 return process.ExitCode;
             }
@@ -390,7 +480,9 @@ public static class InstallationActions
         finally
         {
             foreach (var stream in lockedStreams)
+            {
                 stream.Dispose();
+            }
         }
     }
 
@@ -410,7 +502,10 @@ public static class InstallationActions
 
     private static void Check(BOOL success)
     {
-        if (!success) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (!success)
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
     }
 
     private sealed class PinnedArtifact(string path, string expectedHash, string label)

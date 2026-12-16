@@ -28,7 +28,7 @@ public class LinuxServiceTests
         Directory.CreateDirectory(oldDirectory);
         try
         {
-            var key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+            byte[] key = [.. Enumerable.Range(1, 32).Select(i => (byte)i)];
             File.WriteAllText(Path.Combine(oldDirectory, "state.json"), "{\"favorites\":[]}");
             File.WriteAllBytes(Path.Combine(oldDirectory, "gamepad.key"), key);
             LinuxStateStorage.PrepareDirectory(oldDirectory, newDirectory);
@@ -82,7 +82,7 @@ public class LinuxServiceTests
         Directory.CreateDirectory(oldDirectory);
         try
         {
-            var initialKey = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+            byte[] initialKey = [.. Enumerable.Range(1, 32).Select(i => (byte)i)];
             File.WriteAllText(Path.Combine(oldDirectory, "state.json"), "{\"favorites\":[]}");
             File.WriteAllBytes(Path.Combine(oldDirectory, "gamepad.key"), initialKey);
 
@@ -102,7 +102,7 @@ public class LinuxServiceTests
             LinuxStateStorage.PrepareDirectory(oldDirectory, newDirectory);
 
             // Simulate a downgrade replacing the legacy pairing key.
-            var downgradeKey = Enumerable.Range(100, 32).Select(i => (byte)i).ToArray();
+            byte[] downgradeKey = [.. Enumerable.Range(100, 32).Select(i => (byte)i)];
             File.WriteAllBytes(Path.Combine(oldDirectory, "gamepad.key"), downgradeKey);
             var keyDrift = Assert.Throws<IOException>(() => LinuxStateStorage.PrepareDirectory(oldDirectory, newDirectory));
             Assert.Contains("reconcile", keyDrift.Message, StringComparison.OrdinalIgnoreCase);
@@ -132,7 +132,7 @@ public class LinuxServiceTests
             const UnixFileMode permissiveMode =
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
 
-            var key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+            byte[] key = [.. Enumerable.Range(1, 32).Select(i => (byte)i)];
             string legacyState = Path.Combine(writableOld, "state.json");
             string legacyKey = Path.Combine(writableOld, "gamepad.key");
             File.WriteAllText(legacyState, "{\"favorites\":[]}");
@@ -204,7 +204,11 @@ public class LinuxServiceTests
     [Trait("Platform", "Linux")]
     public async Task UnixPeerCredentials_AreReadFromAConnectedKernelSocket()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
         string path = Path.Combine(Path.GetTempPath(), "etherbus-peer-" + Guid.NewGuid().ToString("N"));
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         using var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -226,7 +230,11 @@ public class LinuxServiceTests
     [Trait("Platform", "Linux")]
     public async Task ConnectClientAsync_FallsBackToUserSocketWhenSystemSocketIsMissingOrRefused()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
         string directory = Path.Combine(Path.GetTempPath(), "etherbus-ipc-fallback-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         string missingSystemPath = Path.Combine(directory, "missing.sock");
@@ -268,7 +276,9 @@ public class LinuxServiceTests
             await Assert.ThrowsAsync<SocketException>(async () =>
             {
                 if (OperatingSystem.IsLinux())
+                {
                     await UnixIpcEndpoint.ConnectClientAsync([missingSystemPath, userPath], 0, missingSystemPath, null, peerUidOverride, cts.Token);
+                }
             });
         }
         finally { Directory.Delete(directory, recursive: true); }
@@ -278,7 +288,11 @@ public class LinuxServiceTests
     [Trait("Platform", "Linux")]
     public async Task ConnectClientAsync_FallsBackToUserSocketWhenSystemSocketIsInaccessible()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
         string systemPath = UnixIpcEndpoint.SystemSocketPath;
         string directory = Path.Combine(Path.GetTempPath(), "etherbus-ipc-access-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -296,7 +310,10 @@ public class LinuxServiceTests
             async Task<Socket> ConnectWithDeniedSystem(string path, CancellationToken ct)
             {
                 if (path == systemPath)
+                {
                     throw new SocketException((int)SocketError.AccessDenied);
+                }
+
                 var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
                 try
                 {
@@ -328,6 +345,7 @@ public class LinuxServiceTests
             await Assert.ThrowsAsync<SocketException>(async () =>
             {
                 if (OperatingSystem.IsLinux())
+                {
                     await UnixIpcEndpoint.ConnectClientAsync(
                         [systemPath, userPath],
                         0,
@@ -335,6 +353,7 @@ public class LinuxServiceTests
                         ConnectWithDeniedSystem,
                         peerUidOverride,
                         cts.Token);
+                }
             });
         }
         finally { Directory.Delete(directory, recursive: true); }

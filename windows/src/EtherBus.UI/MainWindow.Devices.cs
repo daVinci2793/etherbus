@@ -84,10 +84,10 @@ public partial class MainWindow
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var displayName = dev.Description;
+                string displayName = dev.Description;
                 if (displayName.Contains("unknown", StringComparison.OrdinalIgnoreCase))
                 {
-                    var betterName = snap.DiscoveredHosts
+                    string? betterName = snap.DiscoveredHosts
                         .SelectMany(h => h.Devices)
                         .FirstOrDefault(d =>
                             string.Equals(d.ServerIp, dev.ServerIp, StringComparison.OrdinalIgnoreCase) &&
@@ -99,7 +99,9 @@ public partial class MainWindow
                             string.Equals(f.HardwareId, dev.HardwareId, StringComparison.OrdinalIgnoreCase))
                         ?.Description;
                     if (!string.IsNullOrWhiteSpace(betterName))
+                    {
                         displayName = betterName;
+                    }
                 }
 
                 var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -110,7 +112,7 @@ public partial class MainWindow
                 row.Children.Add(info);
 
                 var btnDetach = new Wpf.Ui.Controls.Button { Content = "Detach", Appearance = ControlAppearance.Secondary, Height = 30 };
-                var port = dev.Port;
+                int port = dev.Port;
                 btnDetach.Click += async (_, _) =>
                 {
                     var res = await _ipc.DetachPortAsync(port);
@@ -186,8 +188,8 @@ public partial class MainWindow
                 Grid.SetColumn(hdrLeft, 0);
                 hdr.Children.Add(hdrLeft);
 
-                var hostIp = host.ServerIp;
-                var expectedFp = pairedHost?.Fingerprint;
+                string hostIp = host.ServerIp;
+                string? expectedFp = pairedHost?.Fingerprint;
                 var btnPairAction = _pairedHostsError is null && pairedHost is not null
                     ? new Wpf.Ui.Controls.Button
                     {
@@ -208,9 +210,13 @@ public partial class MainWindow
                 btnPairAction.Click += async (_, _) =>
                 {
                     if (_pairedHostsError is null && expectedFp is not null)
+                    {
                         await UnpairHostAsync(hostIp, expectedFp);
+                    }
                     else
+                    {
                         await PairHostAsync(hostIp);
+                    }
                 };
 
                 var hdrActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -290,7 +296,10 @@ public partial class MainWindow
                         meta.Children.Add(modePill);
                     }
                     if (!string.IsNullOrEmpty(dev.HardwareId))
+                    {
                         meta.Children.Add(new System.Windows.Controls.TextBlock { Text = dev.HardwareId, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = fgSecondary, VerticalAlignment = VerticalAlignment.Center });
+                    }
+
                     left.Children.Add(meta);
                     Grid.SetColumn(left, 0);
                     rowGrid.Children.Add(left);
@@ -314,9 +323,9 @@ public partial class MainWindow
                     {
                         if (routing.Mode == DeviceRoutingMode.AvailableGamepad && !string.IsNullOrEmpty(dev.HardwareId))
                         {
-                            var devHost = host.ServerIp;
-                            var devHw = dev.HardwareId;
-                            var devDesc = dev.Description;
+                            string devHost = host.ServerIp;
+                            string devHw = dev.HardwareId;
+                            string devDesc = dev.Description;
                             var btnOptIn = new Wpf.Ui.Controls.Button
                             {
                                 Content = "Virtual Slot",
@@ -344,7 +353,9 @@ public partial class MainWindow
                         btnFav.Click += async (_, _) =>
                         {
                             if (isFav)
+                            {
                                 await _ipc.RemoveFavoriteAsync(host.ServerIp, dev.BusId, dev.HardwareId);
+                            }
                             else
                             {
                                 var saved = await _ipc.SaveFavoriteAsync(new SavedFavorite(host.ServerIp, dev.BusId, dev.Description, dev.HardwareId, dev.HostPolicy ?? FavoriteAttachPolicy.OnlyDuringStream));
@@ -420,7 +431,10 @@ public partial class MainWindow
                 addrPill.Margin = new Thickness(0, 0, 6, 0);
                 fMeta.Children.Add(addrPill);
                 if (!string.IsNullOrEmpty(fav.HardwareId))
+                {
                     fMeta.Children.Add(new System.Windows.Controls.TextBlock { Text = fav.HardwareId, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = fgSecondary, VerticalAlignment = VerticalAlignment.Center });
+                }
+
                 var boundSlot = GamepadSlotEditor.FindSlotForDevice(snap.Config?.GamepadSlots, fav.ServerIp, fav.HardwareId);
                 if (boundSlot is not null)
                 {
@@ -434,7 +448,7 @@ public partial class MainWindow
                 fGrid.Children.Add(fLeft);
 
                 var fRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                var policyLabel = fav.Policy switch
+                string policyLabel = fav.Policy switch
                 {
                     FavoriteAttachPolicy.OnlyDuringStream => "Stream Only",
                     FavoriteAttachPolicy.Always => "Always",
@@ -519,7 +533,7 @@ public partial class MainWindow
 
     private async void BtnQueryHost_Click(object sender, RoutedEventArgs e)
     {
-        var ip = txtHostIp.Text.Trim();
+        string ip = txtHostIp.Text.Trim();
         SetStatus($"Querying {ip} via EtherBus.Service...");
         var res = await _ipc.QueryHostAsync(ip);
         if (!res.IsSuccess)
@@ -536,8 +550,12 @@ public partial class MainWindow
 
     private async Task<bool> PairHostAsync(string rawHost)
     {
-        if (_closing || _pairingOperationActive) return false;
-        var host = rawHost.Trim();
+        if (_closing || _pairingOperationActive)
+        {
+            return false;
+        }
+
+        string host = rawHost.Trim();
         var validated = DeviceLifecycleEngine.ValidateHostAddress(host);
         if (!validated.IsSuccess)
         {
@@ -552,14 +570,18 @@ public partial class MainWindow
             var ct = _windowLifetime.Token;
             SetStatus($"Reading TLS fingerprint from {host}...");
             var identity = await _ipc.InspectControlIdentityAsync(host, ct);
-            if (_closing) return false;
+            if (_closing)
+            {
+                return false;
+            }
+
             if (!identity.IsSuccess)
             {
                 SetStatus($"Could not read fingerprint from {host}: {identity.ErrorMessage}");
                 return false;
             }
 
-            var fingerprint = identity.Value!.Fingerprint;
+            string fingerprint = identity.Value!.Fingerprint;
             var dialog = new PairHostDialog(
                 this,
                 host,
@@ -585,10 +607,16 @@ public partial class MainWindow
 
     private async Task UnpairHostAsync(string rawHost, string? expectedFingerprint = null)
     {
-        if (_closing || _pairingOperationActive) return;
-        var host = rawHost.Trim();
-        if (string.IsNullOrWhiteSpace(host))
+        if (_closing || _pairingOperationActive)
+        {
             return;
+        }
+
+        string host = rawHost.Trim();
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return;
+        }
 
         _pairingOperationActive = true;
         try
@@ -597,7 +625,11 @@ public partial class MainWindow
             if (!string.IsNullOrWhiteSpace(expectedFingerprint))
             {
                 var latest = await _ipc.ListPairedHostsAsync(ct);
-                if (_closing) return;
+                if (_closing)
+                {
+                    return;
+                }
+
                 if (!latest.IsSuccess)
                 {
                     _pairedHostsError = latest.ErrorMessage;
@@ -628,7 +660,11 @@ public partial class MainWindow
             }
 
             var result = await _ipc.ForgetHostAsync(new ForgetHostPayload(host), ct);
-            if (_closing) return;
+            if (_closing)
+            {
+                return;
+            }
+
             if (!result.IsSuccess && ConfirmDialog.Show(
                 this,
                 "Host Unreachable",
@@ -638,7 +674,10 @@ public partial class MainWindow
                 ControlAppearance.Danger))
             {
                 result = await _ipc.ForgetHostAsync(new ForgetHostPayload(host, LocalOnly: true), ct);
-                if (_closing) return;
+                if (_closing)
+                {
+                    return;
+                }
             }
 
             SetStatus(result.IsSuccess ? $"Local pairing removed for {host}." : result.ErrorMessage);
@@ -652,7 +691,10 @@ public partial class MainWindow
 
     private void TxtHostIp_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter) BtnQueryHost_Click(sender, e);
+        if (e.Key == Key.Enter)
+        {
+            BtnQueryHost_Click(sender, e);
+        }
     }
 
     private async void BtnRefresh_Click(object sender, RoutedEventArgs e) =>

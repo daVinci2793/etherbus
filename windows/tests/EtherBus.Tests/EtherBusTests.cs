@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.IO;
 using System.IO.Pipes;
 using System.Net;
 using System.Net.Sockets;
@@ -59,7 +58,7 @@ public class EtherBusTests
     public void DriverHealth_CachesProbeUntilMonotonicDeadline()
     {
         var clock = new ProbeClock();
-        var probes = 0;
+        int probes = 0;
         var checker = new DriverHealthChecker(clock, () =>
         {
             probes++;
@@ -107,9 +106,12 @@ public class EtherBusTests
     [InlineData(true)]
     public async Task WorkerSupervision_ExitsOnFaultButNotRequestedShutdown(bool shuttingDown)
     {
-        var exitCode = 0;
+        int exitCode = 0;
         using var stopping = new CancellationTokenSource();
-        if (shuttingDown) stopping.Cancel();
+        if (shuttingDown)
+        {
+            stopping.Cancel();
+        }
 
         await WorkerSupervision.RunAsync(
             _ => Task.FromException(new OperationCanceledException()),
@@ -135,8 +137,10 @@ public class EtherBusTests
         };
         if (OperatingSystem.IsWindows())
         {
-            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30" })
+            foreach (string? arg in new[] { "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30" })
+            {
                 info.ArgumentList.Add(arg);
+            }
         }
         else
         {
@@ -146,13 +150,22 @@ public class EtherBusTests
 
         using var process = new Process { StartInfo = info };
         using var cts = new CancellationTokenSource();
-        if (cancelCaller) cts.CancelAfter(TimeSpan.FromMilliseconds(300));
+        if (cancelCaller)
+        {
+            cts.CancelAfter(TimeSpan.FromMilliseconds(300));
+        }
+
         var run = ProcessRunner.RunAsync(process,
             cancelCaller ? TimeSpan.FromSeconds(10) : TimeSpan.FromMilliseconds(300), cts.Token);
         if (cancelCaller)
+        {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        }
         else
+        {
             Assert.Equal("USBIP_TIMEOUT", (await run).ErrorCode);
+        }
+
         Assert.True(process.HasExited);
     }
 
@@ -169,10 +182,14 @@ public class EtherBusTests
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        var arguments = OperatingSystem.IsWindows()
-            ? new[] { "-NoProfile", "-NonInteractive", "-Command", "[Console]::Write(('x' * 600000)); Start-Sleep -Seconds 30" }
-            : new[] { "-c", "head -c 600000 /dev/zero; sleep 30" };
-        foreach (var argument in arguments) info.ArgumentList.Add(argument);
+        string[] arguments = OperatingSystem.IsWindows()
+            ? ["-NoProfile", "-NonInteractive", "-Command", "[Console]::Write(('x' * 600000)); Start-Sleep -Seconds 30"]
+            : ["-c", "head -c 600000 /dev/zero; sleep 30"];
+        foreach (string? argument in arguments)
+        {
+            info.ArgumentList.Add(argument);
+        }
+
         using var process = new Process { StartInfo = info };
 
         var result = await ProcessRunner.RunAsync(process, TimeSpan.FromSeconds(10), CancellationToken.None);
@@ -245,7 +262,7 @@ public class EtherBusTests
         var favManual = new SavedFavorite("192.0.2.10", "1-66", "Manual Pad", "045e:028e", FavoriteAttachPolicy.Manual);
         var favs = new[] { favStream, favAlways, favManual };
 
-        var onStart = DeviceLifecycleEngine.Reconcile(Array.Empty<AttachedUsbDevice>(), favs, isStreamActive: true, isPowerSuspended: false);
+        var onStart = DeviceLifecycleEngine.Reconcile([], favs, isStreamActive: true, isPowerSuspended: false);
         Assert.Empty(onStart.PortsToDetach);
         Assert.Equal(2, onStart.FavoritesToAttach.Count);
 
@@ -255,11 +272,11 @@ public class EtherBusTests
             new AttachedUsbDevice(1, "192.0.2.10", "1-65", "Ultimate 2", "2dc8:310b", DateTimeOffset.UtcNow)
         };
         var onStop = DeviceLifecycleEngine.Reconcile(attached, favs, isStreamActive: false, isPowerSuspended: false);
-        Assert.Equal(new[] { 1 }, onStop.PortsToDetach);
+        Assert.Equal([1], onStop.PortsToDetach);
         Assert.Empty(onStop.FavoritesToAttach);
 
         var onSuspend = DeviceLifecycleEngine.Reconcile(attached, favs, isStreamActive: true, isPowerSuspended: true);
-        Assert.Equal(new[] { 0, 1 }, onSuspend.PortsToDetach);
+        Assert.Equal([0, 1], onSuspend.PortsToDetach);
         Assert.Empty(onSuspend.FavoritesToAttach);
     }
 
@@ -267,7 +284,7 @@ public class EtherBusTests
     public void StreamDetection_DistinguishesActiveStreamFromIdleDaemon()
     {
         // Idle Sunshine service (no UDP media ports bound) -> not streaming
-        Assert.Null(StreamDetection.DetectActiveStreamingProvider(["sunshine"], Array.Empty<int>(), 47989));
+        Assert.Null(StreamDetection.DetectActiveStreamingProvider(["sunshine"], [], 47989));
 
         // Active Sunshine session (UDP 47998 bound) -> streaming
         Assert.Equal("sunshine", StreamDetection.DetectActiveStreamingProvider(["sunshine"], [47998], 47989));
@@ -349,7 +366,11 @@ public class EtherBusTests
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public void PipeSecurityFactory_EnforcesLeastPrivilegeAcls()
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
         var security = PipeSecurityFactory.BuildPipeSecurity();
         var rules = security.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier))
             .OfType<PipeAccessRule>()
@@ -370,7 +391,7 @@ public class EtherBusTests
     [Fact]
     public void ServiceStateStore_PersistsFavoritesAndConfigAtomically()
     {
-        var tempPath = Path.Combine(Path.GetTempPath(), $"etherbus-state-test-{Guid.NewGuid():N}", "state.json");
+        string tempPath = Path.Combine(Path.GetTempPath(), $"etherbus-state-test-{Guid.NewGuid():N}", "state.json");
         try
         {
             var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, tempPath);
@@ -388,16 +409,18 @@ public class EtherBusTests
         }
         finally
         {
-            var dir = Path.GetDirectoryName(tempPath);
+            string? dir = Path.GetDirectoryName(tempPath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
                 Directory.Delete(dir, recursive: true);
+            }
         }
     }
 
     [Fact]
     public void ServiceStateStore_UpdateDoesNotReplaceUnreadableState()
     {
-        var tempPath = Path.Combine(Path.GetTempPath(), $"etherbus-invalid-state-test-{Guid.NewGuid():N}", "state.json");
+        string tempPath = Path.Combine(Path.GetTempPath(), $"etherbus-invalid-state-test-{Guid.NewGuid():N}", "state.json");
         const string invalidJson = "{ invalid json";
         try
         {
@@ -405,7 +428,7 @@ public class EtherBusTests
             File.WriteAllText(tempPath, invalidJson);
             var store = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, tempPath);
 
-            var result = store.Update(state => state with { Favorites = Array.Empty<SavedFavorite>() });
+            var result = store.Update(state => state with { Favorites = [] });
 
             Assert.False(result.IsSuccess);
             Assert.Equal("STATE_LOAD_ERROR", result.ErrorCode);
@@ -413,9 +436,11 @@ public class EtherBusTests
         }
         finally
         {
-            var dir = Path.GetDirectoryName(tempPath);
+            string? dir = Path.GetDirectoryName(tempPath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
                 Directory.Delete(dir, recursive: true);
+            }
         }
     }
 
@@ -423,9 +448,13 @@ public class EtherBusTests
     [Trait("Platform", "Windows")]
     public void ServiceStateStore_SeparatesPortableAndMachineStatePaths()
     {
-        if (!OperatingSystem.IsWindows()) return;
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
 
         Assert.Equal(
             Path.Combine(localAppData, "EtherBus", "state.json"),
@@ -441,8 +470,8 @@ public class EtherBusTests
     [InlineData("{\"favorites\":[],\"config\":{\"gamepadSlots\":[{\"slotIndex\":9,\"label\":\"Invalid\"}]}}")]
     public async Task RejectedState_IsVisibleInHealthAndDoesNotReplaceMountedSlots(string invalidState)
     {
-        var directory = Path.Combine(Path.GetTempPath(), $"etherbus-health-test-{Guid.NewGuid():N}");
-        var statePath = Path.Combine(directory, "state.json");
+        string directory = Path.Combine(Path.GetTempPath(), $"etherbus-health-test-{Guid.NewGuid():N}");
+        string statePath = Path.Combine(directory, "state.json");
         await using var backend = new NullVirtualGamepadBackend();
         try
         {
@@ -468,14 +497,17 @@ public class EtherBusTests
         }
         finally
         {
-            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
         }
     }
 
     [Fact]
     public async Task IpcUpdateConfig_PreservesWorkerOwnedGamepadSlots()
     {
-        var statePath = Path.Combine(Path.GetTempPath(), $"etherbus-ipc-state-test-{Guid.NewGuid():N}", "state.json");
+        string statePath = Path.Combine(Path.GetTempPath(), $"etherbus-ipc-state-test-{Guid.NewGuid():N}", "state.json");
         var backend = new NullVirtualGamepadBackend();
         try
         {
@@ -491,7 +523,7 @@ public class EtherBusTests
 
             var initial = await server.DispatchAsync(new IpcRequest("initial", IpcCommands.GetConfig), CancellationToken.None);
             Assert.True(initial.Ok);
-            var snapshotVersion = server.BuildSnapshot().Version;
+            long snapshotVersion = server.BuildSnapshot().Version;
             server.SetStreamActive(false);
             server.SetPowerSuspended(false);
             Assert.Equal(snapshotVersion, server.BuildSnapshot().Version);
@@ -532,15 +564,17 @@ public class EtherBusTests
             Assert.False(persisted!.AutoConnectFavorites);
             Assert.Equal(slots, persisted.GamepadSlots);
             Assert.Equal(
-                new[] { "First updated", "Second" },
+                ["First updated", "Second"],
                 store.Load().Value!.Favorites.Select(f => f.Description).OrderBy(description => description, StringComparer.Ordinal));
         }
         finally
         {
             await backend.DisposeAsync();
-            var dir = Path.GetDirectoryName(statePath);
+            string? dir = Path.GetDirectoryName(statePath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
                 Directory.Delete(dir, recursive: true);
+            }
         }
     }
 
@@ -551,17 +585,17 @@ public class EtherBusTests
         using var usbIpListener = new TcpListener(IPAddress.Loopback, 0);
         controlListener.Start();
         usbIpListener.Start();
-        var controlPort = ((IPEndPoint)controlListener.LocalEndpoint).Port;
-        var usbIpPort = ((IPEndPoint)usbIpListener.LocalEndpoint).Port;
+        int controlPort = ((IPEndPoint)controlListener.LocalEndpoint).Port;
+        int usbIpPort = ((IPEndPoint)usbIpListener.LocalEndpoint).Port;
 
         var backend = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance);
         var query = backend.QueryHostAsync(
             "127.0.0.1",
-            CancellationToken.None,
             controlPort,
             usbIpPort,
             TimeSpan.FromMilliseconds(500),
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(1),
+            CancellationToken.None);
 
         using var controlClient = await controlListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
         using var fallbackClient = await usbIpListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
@@ -578,18 +612,18 @@ public class EtherBusTests
         using var usbIpListener = new TcpListener(IPAddress.Loopback, 0);
         controlListener.Start();
         usbIpListener.Start();
-        var controlPort = ((IPEndPoint)controlListener.LocalEndpoint).Port;
-        var usbIpPort = ((IPEndPoint)usbIpListener.LocalEndpoint).Port;
+        int controlPort = ((IPEndPoint)controlListener.LocalEndpoint).Port;
+        int usbIpPort = ((IPEndPoint)usbIpListener.LocalEndpoint).Port;
         using var cancellation = new CancellationTokenSource();
 
         var backend = new UsbIpBackend(NullLogger<UsbIpBackend>.Instance);
         var query = backend.QueryHostAsync(
             "127.0.0.1",
-            cancellation.Token,
             controlPort,
             usbIpPort,
             TimeSpan.FromSeconds(2),
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(1),
+            cancellation.Token);
 
         using var controlClient = await controlListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
         cancellation.Cancel();
@@ -624,7 +658,7 @@ public class EtherBusTests
     [Fact]
     public async Task GetSnapshot_ReturnsDegradedSnapshotWithPortEnumerationError_WhenPortListFails()
     {
-        var statePath = Path.Combine(Path.GetTempPath(), $"etherbus-degraded-snap-{Guid.NewGuid():N}", "state.json");
+        string statePath = Path.Combine(Path.GetTempPath(), $"etherbus-degraded-snap-{Guid.NewGuid():N}", "state.json");
         await using var gamepadBackend = new NullVirtualGamepadBackend();
         try
         {
@@ -652,16 +686,18 @@ public class EtherBusTests
         }
         finally
         {
-            var dir = Path.GetDirectoryName(statePath);
+            string? dir = Path.GetDirectoryName(statePath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
                 Directory.Delete(dir, recursive: true);
+            }
         }
     }
 
     [Fact]
     public async Task ConfigureGamepadSlots_PublishesNormalizedSortedSlotsToSnapshotConfig()
     {
-        var statePath = Path.Combine(Path.GetTempPath(), $"etherbus-norm-slots-{Guid.NewGuid():N}", "state.json");
+        string statePath = Path.Combine(Path.GetTempPath(), $"etherbus-norm-slots-{Guid.NewGuid():N}", "state.json");
         await using var gamepadBackend = new NullVirtualGamepadBackend();
         try
         {
@@ -702,9 +738,11 @@ public class EtherBusTests
         }
         finally
         {
-            var dir = Path.GetDirectoryName(statePath);
+            string? dir = Path.GetDirectoryName(statePath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
                 Directory.Delete(dir, recursive: true);
+            }
         }
     }
 
@@ -716,7 +754,7 @@ public class EtherBusTests
 
         using var tcpListener = new TcpListener(IPAddress.Loopback, 0);
         tcpListener.Start();
-        var port = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
+        int port = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
 
         using var client = new TcpClient();
         var connectTask = client.ConnectAsync(IPAddress.Loopback, port);

@@ -1,6 +1,5 @@
 using System.Text.Json;
 using EtherBus.Core;
-using Microsoft.Extensions.Logging;
 
 namespace EtherBus.Service;
 
@@ -72,10 +71,15 @@ public sealed class NamedPipeIpcServer
         if (IpcPeerIdentity.RequiresAdmin(req.Command))
         {
             if (peerIdentity is null)
+            {
                 return Fail(req.RequestId, "IPC_CREDENTIALS_UNAVAILABLE", "Peer credentials are required for administrative commands.");
+            }
+
             var auth = peerIdentity.AuthorizeCommand(req.Command);
             if (!auth.IsSuccess)
+            {
                 return Fail(req.RequestId, auth.ErrorCode, auth.ErrorMessage);
+            }
         }
 
         try
@@ -87,7 +91,7 @@ public sealed class NamedPipeIpcServer
                         var (account, isElevated) = ServiceSnapshotStore.ResolveServiceIdentity();
                         bool isWinSvc = OperatingSystem.IsWindows() &&
                             Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService();
-                        var asmVer = System.Reflection.CustomAttributeExtensions
+                        string asmVer = System.Reflection.CustomAttributeExtensions
                             .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(typeof(NamedPipeIpcServer).Assembly)
                             ?.InformationalVersion?.Split('+')[0] ?? "0.0.0";
                         var health = new ServiceHealth(
@@ -111,7 +115,7 @@ public sealed class NamedPipeIpcServer
                         }
                         else
                         {
-                            var message = string.IsNullOrWhiteSpace(livePorts.ErrorMessage)
+                            string message = string.IsNullOrWhiteSpace(livePorts.ErrorMessage)
                                 ? livePorts.ErrorCode
                                 : livePorts.ErrorMessage;
                             _snapshotStore.RecordPortEnumerationFailure(message);
@@ -123,20 +127,27 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<QueryHostPayload>(req.PayloadJson);
                         if (payload is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "QueryHost payload is required.");
+                        }
 
                         var hostRes = await _backend.QueryHostAsync(payload.ServerIp, ct).ConfigureAwait(false);
                         if (!hostRes.IsSuccess)
                         {
                             var validatedHost = DeviceLifecycleEngine.ValidateHostAddress(payload.ServerIp);
                             if (validatedHost.IsSuccess)
+                            {
                                 _snapshotStore.RemoveDiscoveredHost(validatedHost.Value!);
+                            }
+
                             return Fail(req.RequestId, hostRes.ErrorCode, hostRes.ErrorMessage);
                         }
 
                         var synced = _snapshotStore.SyncHostPolicies(hostRes.Value!);
                         if (!synced.IsSuccess)
+                        {
                             return Fail(req.RequestId, synced.ErrorCode, synced.ErrorMessage);
+                        }
 
                         return Ok(req.RequestId, hostRes.Value!);
                     }
@@ -145,13 +156,17 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<QueryHostPayload>(req.PayloadJson);
                         if (payload is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "RemoveHost payload is required.");
+                        }
 
                         var validatedHost = DeviceLifecycleEngine.ValidateHostAddress(payload.ServerIp);
                         if (!validatedHost.IsSuccess)
+                        {
                             return Fail(req.RequestId, validatedHost.ErrorCode, validatedHost.ErrorMessage);
+                        }
 
-                        var removed = _snapshotStore.RemoveDiscoveredHost(validatedHost.Value!);
+                        bool removed = _snapshotStore.RemoveDiscoveredHost(validatedHost.Value!);
                         return Ok(req.RequestId, new { removed });
                     }
 
@@ -159,11 +174,15 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<AttachDevicePayload>(req.PayloadJson);
                         if (payload is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "AttachDevice payload is required.");
+                        }
 
                         var attachRes = await _backend.AttachDeviceAsync(payload.ServerIp, payload.BusId, ct).ConfigureAwait(false);
                         if (!attachRes.IsSuccess)
+                        {
                             return Fail(req.RequestId, attachRes.ErrorCode, attachRes.ErrorMessage);
+                        }
 
                         return Ok(req.RequestId, new { output = attachRes.Value });
                     }
@@ -172,11 +191,15 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<DetachPortPayload>(req.PayloadJson);
                         if (payload is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "DetachPort payload is required.");
+                        }
 
                         var detachRes = await _backend.DetachPortAsync(payload.Port, ct).ConfigureAwait(false);
                         if (!detachRes.IsSuccess)
+                        {
                             return Fail(req.RequestId, detachRes.ErrorCode, detachRes.ErrorMessage);
+                        }
 
                         _snapshotStore.RemoveAttachedPort(payload.Port);
                         return Ok(req.RequestId, new { detachedPort = payload.Port });
@@ -192,12 +215,15 @@ public sealed class NamedPipeIpcServer
                         }
 
                         _snapshotStore.UpdateAttachedPorts(livePorts.Value!);
-                        var detachedCount = 0;
+                        int detachedCount = 0;
                         foreach (var attached in livePorts.Value!)
                         {
                             var detachRes = await _backend.DetachPortAsync(attached.Port, ct).ConfigureAwait(false);
                             if (!detachRes.IsSuccess)
+                            {
                                 return Fail(req.RequestId, detachRes.ErrorCode, detachRes.ErrorMessage);
+                            }
+
                             _snapshotStore.RemoveAttachedPort(attached.Port);
                             detachedCount++;
                         }
@@ -208,14 +234,27 @@ public sealed class NamedPipeIpcServer
                     {
                         var fav = Deserialize<SavedFavorite>(req.PayloadJson);
                         if (fav is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "SavedFavorite payload is required.");
+                        }
 
                         var hostRes = DeviceLifecycleEngine.ValidateHostAddress(fav.ServerIp);
-                        if (!hostRes.IsSuccess) return Fail(req.RequestId, hostRes.ErrorCode, hostRes.ErrorMessage);
+                        if (!hostRes.IsSuccess)
+                        {
+                            return Fail(req.RequestId, hostRes.ErrorCode, hostRes.ErrorMessage);
+                        }
+
                         var busRes = DeviceLifecycleEngine.ValidateBusId(fav.BusId);
-                        if (!busRes.IsSuccess) return Fail(req.RequestId, busRes.ErrorCode, busRes.ErrorMessage);
+                        if (!busRes.IsSuccess)
+                        {
+                            return Fail(req.RequestId, busRes.ErrorCode, busRes.ErrorMessage);
+                        }
+
                         var hwRes = DeviceLifecycleEngine.ValidateHardwareId(fav.HardwareId);
-                        if (!hwRes.IsSuccess) return Fail(req.RequestId, hwRes.ErrorCode, hwRes.ErrorMessage);
+                        if (!hwRes.IsSuccess)
+                        {
+                            return Fail(req.RequestId, hwRes.ErrorCode, hwRes.ErrorMessage);
+                        }
 
                         var normalized = fav with
                         {
@@ -225,11 +264,16 @@ public sealed class NamedPipeIpcServer
                         };
                         var savedFav = _snapshotStore.SaveFavorite(normalized);
                         if (!savedFav.IsSuccess)
+                        {
                             return Fail(req.RequestId, savedFav.ErrorCode, savedFav.ErrorMessage);
+                        }
 
                         string? policyError = null;
                         var synced = await _backend.SetRemotePolicyAsync(normalized.ServerIp, normalized.HardwareId, normalized.Policy, ct).ConfigureAwait(false);
-                        if (!synced.IsSuccess) policyError = synced.ErrorMessage;
+                        if (!synced.IsSuccess)
+                        {
+                            policyError = synced.ErrorMessage;
+                        }
 
                         var response = JsonSerializer.SerializeToNode(normalized, IpcFraming.JsonOptions)!;
                         response["remotePolicyError"] = policyError;
@@ -239,7 +283,11 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.InspectControlIdentity:
                     {
                         var payload = Deserialize<QueryHostPayload>(req.PayloadJson);
-                        if (payload is null) return Fail(req.RequestId, "BAD_PAYLOAD", "Host is required.");
+                        if (payload is null)
+                        {
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "Host is required.");
+                        }
+
                         var result = await _controlClient.InspectAsync(payload.ServerIp, ct).ConfigureAwait(false);
                         return result.IsSuccess ? Ok(req.RequestId, result.Value!) : Fail(req.RequestId, result.ErrorCode, result.ErrorMessage);
                     }
@@ -247,18 +295,34 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.PairHost:
                     {
                         var payload = Deserialize<PairHostPayload>(req.PayloadJson);
-                        if (payload is null) return Fail(req.RequestId, "BAD_PAYLOAD", "Pairing details are required.");
+                        if (payload is null)
+                        {
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "Pairing details are required.");
+                        }
+
                         var result = await _controlClient.PairAsync(payload, ct).ConfigureAwait(false);
-                        if (result.IsSuccess) await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                        if (result.IsSuccess)
+                        {
+                            await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                        }
+
                         return result.IsSuccess ? Ok(req.RequestId, result.Value!) : Fail(req.RequestId, result.ErrorCode, result.ErrorMessage);
                     }
 
                 case IpcCommands.ForgetHost:
                     {
                         var payload = Deserialize<ForgetHostPayload>(req.PayloadJson);
-                        if (payload is null) return Fail(req.RequestId, "BAD_PAYLOAD", "Host is required.");
+                        if (payload is null)
+                        {
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "Host is required.");
+                        }
+
                         var result = await _controlClient.ForgetAsync(payload, ct).ConfigureAwait(false);
-                        if (result.IsSuccess) await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                        if (result.IsSuccess)
+                        {
+                            await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                        }
+
                         return result.IsSuccess ? Ok(req.RequestId, new { forgotten = true }) : Fail(req.RequestId, result.ErrorCode, result.ErrorMessage);
                     }
 
@@ -278,11 +342,15 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<RemoveFavoritePayload>(req.PayloadJson);
                         if (payload is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "RemoveFavorite payload is required.");
+                        }
 
                         var removed = _snapshotStore.RemoveFavorite(payload);
                         if (!removed.IsSuccess)
+                        {
                             return Fail(req.RequestId, removed.ErrorCode, removed.ErrorMessage);
+                        }
 
                         return Ok(req.RequestId, new { removed = true });
                     }
@@ -294,20 +362,29 @@ public sealed class NamedPipeIpcServer
                     {
                         var next = Deserialize<ServiceConfig>(req.PayloadJson);
                         if (next is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "ServiceConfig payload is required.");
+                        }
 
                         if (!string.IsNullOrWhiteSpace(next.DefaultHostIp))
                         {
                             var hostCheck = DeviceLifecycleEngine.ValidateHostAddress(next.DefaultHostIp);
-                            if (!hostCheck.IsSuccess) return Fail(req.RequestId, hostCheck.ErrorCode, hostCheck.ErrorMessage);
+                            if (!hostCheck.IsSuccess)
+                            {
+                                return Fail(req.RequestId, hostCheck.ErrorCode, hostCheck.ErrorMessage);
+                            }
                         }
 
-                        if (next.SunshinePort < 1024 || next.SunshinePort > 65535)
+                        if (next.SunshinePort is < 1024 or > 65535)
+                        {
                             return Fail(req.RequestId, "INVALID_PORT", "Sunshine port must be between 1024 and 65535.");
+                        }
 
                         var updated = _snapshotStore.UpdateConfig(next);
                         if (!updated.IsSuccess)
+                        {
                             return Fail(req.RequestId, updated.ErrorCode, updated.ErrorMessage);
+                        }
 
                         return Ok(req.RequestId, updated.Value!);
                     }
@@ -326,7 +403,9 @@ public sealed class NamedPipeIpcServer
                                 hostCts.CancelAfter(TimeSpan.FromSeconds(3));
                                 var hostRes = await _backend.QueryHostAsync(ip, hostCts.Token).ConfigureAwait(false);
                                 if (hostRes.IsSuccess)
+                                {
                                     discovered.Add(hostRes.Value!);
+                                }
                             }
                             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                             {
@@ -351,11 +430,15 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<ConfigureGamepadSlotsPayload>(req.PayloadJson);
                         if (payload is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "ConfigureGamepadSlots payload is required.");
+                        }
 
                         var res = await _gamepadWorker.ConfigureSlotsAsync(payload.Slots, ct).ConfigureAwait(false);
                         if (!res.IsSuccess)
+                        {
                             return Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
+                        }
 
                         var committedSlots = res.Value!.Slots.Select(s => s.Config).ToArray();
                         _snapshotStore.SetCommittedGamepadSlots(committedSlots);
@@ -366,7 +449,9 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<NeutralizeSlotPayload>(req.PayloadJson);
                         if (payload is null)
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "NeutralizeSlot payload is required.");
+                        }
 
                         var res = await _gamepadWorker.NeutralizeSlotAsync(payload.SlotIndex, ct).ConfigureAwait(false);
                         return res.IsSuccess ? Ok(req.RequestId, new { ok = true }) : Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
@@ -375,21 +460,30 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.GetHubStatus:
                     {
                         if (_hubWorker is null)
+                        {
                             return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        }
+
                         return Ok(req.RequestId, _hubWorker.GetStatusSnapshot());
                     }
 
                 case IpcCommands.ListHubDevices:
                     {
                         if (_hubWorker is null)
+                        {
                             return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        }
+
                         return Ok(req.RequestId, _hubWorker.GetDeviceSummaries());
                     }
 
                 case IpcCommands.ListHubPeers:
                     {
                         if (_hubWorker is null)
+                        {
                             return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        }
+
                         return Ok(req.RequestId, _hubWorker.ListPairedClients());
                     }
 
@@ -397,9 +491,11 @@ public sealed class NamedPipeIpcServer
                     {
                         var payload = Deserialize<ValidateHubConfigPayload>(req.PayloadJson);
                         if (!string.IsNullOrWhiteSpace(payload?.FilePath) && peerIdentity is not { IsAdmin: true })
+                        {
                             return Fail(req.RequestId, "IPC_ADMIN_REQUIRED", "Validating a custom configuration path requires root/administrator privileges.");
+                        }
 
-                        var path = string.IsNullOrWhiteSpace(payload?.FilePath)
+                        string path = string.IsNullOrWhiteSpace(payload?.FilePath)
                             ? Hub.HubConfigurationLoader.ResolveDefaultPath()
                             : payload.FilePath;
                         var validated = Hub.HubConfigurationLoader.LoadFromFile(path, _logger);
@@ -411,9 +507,12 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.CreateHubPairingCode:
                     {
                         if (_hubWorker is null)
+                        {
                             return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        }
+
                         var payload = Deserialize<CreateHubPairingCodePayload>(req.PayloadJson);
-                        var ttl = payload?.TtlSeconds ?? HubPairingCode.DefaultTtlSeconds;
+                        int ttl = payload?.TtlSeconds ?? HubPairingCode.DefaultTtlSeconds;
                         var created = _hubWorker.CreatePairingCode(ttl);
                         return created.IsSuccess
                             ? Ok(req.RequestId, new
@@ -428,10 +527,16 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.RevokeHubPeer:
                     {
                         if (_hubWorker is null)
+                        {
                             return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        }
+
                         var payload = Deserialize<RevokeHubPeerPayload>(req.PayloadJson);
                         if (payload is null || string.IsNullOrWhiteSpace(payload.ClientId))
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "ClientId is required.");
+                        }
+
                         var revoked = _hubWorker.RevokePairedClient(payload.ClientId);
                         return revoked.IsSuccess
                             ? Ok(req.RequestId, new { revoked = true, note = "Revokes TCP 3246 control-plane access only; raw TCP 3240 access is controlled by LAN/WireGuard firewall rules." })
@@ -441,10 +546,16 @@ public sealed class NamedPipeIpcServer
                 case IpcCommands.ForceDetachHubDevice:
                     {
                         if (_hubWorker is null)
+                        {
                             return Fail(req.RequestId, "HUB_UNAVAILABLE", "Hub host worker is not registered.");
+                        }
+
                         var payload = Deserialize<ForceDetachHubDevicePayload>(req.PayloadJson);
                         if (payload is null || string.IsNullOrWhiteSpace(payload.BusId))
+                        {
                             return Fail(req.RequestId, "BAD_PAYLOAD", "BusId is required.");
+                        }
+
                         var detached = await _hubWorker.ForceDetachDeviceAsync(payload.BusId, ct).ConfigureAwait(false);
                         return detached.IsSuccess
                             ? Ok(req.RequestId, new { detaching = true, busId = payload.BusId })

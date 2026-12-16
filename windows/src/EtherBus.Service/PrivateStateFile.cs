@@ -13,7 +13,10 @@ internal static class PrivateStateFile
         const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         Directory.CreateDirectory(path, mode);
         if (new DirectoryInfo(path).LinkTarget is not null)
+        {
             throw new IOException($"State directory must not be a symbolic link: '{path}'.");
+        }
+
         File.SetUnixFileMode(path, mode);
     }
 
@@ -26,7 +29,10 @@ internal static class PrivateStateFile
             Share = FileShare.None
         };
         if (!OperatingSystem.IsWindows())
+        {
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
         return new FileStream(path, options);
     }
 
@@ -45,7 +51,9 @@ internal static class PrivateStateFile
         finally
         {
             if (File.Exists(temporary))
+            {
                 File.Delete(temporary);
+            }
         }
     }
 }

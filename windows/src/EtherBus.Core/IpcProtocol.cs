@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text;
 using System.Text.Json;
 
 namespace EtherBus.Core;
@@ -92,11 +91,13 @@ public static class IpcFraming
 
     public static async Task WriteFrameAsync<T>(Stream stream, T message, CancellationToken ct)
     {
-        var payload = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
         if (payload.Length > IpcConstants.MaxFrameBytes)
+        {
             throw new InvalidOperationException($"IPC frame size {payload.Length} exceeds max {IpcConstants.MaxFrameBytes} bytes.");
+        }
 
-        var header = new byte[4];
+        byte[] header = new byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
         await stream.WriteAsync(header, ct).ConfigureAwait(false);
         await stream.WriteAsync(payload, ct).ConfigureAwait(false);
@@ -105,17 +106,23 @@ public static class IpcFraming
 
     public static async Task<Result<T>> ReadFrameAsync<T>(Stream stream, CancellationToken ct)
     {
-        var header = new byte[4];
+        byte[] header = new byte[4];
         if (!await ReadExactAsync(stream, header, ct).ConfigureAwait(false))
+        {
             return Result<T>.Fail("EOF", "Pipe closed before frame header.");
+        }
 
-        var length = BinaryPrimitives.ReadInt32LittleEndian(header);
-        if (length <= 0 || length > IpcConstants.MaxFrameBytes)
+        int length = BinaryPrimitives.ReadInt32LittleEndian(header);
+        if (length is <= 0 or > IpcConstants.MaxFrameBytes)
+        {
             return Result<T>.Fail("FRAME_BOUNDS", $"Invalid IPC frame length: {length}.");
+        }
 
-        var buffer = new byte[length];
+        byte[] buffer = new byte[length];
         if (!await ReadExactAsync(stream, buffer, ct).ConfigureAwait(false))
+        {
             return Result<T>.Fail("EOF", "Pipe closed mid-frame.");
+        }
 
         try
         {
@@ -137,7 +144,10 @@ public static class IpcFraming
         {
             int read = await stream.ReadAsync(buffer.AsMemory(offset, buffer.Length - offset), ct).ConfigureAwait(false);
             if (read == 0)
+            {
                 return false;
+            }
+
             offset += read;
         }
         return true;
