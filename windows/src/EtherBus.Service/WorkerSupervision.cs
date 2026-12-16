@@ -1,3 +1,5 @@
+using EtherBus.Service.Observability;
+
 namespace EtherBus.Service;
 
 internal static class WorkerSupervision
@@ -17,7 +19,7 @@ internal static class WorkerSupervision
         }
         catch (Exception ex)
         {
-            logger.LogCritical(ex, "Fatal service worker failure; exiting with code 1 for SCM/systemd recovery.");
+            EtherBusLog.FatalWorkerFailure(logger, ex);
             terminate ??= Environment.Exit;
             terminate(1);
         }

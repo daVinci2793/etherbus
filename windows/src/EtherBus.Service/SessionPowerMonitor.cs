@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -57,7 +58,7 @@ public sealed partial class SessionPowerMonitor : IDisposable
         uint result = PowerRegisterSuspendResumeNotification(DEVICE_NOTIFY_CALLBACK, ref parameters, out _registrationHandle);
         if (result != 0)
         {
-            _logger.LogWarning("PowerRegisterSuspendResumeNotification failed with Win32 error {ErrorCode}", result);
+            EtherBusLog.PowerRegistrationFailed(_logger, result);
             _registrationHandle = IntPtr.Zero;
         }
     }
@@ -67,12 +68,12 @@ public sealed partial class SessionPowerMonitor : IDisposable
         switch (type)
         {
             case PBT_APMSUSPEND:
-                _logger.LogInformation("System power suspend detected in Session 0 monitor.");
+                EtherBusLog.PowerSuspendDetected(_logger);
                 _onPowerSuspendedChanged(true);
                 break;
             case PBT_APMRESUMESUSPEND:
             case PBT_APMRESUMEAUTOMATIC:
-                _logger.LogInformation("System power resume detected in Session 0 monitor.");
+                EtherBusLog.PowerResumeDetected(_logger);
                 _onPowerSuspendedChanged(false);
                 break;
         }

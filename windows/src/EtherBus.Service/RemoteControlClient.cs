@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -7,10 +8,11 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
-public sealed partial class RemoteControlClient(ControlCredentialStore credentials)
+public sealed partial class RemoteControlClient(ControlCredentialStore credentials, EtherBusTelemetry? telemetry = null)
 {
     public const int TlsPort = 3246;
     internal int Port { get; init; } = TlsPort;
@@ -69,7 +71,27 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
 
     public async Task<Result<JsonElement>> SendAsync(string host, Func<string, string> command, CancellationToken ct)
     {
+        using var span = telemetry?.StartControlTlsRpc("RPC", ActivityKind.Client);
         var result = await ExchangeAsync(host, null, command, credentials, ct).ConfigureAwait(false);
+        string outcome = result.IsSuccess
+            ? "ok"
+            : result.ErrorCode switch
+            {
+                "UNAUTHORIZED" => "unauthorized",
+                "HOST_IDENTITY_CHANGED" => "identity_changed",
+                "CONTROL_TIMEOUT" => "timeout",
+                _ => "error"
+            };
+        telemetry?.RecordControlTlsRequest("outbound", outcome);
+        span?.SetTag("etherbus.outcome", outcome);
+        if (!result.IsSuccess)
+        {
+            span?.SetStatus(ActivityStatusCode.Error, result.ErrorCode);
+            if (result.ErrorCode is "UNAUTHORIZED" or "HOST_IDENTITY_CHANGED")
+            {
+                EtherBusEventSource.Log.SecurityRejection("tls-control-client", result.ErrorCode);
+            }
+        }
         return result.IsSuccess ? Result<JsonElement>.Ok(result.Value!.Body) :
             Result<JsonElement>.Fail(result.ErrorCode, result.ErrorMessage);
     }

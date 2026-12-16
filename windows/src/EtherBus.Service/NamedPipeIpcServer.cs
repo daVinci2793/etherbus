@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -20,6 +22,8 @@ public sealed class NamedPipeIpcServer
     private readonly RemoteControlClient _controlClient;
     private readonly ControlCredentialStore _credentials;
     private readonly Hub.HubHostWorker? _hubWorker;
+    private readonly EtherBusTelemetry? _telemetry;
+    private readonly LocalMetricsCollector? _metricsCollector;
     private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
 
     public NamedPipeIpcServer(
@@ -31,7 +35,9 @@ public sealed class NamedPipeIpcServer
         Gamepads.GamepadSlotWorker gamepadWorker,
         RemoteControlClient? controlClient = null,
         ControlCredentialStore? credentials = null,
-        Hub.HubHostWorker? hubWorker = null)
+        Hub.HubHostWorker? hubWorker = null,
+        EtherBusTelemetry? telemetry = null,
+        LocalMetricsCollector? metricsCollector = null)
     {
         _logger = logger;
         _backend = backend;
@@ -44,6 +50,8 @@ public sealed class NamedPipeIpcServer
         _credentials = credentials ?? new ControlCredentialStore(stateStore);
         _controlClient = controlClient ?? new RemoteControlClient(_credentials);
         _hubWorker = hubWorker;
+        _telemetry = telemetry;
+        _metricsCollector = metricsCollector;
     }
 
     public void SetPowerSuspended(bool suspended) => _snapshotStore.SetPowerSuspended(suspended);
@@ -61,6 +69,59 @@ public sealed class NamedPipeIpcServer
         DispatchAsync(req, peerIdentity: null, ct);
 
     internal async Task<IpcResponse> DispatchAsync(IpcRequest req, IpcPeerIdentity? peerIdentity, CancellationToken ct)
+    {
+        long startedAt = Stopwatch.GetTimestamp();
+        string correlationId = CorrelationIdPolicy.Resolve(req.RequestId);
+        string commandTag = CorrelationIdPolicy.NormalizeIpcCommandTag(req.Command);
+        using var span = _telemetry?.StartIpcDispatch(commandTag, correlationId);
+        using var scope = _logger.BeginScope(new Dictionary<string, object>
+        {
+            ["CorrelationId"] = correlationId,
+            ["IpcCommand"] = commandTag
+        });
+
+        IpcResponse response;
+        try
+        {
+            response = await DispatchCoreAsync(req, peerIdentity, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            double cancelledMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+            span?.SetTag("etherbus.outcome", "timeout");
+            span?.SetStatus(ActivityStatusCode.Error, "COMMAND_TIMEOUT");
+            _telemetry?.RecordIpcRequest(commandTag, "timeout", cancelledMs);
+            EtherBusEventSource.Log.IpcCommandCompleted(correlationId, commandTag, false, cancelledMs);
+            throw;
+        }
+
+        double elapsedMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+        string outcome = response.Ok
+            ? "ok"
+            : response.ErrorCode switch
+            {
+                "PROTOCOL_MISMATCH" => "protocol_mismatch",
+                "IPC_CREDENTIALS_UNAVAILABLE" or "IPC_ADMIN_REQUIRED" => "auth_denied",
+                _ => "error"
+            };
+
+        span?.SetTag("etherbus.outcome", outcome);
+        if (!response.Ok)
+        {
+            span?.SetStatus(ActivityStatusCode.Error, response.ErrorCode);
+        }
+
+        _telemetry?.RecordIpcRequest(commandTag, outcome, elapsedMs);
+        EtherBusEventSource.Log.IpcCommandCompleted(correlationId, commandTag, response.Ok, elapsedMs);
+        if (string.Equals(outcome, "auth_denied", StringComparison.Ordinal))
+        {
+            EtherBusEventSource.Log.SecurityRejection("ipc", response.ErrorCode ?? "auth_denied");
+        }
+
+        return response;
+    }
+
+    private async Task<IpcResponse> DispatchCoreAsync(IpcRequest req, IpcPeerIdentity? peerIdentity, CancellationToken ct)
     {
         if (req.ProtocolVersion != IpcConstants.ProtocolVersion)
         {
@@ -86,6 +147,14 @@ public sealed class NamedPipeIpcServer
         {
             switch (req.Command)
             {
+                case IpcCommands.GetMetrics:
+                    {
+                        var snapshot = _metricsCollector is not null
+                            ? _metricsCollector.CaptureSnapshot(otlpExportActive: false)
+                            : new LocalMetricsSnapshot(DateTimeOffset.UtcNow, 0, false, false, [], [], []);
+                        return Ok(req.RequestId, snapshot);
+                    }
+
                 case IpcCommands.GetHealth:
                     {
                         var (account, isElevated) = ServiceSnapshotStore.ResolveServiceIdentity();
@@ -572,7 +641,7 @@ public sealed class NamedPipeIpcServer
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Unhandled error dispatching IPC command {Command}", req.Command);
+            EtherBusLog.IpcDispatchUnhandledError(_logger, ex, req.Command);
             return Fail(req.RequestId, "INTERNAL_ERROR", ex.Message);
         }
     }

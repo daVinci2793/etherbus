@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Threading.Channels;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
@@ -27,7 +29,8 @@ public sealed class HubHostWorker(
     HubConfigurationLoader configLoader,
     IUsbHostExporter exporter,
     HubIdentityStore identityStore,
-    TimeProvider? timeProvider = null) : BackgroundService
+    TimeProvider? timeProvider = null,
+    EtherBusTelemetry? telemetry = null) : BackgroundService
 {
     private readonly ILogger<HubHostWorker> _logger = logger;
     private readonly ILoggerFactory _loggerFactory = loggerFactory;
@@ -35,9 +38,11 @@ public sealed class HubHostWorker(
     private readonly IUsbHostExporter _exporter = exporter;
     private readonly HubIdentityStore _identityStore = identityStore;
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly EtherBusTelemetry? _telemetry = telemetry;
     private readonly SemaphoreSlim _stateLock = new(1, 1);
 
     private readonly Dictionary<string, KernelExportState> _kernelStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _sessionCorrelationIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HubPolicyEvaluation> _lastEvaluations = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ownedBusIds = new(StringComparer.Ordinal);
     private readonly Channel<bool> _hotplugSignals = Channel.CreateBounded<bool>(
@@ -119,7 +124,7 @@ public sealed class HubHostWorker(
                 current, GetMonotonicMs(), "Administrator requested detach.");
             PublishSnapshotsLocked();
             _hotplugSignals.Writer.TryWrite(true);
-            _logger.LogInformation("Administrator initiated kernel detach for {BusId}; entering Reclaiming state.", validated.Value);
+            EtherBusLog.HubAdminDetachRequested(_logger, validated.Value!);
             return Result<bool>.Ok(true);
         }
         finally
@@ -133,8 +138,9 @@ public sealed class HubHostWorker(
         var loaded = _configLoader.Load();
         if (!loaded.IsSuccess)
         {
-            _configurationError = $"{loaded.ErrorCode}: {loaded.ErrorMessage}";
-            _logger.LogError("Hub host role refused to start due to invalid configuration: {Error}", _configurationError);
+            string configError = $"{loaded.ErrorCode}: {loaded.ErrorMessage}";
+            _configurationError = configError;
+            EtherBusLog.HubHostRefusedInvalidConfig(_logger, configError);
             CleanupPersistedOrphansWhenInactive();
             return;
         }
@@ -143,38 +149,44 @@ public sealed class HubHostWorker(
         if (_config.Role == NodeRole.Client)
         {
             CleanupPersistedOrphansWhenInactive();
-            _logger.LogInformation("EtherBus node role is Client; host exporter is inactive.");
+            EtherBusLog.HubHostClientRoleInactive(_logger);
             return;
         }
 
         if (!_exporter.IsHostDriverAvailable(out string? diagnostic))
         {
             _configurationError = diagnostic;
-            _logger.LogError("EtherBus node role is {Role}, but Linux host driver is unavailable: {Diagnostic}", _config.Role, diagnostic);
+            EtherBusLog.HubHostDriverUnavailable(_logger, _config.Role, diagnostic ?? string.Empty);
             return;
         }
 
         await ReconcileStartupAsync(stoppingToken).ConfigureAwait(false);
+        _telemetry?.RegisterHubGaugesProvider(() => (Volatile.Read(ref _boundDeviceCount), Volatile.Read(ref _activeAttachCount)));
 
         _controlServer = new HubControlPlaneServer(
             _loggerFactory.CreateLogger<HubControlPlaneServer>(),
             _identityStore,
             _config,
             GetDeviceSummaries,
-            _timeProvider);
+            _timeProvider,
+            telemetry: _telemetry);
 
         var dataListener = new LinuxUsbIpHostListener(
             _loggerFactory.CreateLogger<LinuxUsbIpHostListener>(),
             _config,
             ListAvailableWireDescriptors,
-            ImportDeviceAsync);
+            ImportDeviceAsync,
+            telemetry: _telemetry);
 
         _hostActive = true;
-        _logger.LogInformation("EtherBus Linux USB/IP Host active (Role={Role}, MaxBoundDevices={Max}, Cert={Fingerprint}).",
-            _config.Role, _config.MaxBoundDevices, _identityStore.GetServerFingerprint());
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            string fingerprint = _identityStore.GetServerFingerprint();
+            EtherBusLog.HubHostActive(_logger, _config.Role, _config.MaxBoundDevices, fingerprint);
+        }
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-        _ueventMonitor = new LinuxUsbUeventMonitor(_loggerFactory.CreateLogger<LinuxUsbUeventMonitor>());
+        _ueventMonitor = new LinuxUsbUeventMonitor(_loggerFactory.CreateLogger<LinuxUsbUeventMonitor>(), _telemetry);
         var ueventTask = _ueventMonitor.RunAsync(() => _hotplugSignals.Writer.TryWrite(true), linkedCts.Token);
         var controlTask = _controlServer.RunAsync(linkedCts.Token);
         var dataTask = dataListener.RunAsync(linkedCts.Token);
@@ -185,15 +197,16 @@ public sealed class HubHostWorker(
             var finished = await Task.WhenAny(controlTask, dataTask, reconcileTask).ConfigureAwait(false);
             if (!stoppingToken.IsCancellationRequested)
             {
-                _configurationError = finished.IsFaulted
+                string earlyExitError = finished.IsFaulted
                     ? $"Hub listener terminated unexpectedly: {finished.Exception?.GetBaseException().Message}"
                     : "Hub listener exited unexpectedly.";
-                _logger.LogError("Hub host listener exited early; cancelling sibling tasks. {Error}", _configurationError);
+                _configurationError = earlyExitError;
+                EtherBusLog.HubHostListenerExitedEarly(_logger, earlyExitError);
             }
             await linkedCts.CancelAsync().ConfigureAwait(false);
             try { await Task.WhenAll(controlTask, dataTask, reconcileTask, ueventTask).ConfigureAwait(false); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
-            catch (Exception ex) { _logger.LogError(ex, "Hub host task terminated with error."); }
+            catch (Exception ex) { EtherBusLog.HubHostTaskError(_logger, ex); }
         }
         finally
         {
@@ -210,7 +223,7 @@ public sealed class HubHostWorker(
             return;
         }
 
-        _logger.LogWarning("Found {Count} persisted EtherBus-owned bus ID(s) while host role is inactive; releasing them cleanly.", persisted.Count);
+        EtherBusLog.HubInactiveOrphansFound(_logger, persisted.Count);
         foreach (string? busId in persisted.ToArray())
         {
             _exporter.RequestKernelDisconnect(busId);
@@ -271,8 +284,12 @@ public sealed class HubHostWorker(
                 _kernelStates[busId] = reconciled;
                 if (reconciled.Status == KernelDeviceStatus.Reclaiming)
                 {
-                    _logger.LogWarning("Detected orphaned kernel session on {BusId} at startup; writing -1 to usbip_sockfd.", busId);
+                    EtherBusLog.HubStartupOrphanDetected(_logger, busId);
                     _exporter.RequestKernelDisconnect(busId);
+                }
+                else if (reconciled.Status == KernelDeviceStatus.Error)
+                {
+                    _telemetry?.RecordHubQuarantine("startup_error");
                 }
             }
         }
@@ -321,7 +338,7 @@ public sealed class HubHostWorker(
                 await _stateLock.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
-                    ReconcileLocked();
+                    ReconcileLocked(triggeredByUevent ? "netlink" : "periodic");
                 }
                 finally
                 {
@@ -334,13 +351,15 @@ public sealed class HubHostWorker(
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Hub reconcile pass encountered an error.");
+                EtherBusLog.HubReconcileError(_logger, ex);
             }
         }
     }
 
-    private void ReconcileLocked()
+    private void ReconcileLocked(string trigger = "startup")
     {
+        long startedAt = Stopwatch.GetTimestamp();
+        using var span = _telemetry?.StartHubReconcile(trigger);
         var devices = _exporter.EnumeratePhysicalDevices();
         var evaluations = HubPolicyEngine.EvaluateBatch(devices, _config.AllowlistRules ?? []);
 
@@ -349,6 +368,14 @@ public sealed class HubHostWorker(
         foreach (var eval in evaluations)
         {
             _lastEvaluations[eval.Device.BusId] = eval;
+            string policyTag = eval.Outcome switch
+            {
+                HubPolicyOutcome.Allowed => "allowed",
+                HubPolicyOutcome.DeniedMassStorage => "denied_mass_storage",
+                HubPolicyOutcome.ExcludedInvariant => "excluded_invariant",
+                _ => "denied_default"
+            };
+            _telemetry?.RecordHubPolicyEvaluation(policyTag);
             if (eval.IsAllowed)
             {
                 currentlyAllowed.Add(eval.Device.BusId);
@@ -369,7 +396,7 @@ public sealed class HubHostWorker(
             }
             else if (unbound.ErrorCode != "MATCH_BUSID_STILL_PRESENT")
             {
-                _logger.LogWarning("Retaining ownership of {BusId} to retry failed cleanup: {Error}", staleBusId, unbound.ErrorMessage);
+                EtherBusLog.HubCleanupRetainingOwnership(_logger, staleBusId, unbound.ErrorMessage);
             }
         }
 
@@ -401,7 +428,7 @@ public sealed class HubHostWorker(
             // Never silently take over a bus ID already registered externally in match_busid.
             if (currentMatches.Contains(busId) && !_ownedBusIds.Contains(busId))
             {
-                _logger.LogWarning("Skipping {BusId}: already bound/registered externally in match_busid.", busId);
+                EtherBusLog.HubSkippingExternalBusId(_logger, busId);
                 continue;
             }
 
@@ -416,7 +443,7 @@ public sealed class HubHostWorker(
                     _kernelStates[busId] = adopted;
                     if (adopted.Status == KernelDeviceStatus.Reclaiming)
                     {
-                        _logger.LogWarning("Adopted orphaned EtherBus-owned kernel session on {BusId}; writing -1 to usbip_sockfd.", busId);
+                        EtherBusLog.HubAdoptedOrphanSession(_logger, busId);
                         _exporter.RequestKernelDisconnect(busId);
                     }
                     continue;
@@ -426,8 +453,7 @@ public sealed class HubHostWorker(
             if (!currentMatches.Contains(busId) &&
                 !HubKernelStateEngine.CanBindAnotherDevice(currentMatches, _config.MaxBoundDevices))
             {
-                _logger.LogWarning("Cannot bind {BusId}: reached maxBoundDevices cap ({Max}, mainline Linux MAX_BUSID=16).",
-                    busId, _config.MaxBoundDevices);
+                EtherBusLog.HubMaxBoundDevicesReached(_logger, busId, _config.MaxBoundDevices);
                 continue;
             }
 
@@ -473,14 +499,43 @@ public sealed class HubHostWorker(
                 state, observed.Value, nowMs, _config.ReclaimTimeoutSeconds);
             if (next != state)
             {
-                _logger.LogInformation("Kernel state for {BusId}: {Prev} -> {Next} ({Error})",
-                    busId, state.Status, next.Status, next.LastError ?? "ok");
+                if (state.Status == KernelDeviceStatus.Reclaiming)
+                {
+                    double reclaimMs = Math.Max(0.0, nowMs - state.StateEnteredMonotonicMs);
+                    string reclaimOutcome = next.Status == KernelDeviceStatus.Available
+                        ? "available"
+                        : observed.Value == LinuxUsbIpKernelStatus.Error
+                            ? "kernel_error"
+                            : "timeout_quarantined";
+                    string sessionCorrId = _sessionCorrelationIds.Remove(busId, out string? trackedCorrId)
+                        ? trackedCorrId
+                        : CorrelationIdPolicy.GenerateInternal();
+                    _telemetry?.RecordHubReclaim(reclaimOutcome, reclaimMs);
+                    EtherBusEventSource.Log.HubReclaimCompleted(sessionCorrId, reclaimOutcome, reclaimMs);
+                }
+                else if (next.Status == KernelDeviceStatus.Available)
+                {
+                    _sessionCorrelationIds.Remove(busId);
+                }
+
+                if (state.Status != KernelDeviceStatus.Error && next.Status == KernelDeviceStatus.Error)
+                {
+                    string qReason = observed.Value == LinuxUsbIpKernelStatus.Error
+                        ? "kernel_error"
+                        : "reclaim_timeout";
+                    _telemetry?.RecordHubQuarantine(qReason);
+                }
+
+                EtherBusLog.HubKernelStateChanged(_logger, busId, state.Status, next.Status, next.LastError ?? "ok");
                 _kernelStates[busId] = next;
             }
         }
 
         _identityStore.SaveOwnedBusIds(_ownedBusIds);
         PublishSnapshotsLocked();
+        double reconcileMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+        span?.SetTag("etherbus.bound_count", _kernelStates.Count);
+        _telemetry?.RecordHubReconcileDuration(trigger, reconcileMs);
     }
 
     private void PublishSnapshotsLocked()
@@ -555,8 +610,7 @@ public sealed class HubHostWorker(
             var liveEval = HubPolicyEngine.Evaluate(liveDevice, _config.AllowlistRules ?? []);
             if (!liveEval.IsAllowed)
             {
-                _logger.LogWarning("Blocked import of swapped/denied device at {BusId} ({Outcome}): {Reason}",
-                    busId, liveEval.Outcome, liveEval.Reason);
+                EtherBusLog.HubBlockedSwappedDeviceImport(_logger, busId, liveEval.Outcome, liveEval.Reason);
                 _exporter.RequestKernelDisconnect(busId);
                 if (_exporter.UnbindDevice(busId).IsSuccess)
                 {
@@ -608,6 +662,11 @@ public sealed class HubHostWorker(
 
                 var active = HubKernelStateEngine.CompleteAttach(attaching.Value!, GetMonotonicMs());
                 _kernelStates[busId] = active.Value!;
+                string? corrId = Activity.Current?.GetTagItem("etherbus.correlation_id") as string;
+                if (!string.IsNullOrEmpty(corrId))
+                {
+                    _sessionCorrelationIds[busId] = corrId;
+                }
                 PublishSnapshotsLocked();
                 _hotplugSignals.Writer.TryWrite(true);
                 return desc;

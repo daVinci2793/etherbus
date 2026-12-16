@@ -1,5 +1,6 @@
 using System.Globalization;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
@@ -38,7 +39,11 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
             string? canonicalPath = ResolveCanonicalPath(entry);
             if (canonicalPath is null)
             {
-                _logger?.LogWarning("Skipping USB device {BusId}: could not resolve canonical sysfs path (fail-closed).", busId);
+                if (_logger is not null)
+                {
+                    EtherBusLog.SysfsPathUnresolved(_logger, busId);
+                }
+
                 continue;
             }
 
@@ -46,7 +51,11 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
             if (string.IsNullOrEmpty(devClassRaw) ||
                 !byte.TryParse(devClassRaw, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte devClass))
             {
-                _logger?.LogWarning("Skipping USB device {BusId}: missing or invalid bDeviceClass (fail-closed).", busId);
+                if (_logger is not null)
+                {
+                    EtherBusLog.SysfsInvalidDeviceClass(_logger, busId);
+                }
+
                 continue;
             }
 
@@ -62,13 +71,21 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
             var interfaceClassesRes = ReadInterfaceClasses(entry, busId);
             if (!interfaceClassesRes.IsSuccess)
             {
-                _logger?.LogWarning("Skipping USB device {BusId}: {Reason} (fail-closed).", busId, interfaceClassesRes.ErrorMessage);
+                if (_logger is not null)
+                {
+                    EtherBusLog.SysfsInterfaceClassError(_logger, busId, interfaceClassesRes.ErrorMessage);
+                }
+
                 continue;
             }
             var interfaceClasses = interfaceClassesRes.Value!;
             if (devClass == 0x00 && interfaceClasses.Count == 0)
             {
-                _logger?.LogWarning("Skipping USB device {BusId}: interface-defined device (class 0x00) has no readable interface classes (fail-closed).", busId);
+                if (_logger is not null)
+                {
+                    EtherBusLog.SysfsMissingInterfaceClasses(_logger, busId);
+                }
+
                 continue;
             }
 
@@ -83,10 +100,9 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
                     controllerPath = topology.Value.ControllerPath;
                     portChain = topology.Value.PortChain;
                 }
-                else
+                else if (_logger is not null)
                 {
-                    _logger?.LogDebug("Skipping topology extraction for {BusId} ({Path}): {Reason}",
-                        busId, canonicalPath, topology.ErrorMessage);
+                    EtherBusLog.SysfsTopologySkipped(_logger, busId, canonicalPath, topology.ErrorMessage);
                 }
             }
 

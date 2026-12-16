@@ -194,6 +194,7 @@ command accepts `--json` for scripting.
 | --- | --- | --- |
 | `etherbus-cli status` | `etherbus` group or `root` | Show node role, driver health, TLS fingerprint, and bind counts |
 | `etherbus-cli devices` | `etherbus` group or `root` | List physical devices, policy outcomes, kernel state, and raw client IP |
+| `etherbus-cli metrics` | `etherbus` group or `root` | Display local operational counters, gauges, and latency histograms |
 | `etherbus-cli peers list` | `etherbus` group or `root` | List paired `TCP 3246` control clients |
 | `etherbus-cli config validate` | `etherbus` group or `root` | Validate `/etc/etherbus/hub.json` through the daemon |
 | `sudo etherbus-cli pair` | `root` (`uid == 0`) | Display the 64-hex TLS fingerprint and issue a single-use 6-digit code |
@@ -204,6 +205,29 @@ To connect a client across routed subnets or WireGuard where LAN broadcasts do
 not traverse, add the host under `staticPeers` in `hub.json` (or save its IP in
 `EtherBus.UI`), pair once using the fingerprint and code from `sudo etherbus-cli
 pair`, and attach normally.
+
+## Observability and diagnostics
+
+`EtherBus.Service` emits local-first metrics, traces, and structured logs with
+zero outbound telemetry traffic by default:
+
+- **CLI snapshot**: Run `etherbus-cli metrics` or `etherbus-cli metrics --json`
+  for counters, gauges, and latency histograms covering virtual gamepad packets,
+  HMAC rejections, dead-man neutralizations, USB/IP handoffs, kernel reclaims,
+  netlink overflows, and IPC/TLS requests.
+- **Live counters and tracing**: Attach standard .NET diagnostic tools directly
+  to the running daemon (`dotnet-counters monitor --name EtherBus.Service
+  --counters EtherBus.Service` and `dotnet-trace collect --name EtherBus.Service
+  --providers "EtherBus-Service:0:5,Microsoft-Extensions-Logging:4:4,Microsoft-Diagnostics-DiagnosticSource:0:5:FilterAndPayloadSpecs=EtherBus.Service"`).
+- **Runtime log controls**: Set `ETHERBUS_LOG_LEVEL` (`Trace`, `Debug`,
+  `Information`, `Warning`, `Error`, `Critical`) and `ETHERBUS_LOG_FORMAT=json`
+  (single-line UTC JSON with correlation scopes for containers and log shippers)
+  in the systemd drop-in or container environment without rebuilding.
+- **Windows Service sinks**: When running as an installed Windows Service in
+  Session 0, lifecycle, security, and error events log to the Windows
+  **Application** Event Log under source `EtherBusService` and stream to native
+  ETW under provider `EtherBus-Service` (alongside `Microsoft-Extensions-Logging`,
+  `System.Diagnostics.Metrics`, and `Microsoft-Diagnostics-DiagnosticSource`).
 
 ## Service and package checks
 

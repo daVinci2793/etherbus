@@ -2,6 +2,8 @@ using System.IO.Pipes;
 using System.Security.Principal;
 using EtherBus.Core;
 using EtherBus.Service;
+using EtherBus.Service.Observability;
+using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging.Configuration;
 using Microsoft.Extensions.Logging.EventLog;
 
@@ -74,6 +76,18 @@ for (int i = 0; i < args.Length - 1; i++)
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
+var logOptionsResult = TelemetryConfigValidator.ParseLogRuntimeOptions(
+    Environment.GetEnvironmentVariable("ETHERBUS_LOG_LEVEL"),
+    Environment.GetEnvironmentVariable("ETHERBUS_LOG_FORMAT"));
+var logOptions = logOptionsResult.IsSuccess ? logOptionsResult.Value! : new LogRuntimeOptions();
+if (Enum.TryParse<LogLevel>(logOptions.MinimumLevel, ignoreCase: true, out var parsedMinLevel))
+{
+    builder.Logging.SetMinimumLevel(parsedMinLevel);
+}
+
+bool runningAsWindowsService = OperatingSystem.IsWindows() &&
+    !isConsole && !isEphemeral && WindowsServiceHelpers.IsWindowsService();
+
 if (!isConsole && !isEphemeral)
 {
     if (OperatingSystem.IsWindows())
@@ -89,11 +103,49 @@ if (!isConsole && !isEphemeral)
     }
 }
 
-if (OperatingSystem.IsWindows())
+// Register JSON console formatter AFTER AddSystemd() so ETHERBUS_LOG_FORMAT=json always takes precedence.
+if (logOptions.UseJsonConsole)
 {
-    LoggerProviderOptions.RegisterProviderOptions<EventLogSettings, EventLogLoggerProvider>(builder.Services);
+    builder.Logging.AddJsonConsole(options =>
+    {
+        options.UseUtcTimestamp = true;
+        options.IncludeScopes = true;
+    });
 }
 
+if (OperatingSystem.IsWindows())
+{
+    if (runningAsWindowsService)
+    {
+        LoggerProviderOptions.RegisterProviderOptions<EventLogSettings, EventLogLoggerProvider>(builder.Services);
+        builder.Logging.AddEventLog(options =>
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                options.LogName = TelemetryConstants.WindowsEventLogName;
+                options.SourceName = TelemetryConstants.WindowsEventLogSourceName;
+            }
+        });
+        builder.Logging.AddFilter<EventLogLoggerProvider>(null, LogLevel.Warning);
+        builder.Logging.AddFilter<EventLogLoggerProvider>("EtherBus", LogLevel.Information);
+    }
+    else
+    {
+        // Remove default EventLogLoggerProvider in non-service runs so non-elevated --ephemeral sidecars
+        // never hit SecurityException and developer --console runs do not pollute Event Viewer.
+        var eventLogDescriptors = builder.Services
+            .Where(d => d.ServiceType == typeof(ILoggerProvider) &&
+                        d.ImplementationType == typeof(EventLogLoggerProvider))
+            .ToArray();
+        foreach (var descriptor in eventLogDescriptors)
+        {
+            builder.Services.Remove(descriptor);
+        }
+    }
+}
+
+builder.Services.AddSingleton<LocalMetricsCollector>();
+builder.Services.AddSingleton<EtherBusTelemetry>();
 builder.Services.AddSingleton(new ServiceRunOptions(isEphemeral, parentPid, parentStartTicks, shutdownEvent));
 builder.Services.AddSingleton<ServiceStateStore>();
 builder.Services.AddSingleton<ControlCredentialStore>();
@@ -130,6 +182,23 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.G
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.Hub.HubHostWorker>());
 
 IHost host = builder.Build();
+
+// Start LocalMetricsCollector eagerly before workers launch so startup and hot-path measurements are captured.
+_ = host.Services.GetRequiredService<LocalMetricsCollector>();
+_ = host.Services.GetRequiredService<EtherBusTelemetry>();
+if (!logOptionsResult.IsSuccess)
+{
+    EtherBusLog.InvalidRuntimeLogConfig(
+        host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EtherBus.Service.Startup"),
+        logOptionsResult.ErrorCode,
+        logOptionsResult.ErrorMessage);
+}
+
+string runMode = isEphemeral ? "ephemeral" : isConsole ? "console" : runningAsWindowsService ? "windows-service" : "daemon";
+var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
+lifetime.ApplicationStarted.Register(() => EtherBusEventSource.Log.ServiceLifecycle("started", runMode));
+lifetime.ApplicationStopping.Register(() => EtherBusEventSource.Log.ServiceLifecycle("stopping", runMode));
+
 host.Run();
 return 0;
 

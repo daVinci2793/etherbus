@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Sockets;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
@@ -58,7 +59,7 @@ public sealed class LinuxUsbIpHostExporter(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "Could not read {Path}", path);
+            EtherBusLog.ExporterReadFailed(_logger, ex, path);
             return [];
         }
     }
@@ -134,12 +135,12 @@ public sealed class LinuxUsbIpHostExporter(
                 throw new IOException($"usbip_status attribute did not appear for '{busId}' after bind.");
             }
 
-            _logger.LogInformation("Bound physical USB device {BusId} to mainline usbip-host.", busId);
+            EtherBusLog.ExporterBoundDevice(_logger, busId);
             return Result<bool>.Ok(true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogError(ex, "Failed to bind {BusId} to usbip-host; rolling back match_busid and restoring generic driver.", busId);
+            EtherBusLog.ExporterBindFailed(_logger, ex, busId);
             if (addedMatch)
             {
                 TryWriteSysfs(Path.Combine(_usbipHostDriverRoot, "match_busid"), $"del {busId}");
@@ -194,7 +195,7 @@ public sealed class LinuxUsbIpHostExporter(
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        _logger.LogWarning(ex, "usbip-host rebind failed for {BusId}; falling back to generic usb bind.", busId);
+                        EtherBusLog.ExporterRebindFallback(_logger, ex, busId);
                         File.WriteAllText(Path.Combine(_genericUsbDriverRoot, "bind"), busId);
                     }
                 }
@@ -213,12 +214,12 @@ public sealed class LinuxUsbIpHostExporter(
             bool stillInMatchTable = matchEntries.Contains(busId, StringComparer.Ordinal);
             if (stillInMatchTable)
             {
-                _logger.LogDebug("Device {BusId} unbound, while kernel retains STUB_BUSID_ADDED until replug/rebind; retaining EtherBus ownership.", busId);
+                EtherBusLog.ExporterMatchStillPresent(_logger, busId);
                 return Result<bool>.Fail("MATCH_BUSID_STILL_PRESENT",
                     $"Kernel match_busid still retains '{busId}' (expected when device unplugged before unbind); ownership preserved.");
             }
 
-            _logger.LogInformation("Unbound physical USB device {BusId} from usbip-host and cleared match_busid.", busId);
+            EtherBusLog.ExporterUnboundDevice(_logger, busId);
             return Result<bool>.Ok(true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -324,7 +325,7 @@ public sealed class LinuxUsbIpHostExporter(
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Best-effort sysfs write to {Path} failed.", path);
+            EtherBusLog.ExporterBestEffortSysfsWriteFailed(_logger, ex, path);
         }
     }
 }

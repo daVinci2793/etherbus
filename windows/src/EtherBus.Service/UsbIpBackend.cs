@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -17,11 +18,13 @@ public sealed partial class UsbIpBackend : IDisposable
     private readonly Func<string?> _resolveExecutable;
     private readonly Func<string, IReadOnlyList<string>, CancellationToken, Task<Result<string>>> _runProcess;
     private readonly RemoteControlClient? _controlClient;
+    private readonly EtherBusTelemetry? _telemetry;
 
-    public UsbIpBackend(ILogger<UsbIpBackend> logger, RemoteControlClient? controlClient = null)
+    public UsbIpBackend(ILogger<UsbIpBackend> logger, RemoteControlClient? controlClient = null, EtherBusTelemetry? telemetry = null)
         : this(logger, ResolveTrustedUsbipExe, RunUsbipProcessAsync)
     {
         _controlClient = controlClient;
+        _telemetry = telemetry;
     }
 
     internal UsbIpBackend(
@@ -44,6 +47,34 @@ public sealed partial class UsbIpBackend : IDisposable
             ct: ct);
 
     internal async Task<Result<DiscoveredHost>> QueryHostAsync(
+        string rawHost,
+        int controlPort,
+        int usbIpPort,
+        TimeSpan controlTimeout,
+        TimeSpan usbIpTimeout,
+        CancellationToken ct)
+    {
+        using var querySpan = _telemetry?.StartUsbIpClientOp("query");
+        try
+        {
+            var result = await QueryHostCoreAsync(rawHost, controlPort, usbIpPort, controlTimeout, usbIpTimeout, ct).ConfigureAwait(false);
+            _telemetry?.RecordUsbIpClientOperation("query", result.IsSuccess);
+            querySpan?.SetTag("etherbus.outcome", result.IsSuccess ? "ok" : "error");
+            if (!result.IsSuccess)
+            {
+                querySpan?.SetStatus(ActivityStatusCode.Error, result.ErrorCode);
+            }
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            _telemetry?.RecordUsbIpClientOperation("query", false);
+            querySpan?.SetTag("etherbus.outcome", "cancelled");
+            throw;
+        }
+    }
+
+    private async Task<Result<DiscoveredHost>> QueryHostCoreAsync(
         string rawHost,
         int controlPort,
         int usbIpPort,
@@ -85,12 +116,11 @@ public sealed partial class UsbIpBackend : IDisposable
                         return Result<DiscoveredHost>.Fail(tlsList.ErrorCode, tlsList.ErrorMessage);
                     }
 
-                    _logger.LogDebug("Authenticated TLS LIST on {Host} fell back to TCP {Port}: {Code}",
-                        host, controlPort, tlsList.ErrorCode);
+                    EtherBusLog.ClientTlsListFallback(_logger, host, controlPort, tlsList.ErrorCode);
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
-                    _logger.LogDebug("Authenticated TLS LIST on {Host} timed out; falling back to TCP {Port}.", host, controlPort);
+                    EtherBusLog.ClientTlsListTimeout(_logger, host, controlPort);
                 }
             }
         }
@@ -123,11 +153,11 @@ public sealed partial class UsbIpBackend : IDisposable
         }
         catch (OperationCanceledException ex)
         {
-            _logger.LogDebug("TCP {Port} query to {Host} timed out; falling back: {Message}", controlPort, host, ex.Message);
+            EtherBusLog.ClientTcpQueryTimeout(_logger, controlPort, host, ex.Message);
         }
         catch (Exception ex)
         {
-            _logger.LogDebug("TCP {Port} query to {Host} fell back: {Message}", controlPort, host, ex.Message);
+            EtherBusLog.ClientTcpQueryFallback(_logger, controlPort, host, ex.Message);
         }
 
         // Fallback: probe standard USB/IP port 3240 reachability.
@@ -185,12 +215,15 @@ public sealed partial class UsbIpBackend : IDisposable
                 string.Equals(p.BusId, busRes.Value!, StringComparison.OrdinalIgnoreCase));
             if (alreadyAttached is not null)
             {
-                _logger.LogInformation("Device {Host}/{BusId} is already attached on VHCI port {Port}; skipping duplicate attach.",
-                    hostRes.Value!, busRes.Value!, alreadyAttached.Port);
+                EtherBusLog.ClientDeviceAlreadyAttached(_logger, hostRes.Value!, busRes.Value!, alreadyAttached.Port);
                 return Result<string>.Ok($"Already attached on port {alreadyAttached.Port}.");
             }
 
-            return await _runProcess(usbipExe, ["attach", "-r", hostRes.Value!, "-b", busRes.Value!], ct).ConfigureAwait(false);
+            using var attachSpan = _telemetry?.StartUsbIpClientOp("attach");
+            var res = await _runProcess(usbipExe, ["attach", "-r", hostRes.Value!, "-b", busRes.Value!], ct).ConfigureAwait(false);
+            _telemetry?.RecordUsbIpClientOperation("attach", res.IsSuccess);
+            attachSpan?.SetTag("etherbus.outcome", res.IsSuccess ? "ok" : "error");
+            return res;
         }
         finally
         {
@@ -214,7 +247,11 @@ public sealed partial class UsbIpBackend : IDisposable
         await _mutationLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await _runProcess(usbipExe, ["detach", "-p", port.ToString()], ct).ConfigureAwait(false);
+            using var detachSpan = _telemetry?.StartUsbIpClientOp("detach");
+            var res = await _runProcess(usbipExe, ["detach", "-p", port.ToString()], ct).ConfigureAwait(false);
+            _telemetry?.RecordUsbIpClientOperation("detach", res.IsSuccess);
+            detachSpan?.SetTag("etherbus.outcome", res.IsSuccess ? "ok" : "error");
+            return res;
         }
         finally
         {

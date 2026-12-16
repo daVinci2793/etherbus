@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.NetworkInformation;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service;
 
@@ -12,12 +13,14 @@ public sealed class ReconcilerWorker(
     ILogger<ReconcilerWorker> logger,
     NamedPipeIpcServer ipcServer,
     UsbIpBackend backend,
-    Hub.HubHostWorker? hubWorker = null) : BackgroundService
+    Hub.HubHostWorker? hubWorker = null,
+    EtherBusTelemetry? telemetry = null) : BackgroundService
 {
     private readonly ILogger<ReconcilerWorker> _logger = logger;
     private readonly NamedPipeIpcServer _ipcServer = ipcServer;
     private readonly UsbIpBackend _backend = backend;
     private readonly Hub.HubHostWorker? _hubWorker = hubWorker;
+    private readonly EtherBusTelemetry? _telemetry = telemetry;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -39,13 +42,14 @@ public sealed class ReconcilerWorker(
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Background reconcile cycle encountered an error.");
+                EtherBusLog.ReconcilerCycleError(_logger, ex);
             }
         }
     }
 
     private async Task ReconcileOnceAsync(CancellationToken ct)
     {
+        using var tickSpan = _telemetry?.StartReconcilerTick();
         var snap = _ipcServer.BuildSnapshot();
         var cfg = snap.Config ?? new ServiceConfig();
 
@@ -73,10 +77,12 @@ public sealed class ReconcilerWorker(
         var livePorts = await _backend.ListAttachedPortsAsync(ct).ConfigureAwait(false);
         if (!livePorts.IsSuccess)
         {
-            _logger.LogWarning("Skipping reconciliation because the port snapshot is unknown: {Code}: {Message}",
-                livePorts.ErrorCode, livePorts.ErrorMessage);
+            tickSpan?.SetTag("etherbus.outcome", "port_list_error");
+            EtherBusLog.ReconcilerPortSnapshotUnknown(_logger, livePorts.ErrorCode, livePorts.ErrorMessage);
             return;
         }
+        tickSpan?.SetTag("etherbus.attached_count", livePorts.Value!.Count);
+        tickSpan?.SetTag("etherbus.outcome", "ok");
         var updatedSnap = _ipcServer.BuildSnapshot();
         var plan = DeviceLifecycleEngine.Reconcile(
             livePorts.Value!,
@@ -87,11 +93,11 @@ public sealed class ReconcilerWorker(
 
         foreach (int port in plan.PortsToDetach)
         {
-            _logger.LogInformation("Reconciler detaching port {Port}.", port);
+            EtherBusLog.ReconcilerDetachingPort(_logger, port);
             var detached = await _backend.DetachPortAsync(port, ct).ConfigureAwait(false);
             if (!detached.IsSuccess)
             {
-                _logger.LogWarning("Detach of port {Port} failed: {Message}", port, detached.ErrorMessage);
+                EtherBusLog.ReconcilerDetachFailed(_logger, port, detached.ErrorMessage);
             }
         }
 
@@ -108,17 +114,15 @@ public sealed class ReconcilerWorker(
                 var target = DeviceLifecycleEngine.ResolveFavoriteTarget(fav, hostRes.Value!.Devices);
                 if (!target.IsSuccess)
                 {
-                    _logger.LogDebug("Favorite '{Desc}' not attached: {Reason}", fav.Description, target.ErrorMessage);
+                    EtherBusLog.ReconcilerFavoriteSkipped(_logger, fav.Description, target.ErrorMessage);
                     continue;
                 }
 
-                _logger.LogInformation("Reconciler attaching favorite '{Desc}' on {Ip} bus {BusId}.",
-                    fav.Description, fav.ServerIp, target.Value!.BusId);
+                EtherBusLog.ReconcilerAttachingFavorite(_logger, fav.Description, fav.ServerIp, target.Value!.BusId);
                 var attached = await _backend.AttachDeviceAsync(fav.ServerIp, target.Value!.BusId, ct).ConfigureAwait(false);
                 if (!attached.IsSuccess)
                 {
-                    _logger.LogWarning("Attach of {Host}/{BusId} failed: {Message}",
-                        fav.ServerIp, target.Value!.BusId, attached.ErrorMessage);
+                    EtherBusLog.ReconcilerAttachFailed(_logger, fav.ServerIp, target.Value!.BusId, attached.ErrorMessage);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -127,8 +131,7 @@ public sealed class ReconcilerWorker(
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Reconciliation of favorite {Host}/{BusId} failed; continuing with other favorites.",
-                    fav.ServerIp, fav.BusId);
+                EtherBusLog.ReconcilerFavoriteException(_logger, ex, fav.ServerIp, fav.BusId);
             }
         }
 

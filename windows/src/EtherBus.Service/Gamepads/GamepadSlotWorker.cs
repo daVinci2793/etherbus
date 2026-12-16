@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Gamepads;
 
@@ -40,6 +42,8 @@ public sealed class GamepadSlotWorker : BackgroundService
     private readonly RemoteControlClient _controlClient;
     private readonly TimeProvider _clock;
     private readonly long _startedAt;
+    private readonly EtherBusTelemetry? _telemetry;
+    private readonly LogRateLimiter _udpRejectLogLimiter = new();
     private readonly ConcurrentDictionary<string, ControlHostStatus> _hostStatuses = new(StringComparer.OrdinalIgnoreCase);
     private CancellationToken _serviceStoppingToken;
     private UdpClient? _udpClient;
@@ -53,7 +57,8 @@ public sealed class GamepadSlotWorker : BackgroundService
         ServiceStateStore stateStore,
         IVirtualGamepadBackend backend,
         RemoteControlClient? controlClient = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        EtherBusTelemetry? telemetry = null)
     {
         _logger = logger;
         _stateStore = stateStore;
@@ -62,12 +67,15 @@ public sealed class GamepadSlotWorker : BackgroundService
         _controlClient = controlClient ?? new RemoteControlClient(new ControlCredentialStore(stateStore));
         _clock = clock ?? TimeProvider.System;
         _startedAt = _clock.GetTimestamp();
+        _telemetry = telemetry;
+        _telemetry?.RegisterGamepadSlotCountProvider(() => _router.GetStatuses().Count(s => s.State != GamepadSlotState.Unmounted));
         _rumbleDispatcher = new RumbleDispatcher(
             _clock,
             _startedAt,
             SendRumblePacketLocked,
-            (slotIndex, ex) => _logger.LogDebug(ex, "Failed flushing coalesced rumble for slot {Slot}", slotIndex),
-            maxHz: 30);
+            (slotIndex, ex) => EtherBusLog.GamepadRumbleFlushFailed(_logger, ex, slotIndex),
+            maxHz: 30,
+            onCoalesced: () => _telemetry?.RecordGamepadRumble("coalesced"));
         _backend.RumbleReceived += OnBackendRumbleReceived;
     }
 
@@ -287,6 +295,7 @@ public sealed class GamepadSlotWorker : BackgroundService
             })
             .ToArray();
 
+        using var leaseSpan = _telemetry?.StartGamepadLeaseRenew(orderedSlots.Count);
         try
         {
             Result<JsonElement> result;
@@ -354,9 +363,12 @@ public sealed class GamepadSlotWorker : BackgroundService
                 _identityKeys.TryRemove(identityKey, out _);
             }
 
+            _telemetry?.RecordGamepadLeaseRenewal(result.IsSuccess);
+            leaseSpan?.SetTag("etherbus.outcome", result.IsSuccess ? "ok" : "error");
             if (!result.IsSuccess)
             {
-                _logger.LogDebug("Gamepad lease sync to {Host} failed: {Code}", attemptedHost, result.ErrorCode);
+                leaseSpan?.SetStatus(ActivityStatusCode.Error, result.ErrorCode);
+                EtherBusLog.GamepadLeaseSyncFailed(_logger, attemptedHost, result.ErrorCode);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -460,8 +472,7 @@ public sealed class GamepadSlotWorker : BackgroundService
                 if (!configured.IsSuccess)
                 {
                     _configurationError = configured.ErrorMessage;
-                    _logger.LogError("Persisted gamepad slots could not be configured: {ErrorCode} {ErrorMessage}",
-                        configured.ErrorCode, configured.ErrorMessage);
+                    EtherBusLog.GamepadPersistedConfigFailed(_logger, configured.ErrorCode, configured.ErrorMessage);
                 }
             }
 
@@ -479,7 +490,7 @@ public sealed class GamepadSlotWorker : BackgroundService
                 udp.Client.IOControl(sioUdpConnReset, [0], null);
             }
             _udpClient = udp;
-            _logger.LogInformation("GamepadSlotWorker listening on UDP {Port} using {Backend}.", GamepadUdpCodec.DefaultUdpPort, _backend.BackendName);
+            EtherBusLog.GamepadWorkerListening(_logger, GamepadUdpCodec.DefaultUdpPort, _backend.BackendName);
             var receiving = ReceiveAsync(udp, lifetime.Token);
             var deadMan = RunDeadManLoopAsync(lifetime.Token);
             var leases = RunLeaseRenewalLoopAsync(lifetime.Token);
@@ -517,7 +528,7 @@ public sealed class GamepadSlotWorker : BackgroundService
             }
             catch (SocketException ex)
             {
-                _logger.LogDebug(ex, "Transient UDP socket error on port {Port}; continuing.", GamepadUdpCodec.DefaultUdpPort);
+                EtherBusLog.GamepadUdpTransientError(_logger, ex, GamepadUdpCodec.DefaultUdpPort);
                 continue;
             }
             await _routingLock.WaitAsync(ct).ConfigureAwait(false);
@@ -526,7 +537,21 @@ public sealed class GamepadSlotWorker : BackgroundService
                 var decoded = DecodeAuthenticatedFrame(recv.Buffer);
                 if (!decoded.IsSuccess)
                 {
-                    _logger.LogDebug("Dropped UDP frame from {Remote}: {Code}", recv.RemoteEndPoint, decoded.ErrorCode);
+                    string rejectOutcome = decoded.ErrorCode switch
+                    {
+                        "AUTH_FAILED" or "LEASE_REQUIRED" => "invalid_hmac",
+                        _ => "malformed"
+                    };
+                    _telemetry?.RecordGamepadPacket(rejectOutcome);
+                    long nowMs = (long)_clock.GetElapsedTime(_startedAt).TotalMilliseconds;
+                    if (_udpRejectLogLimiter.TryAcquire(rejectOutcome, nowMs, out long suppressed))
+                    {
+                        EtherBusLog.GamepadUdpFrameDropped(_logger, decoded.ErrorCode, suppressed);
+                        if (string.Equals(rejectOutcome, "invalid_hmac", StringComparison.Ordinal))
+                        {
+                            EtherBusEventSource.Log.SecurityRejection("udp-gamepad", decoded.ErrorCode);
+                        }
+                    }
                     continue;
                 }
 
@@ -534,8 +559,14 @@ public sealed class GamepadSlotWorker : BackgroundService
                 var decision = _router.ApplyFrame(frame, _clock.GetUtcNow(), _clock.GetElapsedTime(_startedAt));
                 if (!decision.Accepted)
                 {
+                    _telemetry?.RecordGamepadPacket(
+                        decision.DropReason is not null && decision.DropReason.Contains("slot", StringComparison.OrdinalIgnoreCase)
+                            ? "unmapped_slot"
+                            : "replay");
                     continue;
                 }
+
+                _telemetry?.RecordGamepadPacket("accepted");
 
                 if (decision.ZeroRumble)
                 {
@@ -607,10 +638,12 @@ public sealed class GamepadSlotWorker : BackgroundService
         try
         {
             udp.Send(enc.Value!, enc.Value!.Length, owner.Endpoint);
+            _telemetry?.RecordGamepadRumble("sent");
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Failed sending rumble packet to slot {Slot}", slotIndex);
+            _telemetry?.RecordGamepadRumble("send_error");
+            EtherBusLog.GamepadRumbleSendFailed(_logger, ex, slotIndex);
         }
     }
 
@@ -627,7 +660,8 @@ public sealed class GamepadSlotWorker : BackgroundService
                     var timedOut = _router.EvaluateDeadManTimeouts(_clock.GetElapsedTime(_startedAt));
                     foreach (int slotIndex in timedOut)
                     {
-                        _logger.LogWarning("Gamepad slot {Slot} exceeded dead-man timeout; neutralizing inputs and rumble.", slotIndex);
+                        _telemetry?.RecordGamepadDeadman(slotIndex);
+                        EtherBusLog.GamepadDeadManTimeout(_logger, slotIndex);
                         StopRumbleAndForgetOwner(slotIndex);
                         await _backend.PushStateAsync(slotIndex, GamepadInputState.Neutral, ct).ConfigureAwait(false);
                     }

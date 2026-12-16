@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
@@ -16,7 +18,8 @@ public sealed class LinuxUsbIpHostListener(
     HubConfiguration config,
     Func<IReadOnlyList<UsbIpDeviceWireDescriptor>> listExportableDevices,
     Func<string, string, Socket, CancellationToken, Task<Result<UsbIpDeviceWireDescriptor>>> importDeviceAsync,
-    int port = LinuxUsbIpHostListener.UsbIpPort)
+    int port = LinuxUsbIpHostListener.UsbIpPort,
+    EtherBusTelemetry? telemetry = null)
 {
     public const int UsbIpPort = 3240;
     public const ushort ProtocolVersion = 0x0111;
@@ -31,6 +34,7 @@ public sealed class LinuxUsbIpHostListener(
     private readonly Func<string, string, Socket, CancellationToken, Task<Result<UsbIpDeviceWireDescriptor>>> _importDeviceAsync = importDeviceAsync;
     private readonly HubConfiguration _config = config;
     private readonly int _port = port;
+    private readonly EtherBusTelemetry? _telemetry = telemetry;
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -45,7 +49,11 @@ public sealed class LinuxUsbIpHostListener(
                 listener.Bind(new IPEndPoint(ip, _port));
                 listener.Listen(16);
                 listeners.Add(listener);
-                _logger.LogInformation("USB/IP host data plane listening on {Endpoint} (trusted LAN/WireGuard boundary).", listener.LocalEndPoint);
+                if (_logger.IsEnabled(LogLevel.Information))
+                {
+                    string endpoint = listener.LocalEndPoint?.ToString() ?? string.Empty;
+                    EtherBusLog.UsbIpDataPlaneListening(_logger, endpoint);
+                }
             }
 
             if (listeners.Count == 0)
@@ -82,7 +90,7 @@ public sealed class LinuxUsbIpHostListener(
             catch (Exception ex)
             {
                 client?.Dispose();
-                _logger.LogWarning(ex, "USB/IP accept loop error; backing off briefly.");
+                EtherBusLog.UsbIpAcceptError(_logger, ex);
                 await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
             }
         }
@@ -106,7 +114,8 @@ public sealed class LinuxUsbIpHostListener(
             ushort opCode = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(2, 2));
             if (version != ProtocolVersion)
             {
-                _logger.LogWarning("Rejected USB/IP client {RemoteIp}: unsupported protocol version 0x{Version:X4}.", remoteIp, version);
+                _telemetry?.RecordHubAttach("protocol_error", 0.0);
+                EtherBusLog.UsbIpUnsupportedVersion(_logger, remoteIp, version);
                 return;
             }
 
@@ -121,17 +130,18 @@ public sealed class LinuxUsbIpHostListener(
                     break;
 
                 default:
-                    _logger.LogWarning("Rejected USB/IP client {RemoteIp}: unknown opcode 0x{OpCode:X4}.", remoteIp, opCode);
+                    _telemetry?.RecordHubAttach("protocol_error", 0.0);
+                    EtherBusLog.UsbIpUnknownOpcode(_logger, remoteIp, opCode);
                     break;
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            _logger.LogDebug("USB/IP handshake timed out for {RemoteIp}.", remoteIp);
+            EtherBusLog.UsbIpHandshakeTimedOut(_logger, remoteIp);
         }
         catch (Exception ex) when (ex is SocketException or IOException)
         {
-            _logger.LogDebug(ex, "USB/IP handshake error for {RemoteIp}.", remoteIp);
+            EtherBusLog.UsbIpHandshakeError(_logger, ex, remoteIp);
         }
         finally
         {
@@ -141,9 +151,17 @@ public sealed class LinuxUsbIpHostListener(
 
     private async Task HandleImportAsync(Socket client, string remoteIp, CancellationToken ct)
     {
+        long startedAt = Stopwatch.GetTimestamp();
+        string correlationId = CorrelationIdPolicy.GenerateInternal();
+        using var span = _telemetry?.StartHubImport();
+        span?.SetTag("etherbus.correlation_id", correlationId);
+        using var scope = _logger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlationId });
         byte[] busIdBytes = new byte[32];
         if (!await ReceiveExactAsync(client, busIdBytes, ct).ConfigureAwait(false))
         {
+            double failMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+            _telemetry?.RecordHubAttach("protocol_error", failMs);
+            span?.SetTag("etherbus.outcome", "protocol_error");
             return;
         }
 
@@ -153,15 +171,33 @@ public sealed class LinuxUsbIpHostListener(
         ApplyKernelKeepAlives(client, _config);
 
         var imported = await _importDeviceAsync(busId, remoteIp, client, ct).ConfigureAwait(false);
+        double elapsedMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
         if (!imported.IsSuccess)
         {
-            _logger.LogInformation("Denied USB/IP import of '{BusId}' for {RemoteIp} ({Code}): {Message}",
-                busId, remoteIp, imported.ErrorCode, imported.ErrorMessage);
+            string outcome = imported.ErrorCode switch
+            {
+                "DEVICE_NOT_EXPORTED" => "not_exported",
+                "DEVICE_GONE" => "device_gone",
+                "DEVICE_POLICY_DENIED" => "policy_denied",
+                _ => "handoff_failed"
+            };
+            _telemetry?.RecordHubAttach(outcome, elapsedMs);
+            span?.SetTag("etherbus.outcome", outcome);
+            span?.SetStatus(ActivityStatusCode.Error, imported.ErrorCode);
+            EtherBusEventSource.Log.UsbIpHandoff(correlationId, outcome, elapsedMs);
+            if (string.Equals(outcome, "policy_denied", StringComparison.Ordinal))
+            {
+                EtherBusEventSource.Log.SecurityRejection("usbip-host", imported.ErrorCode);
+            }
+            EtherBusLog.UsbIpImportDenied(_logger, busId, remoteIp, imported.ErrorCode, imported.ErrorMessage);
             await SendImportErrorAsync(client, ct).ConfigureAwait(false);
             return;
         }
 
-        _logger.LogInformation("Handed USB/IP device '{BusId}' to kernel usbip-host for {RemoteIp}.", busId, remoteIp);
+        _telemetry?.RecordHubAttach("ok", elapsedMs);
+        span?.SetTag("etherbus.outcome", "ok");
+        EtherBusEventSource.Log.UsbIpHandoff(correlationId, "ok", elapsedMs);
+        EtherBusLog.UsbIpImportHandedOff(_logger, busId, remoteIp);
     }
 
     internal static void ApplyKernelKeepAlives(Socket socket, HubConfiguration config)

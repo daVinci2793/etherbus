@@ -163,12 +163,59 @@ internal static class ControlCommandLine
 
         if (positional.Length == 0 || positional[0] is "--help" or "-h" or "help")
         {
-            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
+            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | metrics | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
             return 0;
         }
 
         switch (positional[0].ToLowerInvariant())
         {
+            case "metrics":
+                {
+                    var res = await SendAsync<LocalMetricsSnapshot>(IpcCommands.GetMetrics, null).ConfigureAwait(false);
+                    if (!res.IsSuccess)
+                    {
+                        return ReportError($"{res.ErrorCode}: {res.ErrorMessage}");
+                    }
+
+                    var snap = res.Value!;
+                    if (asJson)
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(snap, IpcFraming.JsonOptions));
+                        return 0;
+                    }
+
+                    Console.WriteLine($"Uptime: {snap.UptimeSeconds}s | OTLP Export: {(snap.OtlpExportActive ? "active" : "inactive")}{(snap.Truncated ? " | [TRUNCATED]" : "")}");
+                    if (snap.Gauges.Count > 0)
+                    {
+                        Console.WriteLine("Gauges:");
+                        foreach (var g in snap.Gauges)
+                        {
+                            Console.WriteLine($"  {FormatMetricSeries(g.Name, g.Tags)} = {g.Value:0.##} {g.Unit}".TrimEnd());
+                        }
+                    }
+
+                    if (snap.Counters.Count > 0)
+                    {
+                        Console.WriteLine("Counters:");
+                        foreach (var c in snap.Counters)
+                        {
+                            Console.WriteLine($"  {FormatMetricSeries(c.Name, c.Tags)} = {c.Value} {c.Unit}".TrimEnd());
+                        }
+                    }
+
+                    if (snap.Histograms.Count > 0)
+                    {
+                        Console.WriteLine("Histograms:");
+                        foreach (var h in snap.Histograms)
+                        {
+                            double avg = h.Count > 0 ? h.Sum / h.Count : 0.0;
+                            Console.WriteLine($"  {FormatMetricSeries(h.Name, h.Tags)} count={h.Count} min={h.Min:0.##}{h.Unit} avg={avg:0.##}{h.Unit} max={h.Max:0.##}{h.Unit}");
+                        }
+                    }
+
+                    return 0;
+                }
+
             case "status":
                 {
                     var res = await SendAsync<JsonElement>(IpcCommands.GetHubStatus, null).ConfigureAwait(false);
@@ -330,6 +377,17 @@ internal static class ControlCommandLine
             default:
                 return ReportError($"Unknown etherbus-cli command '{positional[0]}'. Run 'etherbus-cli --help'.");
         }
+    }
+
+    private static string FormatMetricSeries(string name, IReadOnlyDictionary<string, string> tags)
+    {
+        if (tags.Count == 0)
+        {
+            return name;
+        }
+
+        string rendered = string.Join(",", tags.OrderBy(kv => kv.Key, StringComparer.Ordinal).Select(kv => $"{kv.Key}={kv.Value}"));
+        return $"{name}{{{rendered}}}";
     }
 
     private static int ReportError(string message)

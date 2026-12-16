@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 using Microsoft.Win32.SafeHandles;
 
 namespace EtherBus.Service.Gamepads;
@@ -320,7 +321,7 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
             _slots.Add(slot.SlotIndex, new MountedSlot(fd, ffCts, ffThread, ffState));
             ffThread.Start();
 
-            _logger.LogInformation("Mounted Linux uinput virtual gamepad with EV_FF rumble for slot {Slot} ({Label}).", slot.SlotIndex, slot.Label);
+            EtherBusLog.UinputMounted(_logger, slot.SlotIndex, slot.Label);
             return Task.FromResult(Result<int?>.Ok(slot.SlotIndex - 1));
         }
         catch (Exception ex)
@@ -358,7 +359,7 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
 
                     if (!ct.IsCancellationRequested)
                     {
-                        _logger.LogDebug("uinput FF poll exited for slot {Slot} (errno {Errno}).", slotIndex, err);
+                        EtherBusLog.UinputFfPollExited(_logger, slotIndex, err);
                     }
 
                     break;
@@ -528,7 +529,7 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
             if (_lastSubmitWarning is not { } previous || TimeProvider.System.GetElapsedTime(previous, now) >= TimeSpan.FromSeconds(5))
             {
                 _lastSubmitWarning = now;
-                _logger.LogWarning(ex, "Failed to submit uinput state for slot {Slot}", slotIndex);
+                EtherBusLog.UinputSubmitFailed(_logger, ex, slotIndex);
             }
         }
         return ValueTask.CompletedTask;

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 using Microsoft.Win32.SafeHandles;
 
 namespace EtherBus.Service.Hub;
@@ -10,7 +11,9 @@ namespace EtherBus.Service.Hub;
 /// device lifecycle uevents so `HubHostWorker` reconciles hotplug transitions in milliseconds
 /// instead of waiting for periodic sysfs polling. Degrades gracefully to polling if netlink is unavailable.
 /// </summary>
-internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonitor> logger)
+internal sealed partial class LinuxUsbUeventMonitor(
+    ILogger<LinuxUsbUeventMonitor> logger,
+    EtherBusTelemetry? telemetry = null)
 {
     private const int AfNetlink = 16;
     private const int SockDgram = 2;
@@ -59,8 +62,7 @@ internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonito
         int rawFd = NativeSocket(AfNetlink, SockDgram | SockCloexec, NetlinkKobjectUevent);
         if (rawFd < 0)
         {
-            _logger.LogWarning("Could not open AF_NETLINK uevent socket (errno={Errno}); falling back to periodic sysfs polling.",
-                Marshal.GetLastPInvokeError());
+            EtherBusLog.NetlinkSocketOpenFailed(_logger, Marshal.GetLastPInvokeError());
             return;
         }
 
@@ -78,13 +80,12 @@ internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonito
 
         if (NativeBind(handle, ref addr, (uint)Marshal.SizeOf<SockAddrNl>()) != 0)
         {
-            _logger.LogWarning("Could not bind AF_NETLINK uevent socket (errno={Errno}); falling back to periodic sysfs polling.",
-                Marshal.GetLastPInvokeError());
+            EtherBusLog.NetlinkSocketBindFailed(_logger, Marshal.GetLastPInvokeError());
             return;
         }
 
         _isActive = true;
-        _logger.LogInformation("Linux NETLINK_KOBJECT_UEVENT monitor active for sub-second USB hotplug.");
+        EtherBusLog.NetlinkMonitorActive(_logger);
         // Trigger one reconciliation after bind so any hotplug between startup and bind is never missed.
         onPhysicalUsbChange();
 
@@ -108,13 +109,13 @@ internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonito
                         continue;
                     }
 
-                    _logger.LogWarning("NETLINK_KOBJECT_UEVENT poll failed (errno={Errno}); falling back to periodic polling.", err);
+                    EtherBusLog.NetlinkPollFailed(_logger, err);
                     break;
                 }
 
                 if ((pfd.Revents & (PollHup | PollNval)) != 0)
                 {
-                    _logger.LogWarning("NETLINK_KOBJECT_UEVENT socket closed/invalid (revents=0x{Revents:X}); falling back to periodic polling.", pfd.Revents);
+                    EtherBusLog.NetlinkSocketClosed(_logger, pfd.Revents);
                     break;
                 }
 
@@ -123,7 +124,8 @@ internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonito
                     // Drain kernel socket error (typically ENOBUFS overflow) and force full sysfs reconciliation.
                     _ = NativeRecv(handle, buffer, (nuint)buffer.Length, MsgDontWait);
                     int err = Marshal.GetLastPInvokeError();
-                    _logger.LogWarning("NETLINK_KOBJECT_UEVENT socket error/overflow (errno={Errno}); scheduling full sysfs reconcile.", err);
+                    telemetry?.RecordHubNetlinkOverflow();
+                    EtherBusLog.NetlinkSocketOverflow(_logger, err);
                     onPhysicalUsbChange();
                     if (err is not (Enobufs or Eagain or Eintr or 0))
                     {
@@ -144,7 +146,8 @@ internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonito
                     int err = Marshal.GetLastPInvokeError();
                     if (err == Enobufs)
                     {
-                        _logger.LogWarning("NETLINK_KOBJECT_UEVENT ENOBUFS overflow; scheduling full sysfs reconcile.");
+                        telemetry?.RecordHubNetlinkOverflow();
+                        EtherBusLog.NetlinkEnobufsOverflow(_logger);
                         onPhysicalUsbChange();
                         continue;
                     }
@@ -153,7 +156,7 @@ internal sealed partial class LinuxUsbUeventMonitor(ILogger<LinuxUsbUeventMonito
                         continue;
                     }
 
-                    _logger.LogWarning("NETLINK_KOBJECT_UEVENT recv failed (errno={Errno}); falling back to periodic polling.", err);
+                    EtherBusLog.NetlinkRecvFailed(_logger, err);
                     break;
                 }
 

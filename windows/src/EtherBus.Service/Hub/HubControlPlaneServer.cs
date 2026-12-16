@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -7,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using EtherBus.Core;
+using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
@@ -33,7 +35,8 @@ public sealed class HubControlPlaneServer(
     HubConfiguration config,
     Func<IReadOnlyList<HubExportedDeviceSummary>> listExportedDevices,
     TimeProvider? timeProvider = null,
-    int port = HubControlPlaneServer.ControlPort)
+    int port = HubControlPlaneServer.ControlPort,
+    EtherBusTelemetry? telemetry = null)
 {
     public const int ControlPort = RemoteControlClient.TlsPort;
     private const int MaxLineBytes = 8192;
@@ -45,6 +48,7 @@ public sealed class HubControlPlaneServer(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly Lock _pairingGate = new();
     private readonly int _port = port;
+    private readonly EtherBusTelemetry? _telemetry = telemetry;
     private HubPairingCode? _activePairingCode;
 
     public int BoundPort { get; private set; }
@@ -66,8 +70,7 @@ public sealed class HubControlPlaneServer(
         }
 
         string fingerprint = _identityStore.GetServerFingerprint();
-        _logger.LogInformation("Generated single-use 6-digit hub pairing code (TTL={Ttl}s, MaxAttempts={Max}).",
-            ttlSeconds, HubPairingCode.MaxFailedAttempts);
+        EtherBusLog.HubPairingCodeGenerated(_logger, ttlSeconds, HubPairingCode.MaxFailedAttempts);
         return Result<(string, string, int)>.Ok((code, fingerprint, ttlSeconds));
     }
 
@@ -83,7 +86,11 @@ public sealed class HubControlPlaneServer(
                 listener.Start(16);
                 BoundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
                 listeners.Add(listener);
-                _logger.LogInformation("Hub pinned-TLS control plane listening on {Endpoint}.", listener.LocalEndpoint);
+                if (_logger.IsEnabled(LogLevel.Information))
+                {
+                    string endpoint = listener.LocalEndpoint?.ToString() ?? string.Empty;
+                    EtherBusLog.HubControlPlaneListening(_logger, endpoint);
+                }
             }
 
             if (listeners.Count == 0)
@@ -120,7 +127,7 @@ public sealed class HubControlPlaneServer(
             catch (Exception ex)
             {
                 client?.Dispose();
-                _logger.LogWarning(ex, "Hub control plane accept error; backing off briefly.");
+                EtherBusLog.HubControlPlaneAcceptError(_logger, ex);
                 await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
             }
         }
@@ -158,11 +165,11 @@ public sealed class HubControlPlaneServer(
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                _logger.LogDebug("Hub control connection timed out for {RemoteIp}.", remoteIp);
+                EtherBusLog.HubControlConnectionTimedOut(_logger, remoteIp);
             }
             catch (Exception ex) when (ex is IOException or SocketException or AuthenticationException)
             {
-                _logger.LogDebug(ex, "Hub control connection closed for {RemoteIp}.", remoteIp);
+                EtherBusLog.HubControlConnectionClosed(_logger, ex, remoteIp);
             }
         }
     }
@@ -178,6 +185,8 @@ public sealed class HubControlPlaneServer(
             int spaceIdx = rest.IndexOf(' ');
             if (spaceIdx <= 0)
             {
+                _telemetry?.RecordControlTlsRequest("inbound", "unauthorized");
+                EtherBusEventSource.Log.SecurityRejection("tls-control-server", "malformed_auth");
                 return JsonSerializer.Serialize(new { status = "UNAUTHORIZED" });
             }
 
@@ -185,26 +194,46 @@ public sealed class HubControlPlaneServer(
             authenticatedClient = _identityStore.AuthenticateToken(token);
             if (authenticatedClient is null)
             {
-                _logger.LogWarning("Rejected unauthorized hub control request from {RemoteIp}.", remoteIp);
+                _telemetry?.RecordControlTlsRequest("inbound", "unauthorized");
+                EtherBusEventSource.Log.SecurityRejection("tls-control-server", "invalid_token");
+                EtherBusLog.HubControlUnauthorizedRequest(_logger, remoteIp);
                 return JsonSerializer.Serialize(new { status = "UNAUTHORIZED" });
             }
 
             trimmed = rest[(spaceIdx + 1)..].Trim();
         }
 
+        string verb = trimmed.StartsWith("PAIR ", StringComparison.Ordinal) ? "PAIR"
+            : trimmed is "VERIFY" or "UNPAIR" or "LIST" ? trimmed
+            : "OTHER";
+        using var span = _telemetry?.StartControlTlsRpc(verb, ActivityKind.Server);
+
         if (trimmed.StartsWith("PAIR ", StringComparison.Ordinal))
         {
-            return HandlePair(trimmed["PAIR ".Length..].Trim(), remoteIp);
+            string pairResp = HandlePair(trimmed["PAIR ".Length..].Trim(), remoteIp);
+            bool pairOk = pairResp.Contains("\"OK\"", StringComparison.Ordinal);
+            _telemetry?.RecordControlTlsRequest("inbound", pairOk ? "ok" : "unauthorized");
+            span?.SetTag("etherbus.outcome", pairOk ? "ok" : "unauthorized");
+            if (!pairOk)
+            {
+                EtherBusEventSource.Log.SecurityRejection("tls-control-server", "pair_denied");
+            }
+            return pairResp;
         }
 
         if (authenticatedClient is null)
         {
-            _logger.LogWarning("Rejected unauthenticated hub control command from {RemoteIp}.", remoteIp);
+            _telemetry?.RecordControlTlsRequest("inbound", "unauthorized");
+            span?.SetTag("etherbus.outcome", "unauthorized");
+            EtherBusEventSource.Log.SecurityRejection("tls-control-server", "missing_auth");
+            EtherBusLog.HubControlUnauthenticatedCommand(_logger, remoteIp);
             return JsonSerializer.Serialize(new { status = "UNAUTHORIZED" });
         }
 
         if (string.Equals(trimmed, "VERIFY", StringComparison.Ordinal))
         {
+            _telemetry?.RecordControlTlsRequest("inbound", "ok");
+            span?.SetTag("etherbus.outcome", "ok");
             return JsonSerializer.Serialize(new
             {
                 status = "OK",
@@ -216,13 +245,16 @@ public sealed class HubControlPlaneServer(
         if (string.Equals(trimmed, "UNPAIR", StringComparison.Ordinal))
         {
             _identityStore.RevokeClient(authenticatedClient.ClientId);
-            _logger.LogInformation("Peer {ClientName} ({ClientId}) unpaired from {RemoteIp}.",
-                authenticatedClient.Name, authenticatedClient.ClientId, remoteIp);
+            _telemetry?.RecordControlTlsRequest("inbound", "ok");
+            span?.SetTag("etherbus.outcome", "ok");
+            EtherBusLog.HubControlPeerUnpaired(_logger, authenticatedClient.Name, authenticatedClient.ClientId, remoteIp);
             return JsonSerializer.Serialize(new { status = "OK" });
         }
 
         if (string.Equals(trimmed, "LIST", StringComparison.Ordinal))
         {
+            _telemetry?.RecordControlTlsRequest("inbound", "ok");
+            span?.SetTag("etherbus.outcome", "ok");
             var exported = _listExportedDevices()
                 .Where(d =>
                     string.Equals(d.PolicyOutcome, nameof(HubPolicyOutcome.Allowed), StringComparison.Ordinal) &&
@@ -241,6 +273,8 @@ public sealed class HubControlPlaneServer(
             return JsonSerializer.Serialize(new { status = "OK", devices = exported });
         }
 
+        _telemetry?.RecordControlTlsRequest("inbound", "error");
+        span?.SetTag("etherbus.outcome", "error");
         return JsonSerializer.Serialize(new { status = "UNSUPPORTED_COMMAND", message = "Unsupported hub control command." });
     }
 
@@ -261,7 +295,7 @@ public sealed class HubControlPlaneServer(
 
             if (verification.Outcome != PairingVerificationOutcome.Valid)
             {
-                _logger.LogWarning("Rejected hub PAIR attempt from {RemoteIp}: {Outcome}.", remoteIp, verification.Outcome);
+                EtherBusLog.HubControlPairRejected(_logger, remoteIp, verification.Outcome);
                 return JsonSerializer.Serialize(new
                 {
                     status = verification.Outcome == PairingVerificationOutcome.LockedOut ? "LOCKED_OUT" : "DENIED",
@@ -270,8 +304,7 @@ public sealed class HubControlPlaneServer(
             }
 
             var (client, token) = _identityStore.EnrollClient(name);
-            _logger.LogInformation("Paired new hub control client '{Name}' ({ClientId}) from {RemoteIp}.",
-                client.Name, client.ClientId, remoteIp);
+            EtherBusLog.HubControlPeerPaired(_logger, client.Name, client.ClientId, remoteIp);
             return JsonSerializer.Serialize(new
             {
                 status = "OK",
