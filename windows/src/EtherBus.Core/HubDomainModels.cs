@@ -142,16 +142,25 @@ public static partial class HubSysfsTopology
 /// </summary>
 public static class UsbDescriptorParser
 {
+    private const byte DescriptorTypeDevice = 0x01;
+    private const byte DescriptorTypeConfiguration = 0x02;
     private const byte DescriptorTypeInterface = 0x04;
+    private const int DeviceDescriptorLength = 18;
+    private const int MinConfigDescriptorLength = 9;
     private const int MinInterfaceDescriptorLength = 9;
 
     public static Result<IReadOnlyList<byte>> ParseInterfaceClasses(ReadOnlySpan<byte> rawDescriptors)
     {
-        if (rawDescriptors.Length < 18)
+        if (rawDescriptors.Length < DeviceDescriptorLength)
             return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_TRUNCATED", "Raw USB descriptor buffer is shorter than the 18-byte device descriptor.");
 
+        if (rawDescriptors[0] < DeviceDescriptorLength || rawDescriptors[1] != DescriptorTypeDevice)
+            return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_MALFORMED", "Raw USB descriptor buffer does not start with a valid device descriptor.");
+
+        byte expectedConfigs = rawDescriptors[17];
         var classes = new List<byte>();
         int offset = 0;
+        int seenConfigs = 0;
         while (offset < rawDescriptors.Length)
         {
             byte length = rawDescriptors[offset];
@@ -159,13 +168,29 @@ public static class UsbDescriptorParser
                 return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_MALFORMED", $"Invalid USB descriptor length {length} at offset {offset}.");
 
             byte descriptorType = rawDescriptors[offset + 1];
-            if (descriptorType == DescriptorTypeInterface && length >= MinInterfaceDescriptorLength)
+            if (descriptorType == DescriptorTypeConfiguration)
+            {
+                if (length < MinConfigDescriptorLength)
+                    return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_MALFORMED", $"Invalid USB configuration descriptor length {length} at offset {offset}.");
+
+                ushort totalLength = (ushort)(rawDescriptors[offset + 2] | (rawDescriptors[offset + 3] << 8));
+                if (totalLength < length || offset + totalLength > rawDescriptors.Length)
+                    return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_TRUNCATED",
+                        $"USB configuration descriptor at offset {offset} declares wTotalLength={totalLength}, exceeding available buffer ({rawDescriptors.Length - offset} bytes).");
+
+                seenConfigs++;
+            }
+            else if (descriptorType == DescriptorTypeInterface && length >= MinInterfaceDescriptorLength)
             {
                 classes.Add(rawDescriptors[offset + 5]);
             }
 
             offset += length;
         }
+
+        if (seenConfigs < expectedConfigs)
+            return Result<IReadOnlyList<byte>>.Fail("USB_DESCRIPTOR_TRUNCATED",
+                $"USB device descriptor declares {expectedConfigs} configuration(s), but only {seenConfigs} were present in sysfs descriptors.");
 
         return Result<IReadOnlyList<byte>>.Ok(classes);
     }

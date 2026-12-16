@@ -164,6 +164,32 @@ public sealed class LinuxUsbIpHostListener(
         socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, config.TcpKeepAliveIdleSeconds);
         socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, config.TcpKeepAliveIntervalSeconds);
         socket.SetSocketOption(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, config.TcpKeepAliveRetryCount);
+
+        try
+        {
+            socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.TypeOfService, HubSocketTuning.IpTosLowDelay);
+        }
+        catch (SocketException)
+        {
+            // Best-effort QoS DSCP/TOS hint; ignore on restricted stacks.
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                // RFC 5482 TCP_USER_TIMEOUT ensures active unacked URB streams also abort cleanly on silent link blackholes.
+                int userTimeoutMs = HubSocketTuning.ComputeTcpUserTimeoutMs(config);
+                socket.SetRawSocketOption(
+                    HubSocketTuning.LinuxSolTcp,
+                    HubSocketTuning.LinuxTcpUserTimeoutOption,
+                    BitConverter.GetBytes(userTimeoutMs));
+            }
+            catch (SocketException)
+            {
+                // Keepalive options remain active even if kernel rejects TCP_USER_TIMEOUT.
+            }
+        }
     }
 
     internal static byte[] BuildImportReplySuccess(UsbIpDeviceWireDescriptor descriptor)

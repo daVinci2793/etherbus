@@ -22,8 +22,10 @@ Ubuntu releases. Install `dotnet-runtime-10.0`, or `aspnetcore-runtime-10.0` if 
 already used by other applications.
 
 Install the matching `amd64` or `arm64` EtherBus package with `apt install ./...deb`.
-On Debian, install `usbip` and `kmod` for raw USB forwarding. Ubuntu supplies USB/IP
-through its kernel tools packages; use the tools matching the running kernel.
+On Debian, install `usbip` and `kmod` for raw USB forwarding. On Ubuntu, install
+`linux-tools-common`, `linux-tools-$(uname -r)`, and `linux-modules-extra-$(uname -r)`
+so both the `usbip` binary and the `vhci-hcd`/`usbip-host` kernel modules match the
+running kernel.
 The package requests the `vhci-hcd` and `uinput` modules at boot. After a first
 installation on an already-running system, load them with `modprobe vhci-hcd`
 and `modprobe uinput`, then restart `etherbus.service`.
@@ -141,7 +143,9 @@ entry in `allowlistRules`. Two safety invariants apply unconditionally:
   unless the matching rule sets `"allowMassStorage": true`.
 
 Rules can match by hardware identity (`hardwareId` with optional `serialNumber`)
-or by physical topology (`controllerPath` paired with `portChain`). Pinning by
+or by physical topology (`controllerPath` paired with `portChain`). Run
+`etherbus-cli devices` (or `etherbus-cli devices --json`) to read the exact
+`controllerPath` and `portChain` values for plugged-in peripherals. Pinning by
 `controllerPath` and `portChain` keeps identical serial adapters mapped to the
 same rule across reboots even when USB bus numbers shift. When multiple rules
 match one device, or two devices collide on one port-pinned rule, EtherBus
@@ -169,12 +173,16 @@ Keep the two ports distinct when planning firewall rules:
   boundary for `TCP 3240`; revoking a paired client token revokes `TCP 3246`
   control access only.
 
-Accepted `TCP 3240` sockets enable bounded TCP keepalives
-(`tcpKeepAliveIdleSeconds`, `tcpKeepAliveIntervalSeconds`,
-`tcpKeepAliveRetryCount`) before kernel handoff so a silently dropped link
-returns the device to `Available` without rebooting the host. On daemon restart,
-EtherBus reconciles live `usbip_status` for its tracked bus IDs, clears orphaned
-kernel sessions, and removes stale `match_busid` entries when devices unplug.
+Accepted `TCP 3240` sockets enable `IPTOS_LOWDELAY` (`0x10`), bounded TCP
+keepalives (`tcpKeepAliveIdleSeconds`, `tcpKeepAliveIntervalSeconds`,
+`tcpKeepAliveRetryCount`), and aligned Linux `TCP_USER_TIMEOUT` (RFC 5482)
+before kernel handoff so both idle and actively-streaming blackholed links
+return the device to `Available` without rebooting the host. On Linux, hotplug
+reconciliation reacts to kernel `NETLINK_KOBJECT_UEVENT` notifications (with a
+calm 15-second idle sweep, 2-second polling while a client session is active,
+and 1-second polling while any device is reclaiming). On daemon restart, EtherBus reconciles live `usbip_status` for its
+tracked bus IDs, clears orphaned kernel sessions, and removes stale
+`match_busid` entries when devices unplug.
 
 ### Headless administration (`etherbus-cli`)
 

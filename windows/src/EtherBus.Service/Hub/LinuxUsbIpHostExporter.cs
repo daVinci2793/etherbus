@@ -146,23 +146,55 @@ public sealed class LinuxUsbIpHostExporter(
         busId = validated.Value!;
         try
         {
-            // Canonical torvalds/linux tools/usb/usbip/src/usbip_unbind.c sequence:
-            // unbind from usbip-host -> del <busId> from match_busid -> trigger usbip-host/rebind (reattaches generic usb & clears slot).
+            // Exact torvalds/linux drivers/usb/usbip/stub_main.c sequence:
+            // 1. `del <busId>` marks STUB_BUSID_REMOV (when bound).
+            // 2. `unbind` detaches usbip-host.
+            // 3. `rebind` sets STUB_BUSID_OTHER, reattaches generic usb, and calls del_match_busid() to zero the table slot.
             var statusPath = Path.Combine(_usbDevicesRoot, busId, "usbip_status");
-            if (File.Exists(statusPath))
+            var matchPath = Path.Combine(_usbipHostDriverRoot, "match_busid");
+            var rebindPath = Path.Combine(_usbipHostDriverRoot, "rebind");
+            bool devicePresent = Directory.Exists(Path.Combine(_usbDevicesRoot, busId));
+            bool wasBoundToUsbIp = File.Exists(statusPath);
+
+            TryWriteSysfs(matchPath, $"del {busId}");
+
+            if (wasBoundToUsbIp)
                 File.WriteAllText(Path.Combine(_usbipHostDriverRoot, "unbind"), busId);
 
-            var removedMatch = RemoveMatchBusId(busId);
-            if (!removedMatch.IsSuccess)
-                return removedMatch;
-
-            var rebindPath = Path.Combine(_usbipHostDriverRoot, "rebind");
-            if (Directory.Exists(Path.Combine(_usbDevicesRoot, busId)))
+            // Only invoke usbip-host `rebind` when this exact live device was bound to usbip-host.
+            // Calling `rebind` for an unbound replacement device can touch a stale kernel udev pointer in stub_main.c.
+            if (wasBoundToUsbIp && devicePresent)
             {
                 if (File.Exists(rebindPath))
-                    TryWriteSysfs(rebindPath, busId);
+                {
+                    try
+                    {
+                        File.WriteAllText(rebindPath, busId);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        _logger.LogWarning(ex, "usbip-host rebind failed for {BusId}; falling back to generic usb bind.", busId);
+                        File.WriteAllText(Path.Combine(_genericUsbDriverRoot, "bind"), busId);
+                    }
+                }
                 else
-                    TryWriteSysfs(Path.Combine(_genericUsbDriverRoot, "bind"), busId);
+                {
+                    File.WriteAllText(Path.Combine(_genericUsbDriverRoot, "bind"), busId);
+                }
+            }
+
+            TryWriteSysfs(matchPath, $"del {busId}");
+
+            // Read match_busid directly without swallowing IOException so verification failures retain ownership.
+            var matchEntries = File.Exists(matchPath)
+                ? File.ReadAllText(matchPath).Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                : Array.Empty<string>();
+            bool stillInMatchTable = matchEntries.Contains(busId, StringComparer.Ordinal);
+            if (stillInMatchTable)
+            {
+                _logger.LogDebug("Device {BusId} unbound, while kernel retains STUB_BUSID_ADDED until replug/rebind; retaining EtherBus ownership.", busId);
+                return Result<bool>.Fail("MATCH_BUSID_STILL_PRESENT",
+                    $"Kernel match_busid still retains '{busId}' (expected when device unplugged before unbind); ownership preserved.");
             }
 
             _logger.LogInformation("Unbound physical USB device {BusId} from usbip-host and cleared match_busid.", busId);

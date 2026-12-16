@@ -134,7 +134,10 @@ internal static class ControlCommandLine
                     foreach (var d in res.Value.EnumerateArray())
                     {
                         var ip = d.TryGetProperty("activeRemoteIp", out var ipEl) && ipEl.ValueKind == JsonValueKind.String ? ipEl.GetString() : "-";
-                        Console.WriteLine($"{d.GetProperty("busId").GetString(),-10} {d.GetProperty("vendorId").GetString()}:{d.GetProperty("productId").GetString()}  {d.GetProperty("policyOutcome").GetString(),-18} {d.GetProperty("kernelStatus").GetString(),-11} {ip,-15} {d.GetProperty("description").GetString()}");
+                        var ctrl = d.TryGetProperty("controllerPath", out var cEl) ? cEl.GetString() ?? "" : "";
+                        var port = d.TryGetProperty("portChain", out var pEl) ? pEl.GetString() ?? "" : "";
+                        var topology = !string.IsNullOrEmpty(ctrl) && !string.IsNullOrEmpty(port) ? $"  [{ctrl} port {port}]" : "";
+                        Console.WriteLine($"{d.GetProperty("busId").GetString(),-10} {d.GetProperty("vendorId").GetString()}:{d.GetProperty("productId").GetString()}  {d.GetProperty("policyOutcome").GetString(),-18} {d.GetProperty("kernelStatus").GetString(),-11} {ip,-15} {d.GetProperty("description").GetString()}{topology}");
                     }
                     return 0;
                 }
