@@ -13,7 +13,7 @@ internal static partial class EtherBusLog
     // 1000..1999: Service lifecycle, startup/shutdown, OS power, state storage
     // =========================================================================
 
-    [LoggerMessage(EventId = 1000, Level = LogLevel.Information, Message = "EtherBus Service active (PID {Pid}, Ephemeral={Ephemeral}).")]
+    [LoggerMessage(EventId = 1000, Level = LogLevel.Information, Message = "EtherBus Service active (PID {Pid}, ephemeral: {Ephemeral}).")]
     public static partial void ServiceActive(ILogger logger, int pid, bool ephemeral);
 
     [LoggerMessage(EventId = 1001, Level = LogLevel.Information, Message = "Owner {ParentPid} exited or requested shutdown; stopping ephemeral sidecar.")]
@@ -24,6 +24,12 @@ internal static partial class EtherBusLog
 
     [LoggerMessage(EventId = 1003, Level = LogLevel.Warning, Message = "Invalid runtime logging environment variable ({Code}): {Message}; using defaults.")]
     public static partial void InvalidRuntimeLogConfig(ILogger logger, string code, string message);
+
+    [LoggerMessage(EventId = 1004, Level = LogLevel.Warning, Message = "Telemetry configuration rejected ({Code}): {Message}; external OTLP export remains disabled.")]
+    public static partial void TelemetryConfigRejected(ILogger logger, string code, string message);
+
+    [LoggerMessage(EventId = 1005, Level = LogLevel.Warning, Message = "Telemetry configuration warning: {Message}")]
+    public static partial void TelemetryConfigWarning(ILogger logger, string message);
 
     [LoggerMessage(EventId = 1010, Level = LogLevel.Warning, Message = "PowerRegisterSuspendResumeNotification failed with Win32 error {ErrorCode}")]
     public static partial void PowerRegistrationFailed(ILogger logger, uint errorCode);
@@ -329,7 +335,7 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 5004, Level = LogLevel.Debug, Message = "Transient UDP socket error on port {Port}; continuing.")]
     public static partial void GamepadUdpTransientError(ILogger logger, Exception ex, int port);
 
-    [LoggerMessage(EventId = 5005, Level = LogLevel.Warning, Message = "Dropped UDP gamepad frame ({Code}; suppressed={Suppressed} in last window).")]
+    [LoggerMessage(EventId = 5005, Level = LogLevel.Warning, Message = "Dropped UDP gamepad frame ({Code}; suppressed {Suppressed} in last window).")]
     public static partial void GamepadUdpFrameDropped(ILogger logger, string code, long suppressed);
 
     [LoggerMessage(EventId = 5006, Level = LogLevel.Debug, Message = "Failed sending rumble packet to slot {Slot}")]

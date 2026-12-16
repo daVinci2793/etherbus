@@ -202,7 +202,7 @@ if (!logOptionsResult.IsSuccess)
 
 if (!telemetryConfigResult.Config.IsSuccess)
 {
-    EtherBusLog.InvalidRuntimeLogConfig(
+    EtherBusLog.TelemetryConfigRejected(
         host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EtherBus.Service.Startup"),
         telemetryConfigResult.Config.ErrorCode,
         telemetryConfigResult.Config.ErrorMessage);
@@ -212,7 +212,7 @@ else if (telemetryConfigResult.Warnings.Count > 0)
     var startupLogger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EtherBus.Service.Startup");
     foreach (string warning in telemetryConfigResult.Warnings)
     {
-        EtherBusLog.InvalidRuntimeLogConfig(startupLogger, "OTLP_CONFIG_WARNING", warning);
+        EtherBusLog.TelemetryConfigWarning(startupLogger, warning);
     }
 }
 
