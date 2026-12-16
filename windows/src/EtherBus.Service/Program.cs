@@ -101,6 +101,17 @@ builder.Services.AddSingleton<RemoteControlClient>();
 builder.Services.AddSingleton<LanHostDiscovery>();
 builder.Services.AddSingleton<DriverHealthChecker>();
 builder.Services.AddSingleton<UsbIpBackend>();
+builder.Services.AddSingleton<EtherBus.Service.Hub.HubConfigurationLoader>();
+builder.Services.AddSingleton<EtherBus.Service.Hub.IUsbHostExporter, EtherBus.Service.Hub.LinuxUsbIpHostExporter>();
+builder.Services.AddSingleton(sp =>
+{
+    var stateStore = sp.GetRequiredService<ServiceStateStore>();
+    var stateDir = Path.GetDirectoryName(stateStore.StatePath)!;
+    return new EtherBus.Service.Hub.HubIdentityStore(
+        stateDir,
+        sp.GetRequiredService<ILogger<EtherBus.Service.Hub.HubIdentityStore>>());
+});
+builder.Services.AddSingleton<EtherBus.Service.Hub.HubHostWorker>();
 builder.Services.AddSingleton<IVirtualGamepadBackend>(sp =>
 {
     if (OperatingSystem.IsWindows())
@@ -116,6 +127,7 @@ builder.Services.AddSingleton<NamedPipeIpcServer>();
 builder.Services.AddHostedService<WindowsServiceWorker>();
 builder.Services.AddHostedService<ReconcilerWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.Gamepads.GamepadSlotWorker>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.Hub.HubHostWorker>());
 
 IHost host = builder.Build();
 host.Run();

@@ -6,19 +6,13 @@ namespace EtherBus.Service;
 /// Cross-platform USB/IP driver and binary health checker.
 /// Checks a started USB/IP hub on Windows, and usbip + vhci_hcd kernel module on Linux.
 /// </summary>
-public sealed class DriverHealthChecker
+public sealed class DriverHealthChecker(TimeProvider? timeProvider = null, Func<DriverStatus>? probe = null)
 {
     private readonly object _gate = new();
-    private readonly TimeProvider _time;
-    private readonly Func<DriverStatus> _probe;
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    private readonly Func<DriverStatus> _probe = probe ?? Probe;
     private DriverStatus? _cached;
     private long _checkedAt;
-
-    public DriverHealthChecker(TimeProvider? timeProvider = null, Func<DriverStatus>? probe = null)
-    {
-        _time = timeProvider ?? TimeProvider.System;
-        _probe = probe ?? Probe;
-    }
 
     public DriverStatus Check()
     {

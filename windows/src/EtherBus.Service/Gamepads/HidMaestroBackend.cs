@@ -12,14 +12,14 @@ namespace EtherBus.Service.Gamepads;
 /// Loads HIDMaestro.Core.dll dynamically from trusted install paths so cross-platform Linux
 /// builds and machines without HIDMaestro installed continue compiling and running cleanly.
 /// </summary>
-public sealed class HidMaestroBackend : IVirtualGamepadBackend
+public sealed class HidMaestroBackend(ILogger<HidMaestroBackend> logger) : IVirtualGamepadBackend
 {
     public bool SupportsRumble => true;
     public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) =>
         Enum.IsDefined(profile);
     private Result<string>? _availability;
     private long _availabilityCheckedAt;
-    private readonly ILogger<HidMaestroBackend> _logger;
+    private readonly ILogger<HidMaestroBackend> _logger = logger;
     private sealed record MountedController(object Controller, Action<GamepadInputState> Submit);
     private readonly Dictionary<int, MountedController> _controllers = new();
     private readonly Lock _gate = new();
@@ -53,11 +53,6 @@ public sealed class HidMaestroBackend : IVirtualGamepadBackend
 
     public string BackendName => "HIDMaestro (UMDF2)";
     public event Action<GamepadRumbleState>? RumbleReceived;
-
-    public HidMaestroBackend(ILogger<HidMaestroBackend> logger)
-    {
-        _logger = logger;
-    }
 
     public static bool TryParseRumble(byte source, ReadOnlySpan<byte> data, out byte largeMotor, out byte smallMotor) =>
         HidMaestroRumbleDecoder.TryDecodeOutputPacket(VirtualGamepadProfile.Xbox360, source, 0, data, 0, 0, out largeMotor, out smallMotor);

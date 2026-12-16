@@ -59,7 +59,40 @@ public sealed class UsbIpBackend : IDisposable
         var host = validated.Value!;
         var sw = Stopwatch.StartNew();
 
-        // Query EtherBus Control API (TCP 3241) first for structured JSON device list.
+        // Query paired Linux/symmetric hosts via authenticated pinned-TLS TCP 3246 LIST first;
+        // fall back seamlessly to TCP 3241 LIST for existing Android v2 hosts.
+        if (_controlClient is not null)
+        {
+            var paired = _controlClient.Credentials.FindByHost(host);
+            if (paired.IsSuccess && paired.Value is not null)
+            {
+                try
+                {
+                    using var tlsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    tlsCts.CancelAfter(controlTimeout);
+                    var tlsList = await _controlClient.SendAsync(host, _ => "LIST", tlsCts.Token).ConfigureAwait(false);
+                    if (tlsList.IsSuccess)
+                    {
+                        sw.Stop();
+                        var devices = ParseControlApiDevices(host, tlsList.Value.GetRawText());
+                        return Result<DiscoveredHost>.Ok(new DiscoveredHost(host, sw.Elapsed.TotalMilliseconds, devices, DateTimeOffset.UtcNow));
+                    }
+
+                    // Never downgrade pinned-identity mismatch or revoked pairing to plaintext TCP 3241.
+                    if (tlsList.ErrorCode is "HOST_IDENTITY_CHANGED" or "UNAUTHORIZED")
+                        return Result<DiscoveredHost>.Fail(tlsList.ErrorCode, tlsList.ErrorMessage);
+
+                    _logger.LogDebug("Authenticated TLS LIST on {Host} fell back to TCP {Port}: {Code}",
+                        host, controlPort, tlsList.ErrorCode);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    _logger.LogDebug("Authenticated TLS LIST on {Host} timed out; falling back to TCP {Port}.", host, controlPort);
+                }
+            }
+        }
+
+        // Query EtherBus Control API (TCP 3241) for structured JSON device list.
         try
         {
             using var tcp = new TcpClient();

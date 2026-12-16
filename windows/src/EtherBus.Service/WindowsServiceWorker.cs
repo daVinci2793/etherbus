@@ -10,27 +10,18 @@ public sealed record ServiceRunOptions(bool Ephemeral, int? ParentPid, long? Par
 /// Cross-platform hosted daemon worker supporting Windows Service, Linux systemd,
 /// and ephemeral child-sidecar execution (--ephemeral --parent-pid).
 /// </summary>
-public sealed class WindowsServiceWorker : BackgroundService
+public sealed class WindowsServiceWorker(
+    ILogger<WindowsServiceWorker> logger,
+    ILoggerFactory loggerFactory,
+    NamedPipeIpcServer ipcServer,
+    ServiceRunOptions options,
+    IHostApplicationLifetime lifetime) : BackgroundService
 {
-    private readonly ILogger<WindowsServiceWorker> _logger;
-    private readonly ILoggerFactory _loggerFactory;
-    private readonly NamedPipeIpcServer _ipcServer;
-    private readonly ServiceRunOptions _options;
-    private readonly IHostApplicationLifetime _lifetime;
-
-    public WindowsServiceWorker(
-        ILogger<WindowsServiceWorker> logger,
-        ILoggerFactory loggerFactory,
-        NamedPipeIpcServer ipcServer,
-        ServiceRunOptions options,
-        IHostApplicationLifetime lifetime)
-    {
-        _logger = logger;
-        _loggerFactory = loggerFactory;
-        _ipcServer = ipcServer;
-        _options = options;
-        _lifetime = lifetime;
-    }
+    private readonly ILogger<WindowsServiceWorker> _logger = logger;
+    private readonly ILoggerFactory _loggerFactory = loggerFactory;
+    private readonly NamedPipeIpcServer _ipcServer = ipcServer;
+    private readonly ServiceRunOptions _options = options;
+    private readonly IHostApplicationLifetime _lifetime = lifetime;
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         WorkerSupervision.RunAsync(RunAsync, _logger, stoppingToken);

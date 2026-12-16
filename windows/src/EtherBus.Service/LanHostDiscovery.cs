@@ -12,19 +12,14 @@ namespace EtherBus.Service;
 /// Cross-platform LAN USB/IP host discovery combining fast UDP 3241 broadcast probes
 /// (wire-compatible with Android servers) and bounded parallel TCP 3240/3241 /24 subnet checks.
 /// </summary>
-public sealed class LanHostDiscovery
+public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
 {
     private const int DiscoveryPort = 3241;
     private const int UsbipPort = 3240;
     private const string ProbeMessage = "USBANYWHERE_DISCOVER";
     private const int MaxTcpConcurrency = 64;
 
-    private readonly ILogger<LanHostDiscovery> _logger;
-
-    public LanHostDiscovery(ILogger<LanHostDiscovery> logger)
-    {
-        _logger = logger;
-    }
+    private readonly ILogger<LanHostDiscovery> _logger = logger;
 
     public async Task<ScanLanResult> ScanAsync(CancellationToken ct)
     {

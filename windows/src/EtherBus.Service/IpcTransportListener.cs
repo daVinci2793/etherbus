@@ -10,19 +10,13 @@ namespace EtherBus.Service;
 /// Hosts platform IPC accept loops (Windows Named Pipe and Linux Unix Domain Socket)
 /// with bounded client concurrency, continuous pipe ownership, and per-command dispatch deadlines.
 /// </summary>
-internal sealed class IpcTransportListener
+internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpan>? commandTimeoutResolver = null)
 {
     internal const int MaxConcurrentClients = 8;
     private const int MaxNamedPipeServerInstances = MaxConcurrentClients + 1;
 
-    private readonly ILogger _logger;
-    private readonly Func<string?, TimeSpan> _commandTimeoutResolver;
-
-    public IpcTransportListener(ILogger logger, Func<string?, TimeSpan>? commandTimeoutResolver = null)
-    {
-        _logger = logger;
-        _commandTimeoutResolver = commandTimeoutResolver ?? GetCommandTimeout;
-    }
+    private readonly ILogger _logger = logger;
+    private readonly Func<string?, TimeSpan> _commandTimeoutResolver = commandTimeoutResolver ?? GetCommandTimeout;
 
     internal static TimeSpan GetCommandTimeout(string? command) =>
         string.Equals(command, IpcCommands.ScanLan, StringComparison.Ordinal)
@@ -30,7 +24,7 @@ internal sealed class IpcTransportListener
             : TimeSpan.FromSeconds(15);
 
     public Task RunAsync(
-        Func<IpcRequest, CancellationToken, Task<IpcResponse>> dispatchAsync,
+        Func<IpcRequest, IpcPeerIdentity?, CancellationToken, Task<IpcResponse>> dispatchAsync,
         CancellationToken stoppingToken) =>
         OperatingSystem.IsWindows()
             ? RunWindowsNamedPipeAsync(dispatchAsync, stoppingToken)
@@ -40,7 +34,7 @@ internal sealed class IpcTransportListener
 
     [SupportedOSPlatform("windows")]
     private async Task RunWindowsNamedPipeAsync(
-        Func<IpcRequest, CancellationToken, Task<IpcResponse>> dispatchAsync,
+        Func<IpcRequest, IpcPeerIdentity?, CancellationToken, Task<IpcResponse>> dispatchAsync,
         CancellationToken stoppingToken)
     {
         using var concurrencyGate = new SemaphoreSlim(MaxConcurrentClients, MaxConcurrentClients);
@@ -93,6 +87,7 @@ internal sealed class IpcTransportListener
                     var clientTask = RunClientWithPermitAsync(
                         connectedStream,
                         () => connectedStream.IsConnected,
+                        () => ResolveWindowsPipePeerIdentity(connectedStream),
                         dispatchAsync,
                         concurrencyGate,
                         stoppingToken);
@@ -144,9 +139,29 @@ internal sealed class IpcTransportListener
         }
     }
 
+    [SupportedOSPlatform("windows")]
+    private static IpcPeerIdentity? ResolveWindowsPipePeerIdentity(NamedPipeServerStream stream)
+    {
+        try
+        {
+            bool isAdmin = false;
+            stream.RunAsClient(() =>
+            {
+                using var id = System.Security.Principal.WindowsIdentity.GetCurrent();
+                var principal = new System.Security.Principal.WindowsPrincipal(id);
+                isAdmin = principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            });
+            return new IpcPeerIdentity(IsAdmin: isAdmin, Uid: null, Gid: null);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     [SupportedOSPlatform("linux")]
     private async Task RunUnixDomainSocketAsync(
-        Func<IpcRequest, CancellationToken, Task<IpcResponse>> dispatchAsync,
+        Func<IpcRequest, IpcPeerIdentity?, CancellationToken, Task<IpcResponse>> dispatchAsync,
         CancellationToken stoppingToken)
     {
         var endpoint = new UnixIpcEndpoint();
@@ -174,20 +189,21 @@ internal sealed class IpcTransportListener
                 try
                 {
                     var clientSocket = await listener.AcceptAsync(stoppingToken).ConfigureAwait(false);
-                    var authorized = endpoint.Authorize(clientSocket);
-                    if (!authorized.IsSuccess || !authorized.Value)
+                    var authorized = endpoint.AuthorizeWithIdentity(clientSocket);
+                    if (!authorized.IsSuccess)
                     {
                         clientSocket.Dispose();
-                        _logger.LogWarning("Rejected Unix IPC peer: {Reason}",
-                            authorized.IsSuccess ? "UID/group is not authorized." : authorized.ErrorMessage);
+                        _logger.LogWarning("Rejected Unix IPC peer: {Reason}", authorized.ErrorMessage);
                         continue;
                     }
 
                     var stream = new NetworkStream(clientSocket, ownsSocket: true);
                     permitHeld = false;
+                    var unixPeer = authorized.Value!;
                     var task = RunClientWithPermitAsync(
                         stream,
                         () => clientSocket.Connected,
+                        () => unixPeer,
                         dispatchAsync,
                         concurrencyGate,
                         stoppingToken);
@@ -217,13 +233,25 @@ internal sealed class IpcTransportListener
     private async Task RunClientWithPermitAsync(
         Stream stream,
         Func<bool> isConnected,
-        Func<IpcRequest, CancellationToken, Task<IpcResponse>> dispatchAsync,
+        Func<IpcPeerIdentity?> resolvePeerIdentity,
+        Func<IpcRequest, IpcPeerIdentity?, CancellationToken, Task<IpcResponse>> dispatchAsync,
         SemaphoreSlim concurrencyGate,
         CancellationToken ct)
     {
         try
         {
-            await HandleStreamClientAsync(stream, isConnected, dispatchAsync, ct).ConfigureAwait(false);
+            IpcPeerIdentity? cachedPeer = null;
+            bool peerResolved = false;
+            await HandleStreamClientAsync(stream, isConnected, (req, token) =>
+            {
+                // Resolve after first frame read (required by Windows NamedPipeServerStream.RunAsClient).
+                if (!peerResolved)
+                {
+                    cachedPeer = resolvePeerIdentity();
+                    peerResolved = true;
+                }
+                return dispatchAsync(req, cachedPeer, token);
+            }, ct).ConfigureAwait(false);
         }
         finally
         {

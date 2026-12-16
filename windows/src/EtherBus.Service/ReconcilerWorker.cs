@@ -10,27 +10,25 @@ namespace EtherBus.Service;
 /// Periodic background reconciler driving Sunshine stream handoff, sleep detach,
 /// and fail-closed HardwareId auto-reconnect using pure DeviceLifecycleEngine rules.
 /// </summary>
-public sealed class ReconcilerWorker : BackgroundService
+public sealed class ReconcilerWorker(
+    ILogger<ReconcilerWorker> logger,
+    NamedPipeIpcServer ipcServer,
+    UsbIpBackend backend,
+    Hub.HubHostWorker? hubWorker = null) : BackgroundService
 {
-    private readonly ILogger<ReconcilerWorker> _logger;
-    private readonly NamedPipeIpcServer _ipcServer;
-    private readonly UsbIpBackend _backend;
-
-    public ReconcilerWorker(
-        ILogger<ReconcilerWorker> logger,
-        NamedPipeIpcServer ipcServer,
-        UsbIpBackend backend)
-    {
-        _logger = logger;
-        _ipcServer = ipcServer;
-        _backend = backend;
-    }
+    private readonly ILogger<ReconcilerWorker> _logger = logger;
+    private readonly NamedPipeIpcServer _ipcServer = ipcServer;
+    private readonly UsbIpBackend _backend = backend;
+    private readonly Hub.HubHostWorker? _hubWorker = hubWorker;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(4));
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
         {
+            if (_hubWorker?.CurrentConfiguration.Role == NodeRole.Host)
+                continue;
+
             try
             {
                 await ReconcileOnceAsync(stoppingToken).ConfigureAwait(false);
@@ -67,7 +65,10 @@ public sealed class ReconcilerWorker : BackgroundService
 
         var hasBoundSlots = cfg.GamepadSlots is { Count: > 0 };
         if ((!cfg.AutoConnectFavorites || snap.Favorites.Count == 0) && !hasBoundSlots)
+        {
+            await ProbeStaticPeersBoundedAsync(ct).ConfigureAwait(false);
             return;
+        }
 
         var livePorts = await _backend.ListAttachedPortsAsync(ct).ConfigureAwait(false);
         if (!livePorts.IsSuccess)
@@ -123,6 +124,37 @@ public sealed class ReconcilerWorker : BackgroundService
                     fav.ServerIp, fav.BusId);
             }
         }
+
+        await ProbeStaticPeersBoundedAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task ProbeStaticPeersBoundedAsync(CancellationToken ct)
+    {
+        var staticPeers = _hubWorker?.CurrentConfiguration.StaticPeers;
+        if (staticPeers is not { Count: > 0 })
+            return;
+
+        using var gate = new SemaphoreSlim(4, 4);
+        await Task.WhenAll(staticPeers.Select(async peer =>
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                using var peerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                peerCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+                var query = await _backend.QueryHostAsync(peer.Host, peerCts.Token).ConfigureAwait(false);
+                if (query.IsSuccess)
+                    _ipcServer.SyncDiscoveredHost(query.Value!);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Offline static peer timed out without blocking sleep/favorite reconciliation.
+            }
+            finally
+            {
+                gate.Release();
+            }
+        })).ConfigureAwait(false);
     }
 
     private static IReadOnlyCollection<int> GetActiveUdpPorts()

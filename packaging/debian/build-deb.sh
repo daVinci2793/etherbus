@@ -35,9 +35,39 @@ cat <<'EOF' > "$STAGE/usr/bin/etherbus-service"
 exec /usr/lib/etherbus/EtherBus.Service "$@"
 EOF
 chmod 0755 "$STAGE/usr/bin/etherbus-service"
+cat <<'EOF' > "$STAGE/usr/bin/etherbus-cli"
+#!/bin/sh
+exec /usr/lib/etherbus/EtherBus.Service --hub-cli "$@"
+EOF
+chmod 0755 "$STAGE/usr/bin/etherbus-cli"
 install -m 0644 "$SCRIPT_DIR/etherbus.service" "$STAGE/usr/lib/systemd/system/etherbus.service"
 install -m 0644 "$SCRIPT_DIR/etherbus.tmpfiles" "$STAGE/usr/lib/tmpfiles.d/etherbus.conf"
 install -m 0644 "$SCRIPT_DIR/etherbus.modules" "$STAGE/usr/lib/modules-load.d/etherbus.conf"
+
+# 1b. Example read-only hub configuration under /usr/share/doc (client-only upgrades stay untouched)
+cat <<'EOF' > "$STAGE/usr/share/doc/$PKG_NAME/hub.json.example"
+{
+  "schemaVersion": 1,
+  "role": "host",
+  "bindAddresses": ["192.0.2.10"],
+  "tcpKeepAliveIdleSeconds": 10,
+  "tcpKeepAliveIntervalSeconds": 3,
+  "tcpKeepAliveRetryCount": 3,
+  "reclaimTimeoutSeconds": 15,
+  "maxBoundDevices": 16,
+  "staticPeers": [],
+  "allowlistRules": [
+    {
+      "id": "example-serial-port",
+      "controllerPath": "pci0000:00/0000:00:14.0",
+      "portChain": "1.3",
+      "allowMassStorage": false,
+      "label": "Serial-Port-3"
+    }
+  ]
+}
+EOF
+chmod 0644 "$STAGE/usr/share/doc/$PKG_NAME/hub.json.example"
 
 # 2. DEP-5 copyright + compressed Debian changelog
 install -m 0644 "$SCRIPT_DIR/copyright" "$STAGE/usr/share/doc/$PKG_NAME/copyright"

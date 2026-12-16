@@ -75,26 +75,34 @@ internal sealed partial class UnixIpcEndpoint
         File.SetUnixFileMode(SocketPath, mode);
     }
 
-    internal Result<bool> Authorize(Socket socket)
+    internal Result<bool> Authorize(Socket socket) =>
+        AuthorizeWithIdentity(socket).Map(_ => true);
+
+    internal Result<IpcPeerIdentity> AuthorizeWithIdentity(Socket socket)
     {
         byte[]? groups = null;
         try
         {
             var (uid, gid) = GetPeerIdentity(socket);
             if (UnixPeerPolicy.IsAllowed(ServiceUid, uid, gid, ControlGroup, []))
-                return Result<bool>.Ok(true);
+                return Result<IpcPeerIdentity>.Ok(new IpcPeerIdentity(IsAdmin: uid == 0, Uid: uid, Gid: gid));
             if (ServiceUid != 0 || ControlGroup is null)
-                return Result<bool>.Ok(false);
+                return Result<IpcPeerIdentity>.Fail("IPC_UNAUTHORIZED", "UID/group is not authorized.");
 
             // Linux NGROUPS_MAX is 65536. SO_PEERGROUPS is a connect-time kernel snapshot.
             groups = ArrayPool<byte>.Shared.Rent(65536 * sizeof(uint));
             int length = socket.GetRawSocketOption(1, 59, groups.AsSpan(0, 65536 * sizeof(uint)));
-            return Result<bool>.Ok(UnixPeerPolicy.IsAllowed(ServiceUid, uid, gid, ControlGroup,
-                MemoryMarshal.Cast<byte, uint>(groups.AsSpan(0, length))));
+            if (!UnixPeerPolicy.IsAllowed(ServiceUid, uid, gid, ControlGroup,
+                    MemoryMarshal.Cast<byte, uint>(groups.AsSpan(0, length))))
+            {
+                return Result<IpcPeerIdentity>.Fail("IPC_UNAUTHORIZED", "UID/group is not authorized.");
+            }
+
+            return Result<IpcPeerIdentity>.Ok(new IpcPeerIdentity(IsAdmin: uid == 0, Uid: uid, Gid: gid));
         }
         catch (SocketException ex)
         {
-            return Result<bool>.Fail("IPC_PEER_CREDENTIALS", ex.Message);
+            return Result<IpcPeerIdentity>.Fail("IPC_PEER_CREDENTIALS", ex.Message);
         }
         finally
         {

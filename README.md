@@ -17,10 +17,10 @@ EtherBus shares physical USB peripherals across a local network using standard U
 | Platform | Role | Backends / Drivers | Packaging |
 | --- | --- | --- | --- |
 | **Windows 11 (x64)** | USB/IP Client + Persistent Gamepads | `usbip-win2` VHCI + `HIDMaestro` (UMDF2) | WiX v5 `Setup.exe`, `.msi`, Portable `.zip` |
-| **Linux (x64 / arm64)** | USB/IP Client + Persistent Gamepads | Kernel `vhci_hcd` + `/dev/uinput` | Debian `.deb` (`systemd`), Docker |
+| **Linux (x64 / arm64)** | USB/IP Client, Host (`both`), + Persistent Gamepads | Kernel `vhci_hcd`, `usbip-host`, `/dev/uinput` | Debian `.deb` (`systemd`, `etherbus-cli`), Docker |
 | **Android TV / Shield** | USB/IP Host + UDP XInput Producer | Native `usbfs` JNI + Direct `UsbManager` | Signed R8 Release `.apk` |
 
-*Planned: Headless Linux / Raspberry Pi USB Host mode and symmetric-node authentication.*
+*Linux Host mode (`role: host` or `both` via `/etc/etherbus/hub.json` and `etherbus-cli`) is documented in [Linux operation](docs/LINUX.md).*
 
 Current local verification and outstanding installation/hardware acceptance are
 tracked in [Audit remediation](docs/AUDIT-REMEDIATION.md).

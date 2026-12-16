@@ -1,8 +1,7 @@
 # Linux installation and operation
 
-The uinput backend exposes buttons, sticks, triggers and D-pad input. IPC reports
-rumble as unsupported. Linux force feedback requires the complete upload, erase
-and playback event lifecycle before it can be advertised to games.
+On Linux, the `/dev/uinput` backend exposes buttons, sticks, triggers, D-pad
+input, and `EV_FF` (`FF_RUMBLE`) force feedback across `x64` and `arm64` hosts.
 
 Suspend detachment is best effort. An operating system can suspend before a
 userspace detach operation completes; the service reconciles live ports after
@@ -72,6 +71,132 @@ older release.
 Docker deployments must persist `/var/lib/etherbus`. During upgrade, mount the old
 `/etc/etherbus` volume read-only as well as the new writable state volume.
 
+## Hosting USB devices on Linux
+
+A Linux node can run in `client`, `host`, or `both` role using the same
+`EtherBus.Service` binary. Existing installations default to `client` whenever
+`/etc/etherbus/hub.json` is absent, so package upgrades preserve client-only
+machines without extra setup.
+
+Host mode exports local physical USB peripherals through the mainline Linux
+`usbip-host` kernel driver. Load the module once on the host (`sudo modprobe
+usbip-host`) and add `usbip-host` to `/etc/modules-load.d/etherbus-host.conf`
+when you want it loaded across reboots.
+
+### Configure `/etc/etherbus/hub.json`
+
+Write `/etc/etherbus/hub.json` as an administrator-owned file. The service reads
+it at startup and leaves `/etc/etherbus` untouched at runtime. Runtime identity
+files (`hub-tls.pfx`, `hub-peers.json`, and `hub-owned-busids.json`) stay in
+`/var/lib/etherbus` with `0600` permissions.
+
+Start from the sample shipped at `/usr/share/doc/etherbus-service/hub.json.example`:
+
+```json
+{
+  "schemaVersion": 1,
+  "role": "host",
+  "bindAddresses": ["10.100.0.2"],
+  "tcpKeepAliveIdleSeconds": 10,
+  "tcpKeepAliveIntervalSeconds": 3,
+  "tcpKeepAliveRetryCount": 3,
+  "reclaimTimeoutSeconds": 15,
+  "maxBoundDevices": 16,
+  "staticPeers": [],
+  "allowlistRules": [
+    {
+      "id": "console-port-3",
+      "controllerPath": "pci0000:00/0000:00:14.0",
+      "portChain": "1.3",
+      "allowMassStorage": false,
+      "label": "Switch-Console-Port3"
+    },
+    {
+      "id": "zigbee-stick",
+      "hardwareId": "10c4:ea60",
+      "serialNumber": "00124B0024C1",
+      "allowMassStorage": false,
+      "label": "Zigbee-Coordinator"
+    }
+  ]
+}
+```
+
+Validate the file, then restart the daemon:
+
+```bash
+etherbus-cli config validate
+sudo systemctl restart etherbus.service
+```
+
+### Allowlist rules and kernel boundaries
+
+Every physical USB device stays local and unbound until it matches an explicit
+entry in `allowlistRules`. Two safety invariants apply unconditionally:
+
+- Devices imported locally through `vhci_hcd`, along with root hubs and USB hubs
+  (`0x09`), stay excluded from export even on a node configured with
+  `"role": "both"`.
+- Devices or composite interfaces advertising Mass Storage (`0x08`) stay local
+  unless the matching rule sets `"allowMassStorage": true`.
+
+Rules can match by hardware identity (`hardwareId` with optional `serialNumber`)
+or by physical topology (`controllerPath` paired with `portChain`). Pinning by
+`controllerPath` and `portChain` keeps identical serial adapters mapped to the
+same rule across reboots even when USB bus numbers shift. When multiple rules
+match one device, or two devices collide on one port-pinned rule, EtherBus
+refuses export for the ambiguous device.
+
+Mainline Linux `usbip-host` supports at most `16` bound bus IDs at once
+(`MAX_BUSID` in `drivers/usb/usbip/stub_main.c`), so `maxBoundDevices` accepts
+values from `1` through `16`.
+
+### Network security boundary and recovery
+
+`bindAddresses` requires explicit non-wildcard IPv4 addresses (such as a trusted
+LAN address or a WireGuard/Tailscale interface IP) and rejects `0.0.0.0`. IPv6
+peer addresses are outside the current USB/IP client parser scope.
+
+Keep the two ports distinct when planning firewall rules:
+
+- **`TCP 3246` (Control plane)**: Certificate-pinned TLS (1.2/1.3) carrying
+  `PAIR`, `VERIFY`, `UNPAIR`, and authenticated `LIST` queries. Pairing uses a
+  single-use 6-digit code with a 5-attempt lockout.
+- **`TCP 3240` (USB/IP data plane)**: Standard Linux USB/IP v1.1.1 (`0x0111`).
+  Once `OP_REQ_IMPORT` succeeds, `EtherBus.Service` hands the socket file
+  descriptor straight to kernel `usbip-host` via `usbip_sockfd`. Treat the
+  trusted LAN or WireGuard/Tailscale network and host firewall as the access
+  boundary for `TCP 3240`; revoking a paired client token revokes `TCP 3246`
+  control access only.
+
+Accepted `TCP 3240` sockets enable bounded TCP keepalives
+(`tcpKeepAliveIdleSeconds`, `tcpKeepAliveIntervalSeconds`,
+`tcpKeepAliveRetryCount`) before kernel handoff so a silently dropped link
+returns the device to `Available` without rebooting the host. On daemon restart,
+EtherBus reconciles live `usbip_status` for its tracked bus IDs, clears orphaned
+kernel sessions, and removes stale `match_busid` entries when devices unplug.
+
+### Headless administration (`etherbus-cli`)
+
+The Debian package installs `/usr/bin/etherbus-cli`, talking over
+`/run/etherbus/control.sock` with kernel `SO_PEERCRED` peer checks. Every
+command accepts `--json` for scripting.
+
+| Command | Required local privilege | Purpose |
+| --- | --- | --- |
+| `etherbus-cli status` | `etherbus` group or `root` | Show node role, driver health, TLS fingerprint, and bind counts |
+| `etherbus-cli devices` | `etherbus` group or `root` | List physical devices, policy outcomes, kernel state, and raw client IP |
+| `etherbus-cli peers list` | `etherbus` group or `root` | List paired `TCP 3246` control clients |
+| `etherbus-cli config validate` | `etherbus` group or `root` | Validate `/etc/etherbus/hub.json` through the daemon |
+| `sudo etherbus-cli pair` | `root` (`uid == 0`) | Display the 64-hex TLS fingerprint and issue a single-use 6-digit code |
+| `sudo etherbus-cli peers revoke <id>` | `root` (`uid == 0`) | Revoke a paired client's `TCP 3246` token |
+| `sudo etherbus-cli detach <busId>` | `root` (`uid == 0`) | Write `-1` to `usbip_sockfd` and reclaim a bound device |
+
+To connect a client across routed subnets or WireGuard where LAN broadcasts do
+not traverse, add the host under `staticPeers` in `hub.json` (or save its IP in
+`EtherBus.UI`), pair once using the fingerprint and code from `sudo etherbus-cli
+pair`, and attach normally.
+
 ## Service and package checks
 
 Remote gamepad and policy changes require [control pairing](CONTROL-PAIRING.md).
@@ -99,7 +224,8 @@ from a supplementary group member and an unrelated user. It also checks socket
 permissions and key confidentiality. Real `systemd`, kernel attach/detach,
 uinput, and suspend/resume acceptance require a suitable Linux test machine.
 
-References: [systemd execution sandbox](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html),
+References: [Linux USB/IP protocol specification](https://docs.kernel.org/usb/usbip_protocol.html),
+[systemd execution sandbox](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html),
 [Unix socket credentials](https://man7.org/linux/man-pages/man7/unix.7.html),
 [Debian service helpers](https://manpages.debian.org/trixie/init-system-helpers/deb-systemd-helper.1p.en.html),
 [FHS variable state](https://refspecs.linuxfoundation.org/FHS_3.0/fhs/ch05s08.html).

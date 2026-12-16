@@ -56,7 +56,7 @@ public partial class MainWindow
         txtElevationBannerMsg.Text = data.BackendStatus;
 
         _committedSlots = data.Slots.Select(s => s.Config).ToList();
-        _editableSlots = _committedSlots.ToList();
+        _editableSlots = [.. _committedSlots];
         RenderGamepadSlotEditors(data.Slots);
         UpdateGamepadEditorButtons();
     }
@@ -118,13 +118,13 @@ public partial class MainWindow
             SetStatus(added.ErrorMessage);
             return;
         }
-        _editableSlots = added.Value!.ToList();
+        _editableSlots = [.. added.Value!];
         RenderEditableSlotPreview();
     }
 
     private void BtnDiscardGamepadSlots_Click(object sender, RoutedEventArgs e)
     {
-        _editableSlots = _committedSlots.ToList();
+        _editableSlots = [.. _committedSlots];
         RenderGamepadSlotEditors(_lastGamepadStatuses);
         UpdateGamepadEditorButtons();
         SetStatus("Reverted unsaved gamepad slot changes.");
@@ -138,7 +138,7 @@ public partial class MainWindow
             SetStatus(removed.ErrorMessage);
             return;
         }
-        _editableSlots = removed.Value!.ToList();
+        _editableSlots = [.. removed.Value!];
         RenderEditableSlotPreview();
     }
 
@@ -146,7 +146,7 @@ public partial class MainWindow
     {
         var moved = GamepadSlotEditor.MoveSlot(_editableSlots, slotIndex, delta);
         if (!moved.IsSuccess) return;
-        _editableSlots = moved.Value!.ToList();
+        _editableSlots = [.. moved.Value!];
         RenderEditableSlotPreview();
     }
 
