@@ -1,0 +1,303 @@
+{
+  "uid": "etherbus-overview",
+  "title": "EtherBus: Live Operations Overview",
+  "tags": ["etherbus", "observability", "usbip", "gamepad"],
+  "timezone": "browser",
+  "schemaVersion": 40,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "timepicker": {
+    "refresh_intervals": ["2s", "5s", "10s", "30s", "1m", "5m"]
+  },
+  "links": [
+    {
+      "title": "Security & Anomaly Audit",
+      "type": "link",
+      "url": "/d/etherbus-security",
+      "icon": "shield",
+      "keepTime": true,
+      "includeVars": true
+    },
+    {
+      "title": "Explore Logs (Loki)",
+      "type": "link",
+      "url": "/explore?schemaVersion=1&panes=%7B%22loki%22%3A%7B%22datasource%22%3A%22loki%22%7D%7D",
+      "icon": "doc",
+      "keepTime": true
+    },
+    {
+      "title": "Explore Traces (Tempo)",
+      "type": "link",
+      "url": "/explore?schemaVersion=1&panes=%7B%22tempo%22%3A%7B%22datasource%22%3A%22tempo%22%7D%7D",
+      "icon": "bolt",
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "service",
+        "label": "Node / Service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": { "qryType": 1, "query": "label_values({__name__=~\"etherbus_.*\"}, service_name)" },
+        "refresh": 2,
+        "includeAll": true,
+        "allValue": ".+",
+        "multi": true,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+        "sort": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "id": 100,
+      "title": "Live Fleet Health & Active Capacity",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 }
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Mounted Gamepad Slots",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "sum(etherbus_gamepad_slots_mounted{service_name=~\"$service\"}) or vector(0)" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }, { "color": "green", "value": 1 }] }
+        }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Bound USB/IP Devices",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 4, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "sum(etherbus_hub_devices_bound{service_name=~\"$service\"}) or vector(0)" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }, { "color": "green", "value": 1 }, { "color": "orange", "value": 14 }] }
+        }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active USB/IP Sessions",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "sum(etherbus_hub_sessions_active{service_name=~\"$service\"}) or vector(0)" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "blue", "value": null }, { "color": "green", "value": 1 }] }
+        }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "area", "colorMode": "value" }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Auth & Security Rejections",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(increase(etherbus_control_tls_requests_total{service_name=~\"$service\",outcome=~\"unauthorized|identity_changed\"}[$__range])) or vector(0)) + (sum(increase(etherbus_gamepad_packets_total{service_name=~\"$service\",outcome=\"invalid_hmac\"}[$__range])) or vector(0)) + (sum(increase(etherbus_ipc_requests_total{service_name=~\"$service\",outcome=\"auth_denied\"}[$__range])) or vector(0))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }, { "color": "red", "value": 10 }] }
+        }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "none", "colorMode": "background" }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Kernel Quarantines",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(etherbus_hub_quarantines_total{service_name=~\"$service\"}[$__range])) or vector(0)" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] }
+        }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "none", "colorMode": "background" }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Netlink Overflows",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 20, "y": 1, "w": 4, "h": 4 },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(etherbus_hub_netlink_overflows_total{service_name=~\"$service\"}[$__range])) or vector(0)" }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 1 }] }
+        }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "graphMode": "none", "colorMode": "background" }
+    },
+    {
+      "type": "row",
+      "id": 101,
+      "title": "Virtual Gamepad Slots, Force Feedback & Control Leases",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 5, "w": 24, "h": 1 }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "UDP 3245 Gamepad Packets / sec (by Disposition)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 6, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome, service_name) (rate(etherbus_gamepad_packets_total{service_name=~\"$service\"}[1m]))", "legendFormat": "{{service_name}} · {{outcome}}" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "pps", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 15, "showPoints": "auto" } }
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Force Feedback Rumble, Lease Renewals & Dead-Man Events",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 6, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (rate(etherbus_gamepad_rumble_packets_total{service_name=~\"$service\"}[1m]))", "legendFormat": "rumble {{outcome}}/s" },
+        { "refId": "B", "expr": "sum by (outcome) (increase(etherbus_gamepad_lease_renewals_total{service_name=~\"$service\"}[1m]))", "legendFormat": "lease renew {{outcome}} / min" },
+        { "refId": "C", "expr": "sum by (slot) (increase(etherbus_gamepad_deadman_triggers_total{service_name=~\"$service\"}[1m]))", "legendFormat": "deadman slot {{slot}} / min" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 12, "showPoints": "auto" } }
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "type": "row",
+      "id": 102,
+      "title": "Local IPC, TLS Control & Linux USB/IP Latency (Sub-ms Quantiles)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 13, "w": 24, "h": 1 }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Local IPC Request Latency (p50 / p95 / p99)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 14, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.50, sum by (le) (rate(etherbus_ipc_request_duration_milliseconds_bucket{service_name=~\"$service\"}[2m])))", "legendFormat": "p50" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le) (rate(etherbus_ipc_request_duration_milliseconds_bucket{service_name=~\"$service\"}[2m])))", "legendFormat": "p95" },
+        { "refId": "C", "expr": "histogram_quantile(0.99, sum by (le) (rate(etherbus_ipc_request_duration_milliseconds_bucket{service_name=~\"$service\"}[2m])))", "legendFormat": "p99" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "ms", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10 } }
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "USB/IP Attach & Netlink Hotplug Latency (p95)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 14, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(etherbus_hub_attach_duration_milliseconds_bucket{service_name=~\"$service\",outcome=\"ok\"}[5m])))", "legendFormat": "USB/IP attach p95" },
+        { "refId": "B", "expr": "histogram_quantile(0.95, sum by (le, trigger) (rate(etherbus_hub_hotplug_reconcile_duration_milliseconds_bucket{service_name=~\"$service\"}[5m])))", "legendFormat": "reconcile ({{trigger}}) p95" },
+        { "refId": "C", "expr": "histogram_quantile(0.95, sum by (le) (rate(etherbus_hub_reclaim_duration_milliseconds_bucket{service_name=~\"$service\"}[5m])))", "legendFormat": "reclaim p95" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "ms", "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10 } }
+      },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull", "max"] } }
+    },
+    {
+      "type": "row",
+      "id": 103,
+      "title": "Real-Time Structured Logs (Loki) & Recent Traces (Tempo)",
+      "collapsed": false,
+      "gridPos": { "x": 0, "y": 21, "w": 24, "h": 1 }
+    },
+    {
+      "id": 11,
+      "type": "logs",
+      "title": "Live EtherBus Structured Logs (Click any line for TraceId -> Tempo jump)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "x": 0, "y": 22, "w": 15, "h": 11 },
+      "targets": [
+        { "refId": "A", "expr": "{service_name=~\"$service\"}" }
+      ],
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Recent Distributed Traces (Tempo)",
+      "datasource": { "type": "tempo", "uid": "tempo" },
+      "gridPos": { "x": 15, "y": 22, "w": 9, "h": 11 },
+      "targets": [
+        {
+          "refId": "A",
+          "queryType": "traceqlSearch",
+          "limit": 25,
+          "filters": [
+            { "id": "service-name", "tag": "service.name", "operator": "=~", "value": ["etherbus.*"], "valueType": "string", "scope": "resource" }
+          ]
+        }
+      ],
+      "options": { "showHeader": true }
+    }
+  ]
+}
