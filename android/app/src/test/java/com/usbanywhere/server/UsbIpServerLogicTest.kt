@@ -755,4 +755,27 @@ class UsbIpServerLogicTest {
         assertTrue(UrbSession.isFatalDeviceGoneError(UsbIpConstants.EPERM))
         assertFalse(UrbSession.isFatalDeviceGoneError(UsbIpConstants.EPIPE))
     }
+
+    @Test
+    fun udpDiscoveryAcceptsCurrentAndLegacyProbesAndHonorsExplicitBindAddress() {
+        assertTrue(ControlPlaneServer.isValidDiscoveryProbe("USBANYWHERE_DISCOVERY_PROBE"))
+        assertTrue(ControlPlaneServer.isValidDiscoveryProbe("USBANYWHERE_DISCOVER"))
+        assertFalse(ControlPlaneServer.isValidDiscoveryProbe("RANDOM_PROBE"))
+
+        val loopback = InetAddress.getLoopbackAddress()
+        openBoundDatagramSocket(0, loopback).use { sock ->
+            assertEquals(loopback, sock.localAddress)
+        }
+        openBoundDatagramSocket(0, null).use { sock ->
+            assertTrue(sock.localAddress.isAnyLocalAddress)
+        }
+    }
+
+    @Test
+    fun gamepadFastReadFailureTriggersBackoffWithoutSlowingNormalTimeouts() {
+        assertTrue(UsbGamepadStreamManager.shouldBackoffAfterReadFailure(-1, 0L))
+        assertTrue(UsbGamepadStreamManager.shouldBackoffAfterReadFailure(0, 5L))
+        assertFalse(UsbGamepadStreamManager.shouldBackoffAfterReadFailure(-1, 50L))
+        assertFalse(UsbGamepadStreamManager.shouldBackoffAfterReadFailure(20, 1L))
+    }
 }

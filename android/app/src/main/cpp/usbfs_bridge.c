@@ -588,8 +588,11 @@ static jobjectArray JNICALL nativeReapUrb(
         release_local_cls = 1;
     }
     if (!byte_arr_cls) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
         free_urb_node(node);
-        meta[0] = RESULT_TIMEOUT;
+        meta[0] = RESULT_ENODEV;
         (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
         return NULL;
     }
@@ -597,9 +600,15 @@ static jobjectArray JNICALL nativeReapUrb(
     if (release_local_cls) {
         (*env)->DeleteLocalRef(env, byte_arr_cls);
     }
-    if (!result_pair) {
+    if (!result_pair || (*env)->ExceptionCheck(env)) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+        if (result_pair) {
+            (*env)->DeleteLocalRef(env, result_pair);
+        }
         free_urb_node(node);
-        meta[0] = RESULT_TIMEOUT;
+        meta[0] = RESULT_ENODEV;
         (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
         return NULL;
     }
@@ -617,11 +626,22 @@ static jobjectArray JNICALL nativeReapUrb(
         }
         if (node->is_in && act > 0) {
             jbyteArray in_arr = (*env)->NewByteArray(env, act);
-            if (in_arr) {
-                (*env)->SetByteArrayRegion(env, in_arr, 0, act, (const jbyte *)node->data_buf);
-                (*env)->SetObjectArrayElement(env, result_pair, 0, in_arr);
-                (*env)->DeleteLocalRef(env, in_arr);
+            if (!in_arr || (*env)->ExceptionCheck(env)) {
+                if ((*env)->ExceptionCheck(env)) {
+                    (*env)->ExceptionClear(env);
+                }
+                if (in_arr) {
+                    (*env)->DeleteLocalRef(env, in_arr);
+                }
+                (*env)->DeleteLocalRef(env, result_pair);
+                free_urb_node(node);
+                meta[0] = RESULT_ENODEV;
+                (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
+                return NULL;
             }
+            (*env)->SetByteArrayRegion(env, in_arr, 0, act, (const jbyte *)node->data_buf);
+            (*env)->SetObjectArrayElement(env, result_pair, 0, in_arr);
+            (*env)->DeleteLocalRef(env, in_arr);
         }
         meta[0] = RESULT_COMPLETED;
         meta[1] = node->seq_num;
@@ -636,8 +656,9 @@ static jobjectArray JNICALL nativeReapUrb(
         int32_t err_count = 0;
         uint8_t *iso_wire = (uint8_t *)malloc((size_t)n * 16U);
         if (!iso_wire) {
+            (*env)->DeleteLocalRef(env, result_pair);
             free_urb_node(node);
-            meta[0] = RESULT_TIMEOUT;
+            meta[0] = RESULT_ENODEV;
             (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
             return NULL;
         }
@@ -662,39 +683,68 @@ static jobjectArray JNICALL nativeReapUrb(
         }
 
         jbyteArray iso_arr = (*env)->NewByteArray(env, n * 16);
-        if (iso_arr) {
-            (*env)->SetByteArrayRegion(env, iso_arr, 0, n * 16, (const jbyte *)iso_wire);
-            (*env)->SetObjectArrayElement(env, result_pair, 1, iso_arr);
-            (*env)->DeleteLocalRef(env, iso_arr);
+        if (!iso_arr || (*env)->ExceptionCheck(env)) {
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+            }
+            if (iso_arr) {
+                (*env)->DeleteLocalRef(env, iso_arr);
+            }
+            free(iso_wire);
+            (*env)->DeleteLocalRef(env, result_pair);
+            free_urb_node(node);
+            meta[0] = RESULT_ENODEV;
+            (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
+            return NULL;
         }
+        (*env)->SetByteArrayRegion(env, iso_arr, 0, n * 16, (const jbyte *)iso_wire);
+        (*env)->SetObjectArrayElement(env, result_pair, 1, iso_arr);
+        (*env)->DeleteLocalRef(env, iso_arr);
         free(iso_wire);
 
         if (node->is_in && total_actual > 0 && total_actual <= node->buf_len) {
             uint8_t *compact = (uint8_t *)malloc(total_actual);
-            if (compact) {
-                uint32_t src_cursor = 0;
-                uint32_t dst_cursor = 0;
-                for (int32_t i = 0; i < n; i++) {
-                    uint32_t pkt_len = reaped_urb->iso_frame_desc[i].length;
-                    uint32_t pkt_act = reaped_urb->iso_frame_desc[i].actual_length;
-                    if (pkt_act > pkt_len) {
-                        pkt_act = pkt_len;
-                    }
-                    if (pkt_act > 0 && src_cursor + pkt_act <= node->buf_len &&
-                        dst_cursor + pkt_act <= total_actual) {
-                        memcpy(compact + dst_cursor, node->data_buf + src_cursor, pkt_act);
-                        dst_cursor += pkt_act;
-                    }
-                    src_cursor += pkt_len;
+            if (!compact) {
+                (*env)->DeleteLocalRef(env, result_pair);
+                free_urb_node(node);
+                meta[0] = RESULT_ENODEV;
+                (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
+                return NULL;
+            }
+            uint32_t src_cursor = 0;
+            uint32_t dst_cursor = 0;
+            for (int32_t i = 0; i < n; i++) {
+                uint32_t pkt_len = reaped_urb->iso_frame_desc[i].length;
+                uint32_t pkt_act = reaped_urb->iso_frame_desc[i].actual_length;
+                if (pkt_act > pkt_len) {
+                    pkt_act = pkt_len;
                 }
-                jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)dst_cursor);
+                if (pkt_act > 0 && src_cursor + pkt_act <= node->buf_len &&
+                    dst_cursor + pkt_act <= total_actual) {
+                    memcpy(compact + dst_cursor, node->data_buf + src_cursor, pkt_act);
+                    dst_cursor += pkt_act;
+                }
+                src_cursor += pkt_len;
+            }
+            jbyteArray in_arr = (*env)->NewByteArray(env, (jsize)dst_cursor);
+            if (!in_arr || (*env)->ExceptionCheck(env)) {
+                if ((*env)->ExceptionCheck(env)) {
+                    (*env)->ExceptionClear(env);
+                }
                 if (in_arr) {
-                    (*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)dst_cursor, (const jbyte *)compact);
-                    (*env)->SetObjectArrayElement(env, result_pair, 0, in_arr);
                     (*env)->DeleteLocalRef(env, in_arr);
                 }
                 free(compact);
+                (*env)->DeleteLocalRef(env, result_pair);
+                free_urb_node(node);
+                meta[0] = RESULT_ENODEV;
+                (*env)->SetIntArrayRegion(env, metaOut, 0, 7, meta);
+                return NULL;
             }
+            (*env)->SetByteArrayRegion(env, in_arr, 0, (jsize)dst_cursor, (const jbyte *)compact);
+            (*env)->SetObjectArrayElement(env, result_pair, 0, in_arr);
+            (*env)->DeleteLocalRef(env, in_arr);
+            free(compact);
         }
 
         meta[0] = RESULT_COMPLETED;

@@ -58,6 +58,11 @@ class UsbGamepadStreamManager(
         private const val HEARTBEAT_INTERVAL_MS = 100L
         private const val RUMBLE_WATCHDOG_TIMEOUT_MS = 500L
         private const val UI_TELEMETRY_INTERVAL_MS = 66L // ~15 Hz smooth TV UI updates
+        internal const val FAST_ERROR_THRESHOLD_MS = 10L
+        internal const val FAST_ERROR_BACKOFF_MS = 15L
+
+        internal fun shouldBackoffAfterReadFailure(readResult: Int, elapsedMs: Long): Boolean =
+            readResult <= 0 && elapsedMs < FAST_ERROR_THRESHOLD_MS
 
         private val _leaseState = MutableStateFlow(GamepadLeaseSnapshot())
         val leaseState: StateFlow<GamepadLeaseSnapshot> = _leaseState.asStateFlow()
@@ -404,7 +409,7 @@ class UsbGamepadStreamManager(
     private suspend fun runDeviceStreamLoop(
         usbManager: UsbManager,
         device: UsbDevice,
-        hwId: String,
+        deviceKey: String,
         friendlyName: String?,
         slotIndex: Int,
         host: InetAddress,
@@ -423,7 +428,7 @@ class UsbGamepadStreamManager(
         try {
             val found = findGamepadEndpoints(device)
             if (found == null) {
-                Log.w(TAG, "No interrupt IN endpoint found on $hwId (slot $slotIndex).")
+                Log.w(TAG, "No interrupt IN endpoint found on $deviceKey (slot $slotIndex).")
                 return
             }
             val (iface, epIn, epOut) = found
@@ -517,18 +522,19 @@ class UsbGamepadStreamManager(
                     (0x05 + slotIndex).toByte() // 0x06=P1, 0x07=P2, 0x08=P3, 0x09=P4 solid LED
                 val initLed = byteArrayOf(0x01, 0x03, ledPattern)
                 val ledRes = conn.bulkTransfer(epOut, initLed, initLed.size, 50)
-                Log.i(TAG, "Sent XInput LED init to $hwId (slot $slotIndex): res=$ledRes")
+                Log.i(TAG, "Sent XInput LED init to $deviceKey (slot $slotIndex): res=$ledRes")
             }
 
             Log.i(
                 TAG,
-                "Started live UDP gamepad stream: $hwId -> Slot $slotIndex ($host:$port) iface=${iface.id} epIn=0x${epIn.address.toString(16)}",
+                "Started live UDP gamepad stream: $deviceKey -> Slot $slotIndex ($host:$port) iface=${iface.id} epIn=0x${epIn.address.toString(16)}",
             )
             val buf = ByteArray(maxOf(epIn.maxPacketSize, 32))
             var loggedFirstRead = false
             var loggedFirstTimeout = false
             var consecutiveReadErrors = 0
             while (currentCoroutineContext().isActive) {
+                val readStartMs = SystemClock.elapsedRealtime()
                 val read = conn.bulkTransfer(epIn, buf, buf.size, 50)
                 val now = SystemClock.elapsedRealtime()
                 if (read > 0) {
@@ -536,7 +542,7 @@ class UsbGamepadStreamManager(
                     if (!loggedFirstRead) {
                         loggedFirstRead = true
                         val hex = buf.take(minOf(read, 20)).joinToString(" ") { "%02X".format(it) }
-                        Log.i(TAG, "First USB IN report on $hwId (len=$read): $hex")
+                        Log.i(TAG, "First USB IN report on $deviceKey (len=$read): $hex")
                     }
                     val parsed = parseXInputReport(buf, read)
                     if (parsed != null) {
@@ -557,24 +563,28 @@ class UsbGamepadStreamManager(
                     }
                 } else {
                     consecutiveReadErrors++
+                    val fastError = shouldBackoffAfterReadFailure(read, now - readStartMs)
                     if (!loggedFirstTimeout) {
                         loggedFirstTimeout = true
                         Log.i(
                             TAG,
-                            "USB IN read returned $read on $hwId (slot $slotIndex); waiting for controller reports...",
+                            "USB IN read returned $read on $deviceKey (slot $slotIndex); waiting for controller reports...",
                         )
                     }
                     // Verify physical USB device is still enumerated; if absent, break immediately
                     // to neutralize inputs
                     if (
-                        consecutiveReadErrors % 10 == 0 &&
+                        (fastError || consecutiveReadErrors % 10 == 0) &&
                             !usbManager.deviceList.containsKey(device.deviceName)
                     ) {
                         Log.w(
                             TAG,
-                            "USB device $hwId detached during read loop; neutralizing slot $slotIndex.",
+                            "USB device $deviceKey detached during read loop; neutralizing slot $slotIndex.",
                         )
                         break
+                    }
+                    if (fastError) {
+                        delay(FAST_ERROR_BACKOFF_MS)
                     }
                     if (now - lastSentMs >= HEARTBEAT_INTERVAL_MS) {
                         val coreState =
@@ -595,7 +605,7 @@ class UsbGamepadStreamManager(
                         ) {
                             Log.w(
                                 TAG,
-                                "Stale held input detected on $hwId (slot $slotIndex); neutralizing.",
+                                "Stale held input detected on $deviceKey (slot $slotIndex); neutralizing.",
                             )
                             lastState = DecodedXInputReport(0, 0, 0, 0, 0, 0, 0)
                         }
@@ -640,7 +650,7 @@ class UsbGamepadStreamManager(
                 }
             }
         } catch (e: Exception) {
-            Log.d(TAG, "Gamepad stream ended for $hwId (slot $slotIndex): ${e.message}")
+            Log.d(TAG, "Gamepad stream ended for $deviceKey (slot $slotIndex): ${e.message}")
         } finally {
             rumbleJob?.cancel()
             try {
@@ -676,11 +686,11 @@ class UsbGamepadStreamManager(
                 )
             }
             orchestrator.onStreamFinished(
-                deviceKey = hwId,
+                deviceKey = deviceKey,
                 job = myJob,
                 triggerReconcile = streamStarted && slotBindings.isNotEmpty() && scope.isActive,
             )
-            Log.i(TAG, "Stopped UDP gamepad stream for $hwId (slot $slotIndex).")
+            Log.i(TAG, "Stopped UDP gamepad stream for $deviceKey (slot $slotIndex).")
         }
     }
 

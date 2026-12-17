@@ -148,4 +148,39 @@ class UsbIpProtocolTest {
         assertEquals(payload.size, readLen)
         assertEquals(0x05.toByte(), readPayload[4])
     }
+
+    @Test
+    fun writeRetSubmitRefusesTruncatedOrNullInPayloadBeforeWritingHeader() {
+        val bosNull = ByteArrayOutputStream()
+        assertThrows(IOException::class.java) {
+            UsbIpUrb.writeRetSubmit(
+                output = DataOutputStream(bosNull),
+                seqNum = 99,
+                direction = UsbIpConstants.USBIP_DIR_IN,
+                status = UsbIpConstants.USBIP_STATUS_OK,
+                actualLength = 16,
+                startFrame = 0,
+                numberOfPackets = 0,
+                errorCount = 0,
+                data = null,
+            )
+        }
+        assertEquals(0, bosNull.size())
+
+        val bosShort = ByteArrayOutputStream()
+        assertThrows(IOException::class.java) {
+            UsbIpUrb.writeRetSubmit(
+                output = DataOutputStream(bosShort),
+                seqNum = 100,
+                direction = UsbIpConstants.USBIP_DIR_IN,
+                status = UsbIpConstants.USBIP_STATUS_OK,
+                actualLength = 16,
+                startFrame = 0,
+                numberOfPackets = 0,
+                errorCount = 0,
+                data = ByteArray(8),
+            )
+        }
+        assertEquals(0, bosShort.size())
+    }
 }

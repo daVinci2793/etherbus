@@ -16,7 +16,7 @@ public sealed class LanHostDiscovery(ILogger<LanHostDiscovery> logger)
 {
     private const int DiscoveryPort = 3241;
     private const int UsbipPort = 3240;
-    private const string ProbeMessage = "USBANYWHERE_DISCOVER";
+    internal const string ProbeMessage = "USBANYWHERE_DISCOVERY_PROBE";
     private const int MaxTcpConcurrency = 64;
 
     private readonly ILogger<LanHostDiscovery> _logger = logger;
