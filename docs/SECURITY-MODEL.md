@@ -19,10 +19,12 @@
 - Host addresses and USB Bus IDs are strictly validated via compiled regex (`DeviceLifecycleEngine.ValidateHostAddress` / `ValidateBusId`) before any socket or process invocation, and `usbip` arguments are passed via `ProcessStartInfo.ArgumentList` (never shell-interpolated).
 - Reconnect favorite resolution fails closed if an Android Bus ID is recycled by a different `VID:PID` (`HardwareId`) or if multiple identical devices make matching ambiguous.
 - Android Adopted Storage / Mass Storage (`0x08`) devices require explicit local approval for each attachment. Unapproved storage is excluded from listings and remote `BIND`; detach, identity changes, and unshare revoke approval.
-- TCP `3241` is read-only discovery. TLS control on TCP `3246` requires pairing
-  for mutations and retains the private-LAN/tunnel restriction. Both listeners
+- TCP `3241` is read-only discovery (client `LIST` reads are bounded to 64 KiB, and Android UDP `3241` discovery honors explicit bind addresses when configured). TLS control on TCP `3246` requires pairing
+  for mutations and retains the private-LAN/tunnel restriction. Android listeners
   share 32 client permits, 8 KiB requests and a 2.5-second deadline covering
-  handshake, request and response.
+  handshake, request and response; Linux Hub listeners enforce 32 concurrent
+  TLS `3246` clients and 16 concurrent USB/IP `3240` clients with bounded
+  handshake deadlines.
 - USB/IP has a 16-client cap, 5-second partial-frame deadlines, bounded control
   queues, and an 8 MiB in-flight data-URB payload budget per session. Control work
   has a separate 32-entry queue and a 65535-byte transfer limit.

@@ -68,13 +68,26 @@ public sealed class HubHostWorker(
         bool driverReady = _exporter.IsHostDriverAvailable(out string? driverStatus);
         var cfg = _config;
         bool active = _hostActive;
+        string fingerprint = string.Empty;
+        if (active && _identityStore.HealthError is null)
+        {
+            try
+            {
+                fingerprint = _identityStore.GetServerFingerprint();
+            }
+            catch
+            {
+                fingerprint = string.Empty;
+            }
+        }
+
         return new HubStatusSnapshot(
             Role: cfg.Role,
             HostActive: active,
             DriverReady: driverReady,
             DriverStatus: driverStatus,
-            ConfigurationError: _configurationError,
-            ServerFingerprint: active ? _identityStore.GetServerFingerprint() : string.Empty,
+            ConfigurationError: _configurationError ?? _identityStore.HealthError,
+            ServerFingerprint: fingerprint,
             BindAddresses: cfg.BindAddresses ?? [],
             MaxBoundDevices: cfg.MaxBoundDevices,
             BoundDeviceCount: Volatile.Read(ref _boundDeviceCount),
@@ -130,9 +143,10 @@ public sealed class HubHostWorker(
 
     public Result<bool> RevokePairedClient(string clientId)
     {
-        if (!_identityStore.RevokeClient(clientId))
+        var revoked = _identityStore.TryRevokeClient(clientId);
+        if (!revoked.IsSuccess)
         {
-            return Result<bool>.Fail("PEER_NOT_FOUND", $"Paired client '{clientId}' was not found.");
+            return revoked;
         }
 
         EtherBusLog.HubPeerRevokedByAdmin(_logger, clientId);
@@ -201,6 +215,28 @@ public sealed class HubHostWorker(
             return;
         }
 
+        // Fail closed before starting host listeners if persisted TLS cert or paired peers are corrupted.
+        string fingerprint;
+        try
+        {
+            if (_identityStore.HealthError is { } identityHealthError)
+            {
+                _configurationError = identityHealthError;
+                EtherBusLog.HubHostRefusedCorruptIdentity(_logger, identityHealthError);
+                CleanupPersistedOrphansWhenInactive();
+                return;
+            }
+
+            fingerprint = _identityStore.GetServerFingerprint();
+        }
+        catch (Exception ex)
+        {
+            _configurationError = ex.Message;
+            EtherBusLog.HubHostRefusedCorruptIdentity(_logger, ex.Message);
+            CleanupPersistedOrphansWhenInactive();
+            return;
+        }
+
         await ReconcileStartupAsync(stoppingToken).ConfigureAwait(false);
         _telemetry?.RegisterHubGaugesProvider(() => (Volatile.Read(ref _boundDeviceCount), Volatile.Read(ref _activeAttachCount)));
 
@@ -223,7 +259,6 @@ public sealed class HubHostWorker(
         _hostActive = true;
         if (_logger.IsEnabled(LogLevel.Information))
         {
-            string fingerprint = _identityStore.GetServerFingerprint();
             EtherBusLog.HubHostActive(_logger, _config.Role, _config.MaxBoundDevices, fingerprint);
         }
 
@@ -311,29 +346,9 @@ public sealed class HubHostWorker(
                 _ownedBusIds.Add(owned);
             }
 
-            ReconcileLocked();
-
-            // Tear down any orphaned EtherBus-owned kernel sessions left over from a prior crash/restart.
-            foreach (var (busId, _) in _kernelStates.ToArray())
-            {
-                var kernelStatus = _exporter.ReadKernelDeviceStatus(busId);
-                if (!kernelStatus.IsSuccess)
-                {
-                    continue;
-                }
-
-                var reconciled = HubKernelStateEngine.ReconcileStartup(busId, kernelStatus.Value, GetMonotonicMs());
-                _kernelStates[busId] = reconciled;
-                if (reconciled.Status == KernelDeviceStatus.Reclaiming)
-                {
-                    EtherBusLog.HubStartupOrphanDetected(_logger, busId);
-                    _exporter.RequestKernelDisconnect(busId);
-                }
-                else if (reconciled.Status == KernelDeviceStatus.Error)
-                {
-                    _telemetry?.RecordHubQuarantine("startup_error");
-                }
-            }
+            // Single-pass startup reconciliation: adopts persisted EtherBus-owned bus IDs,
+            // tears down orphaned Used kernel sessions, and records startup error quarantines once.
+            ReconcileLocked("startup");
         }
         finally
         {
@@ -491,6 +506,10 @@ public sealed class HubHostWorker(
                         EtherBusLog.HubAdoptedOrphanSession(_logger, busId);
                         _exporter.RequestKernelDisconnect(busId);
                     }
+                    else if (adopted.Status == KernelDeviceStatus.Error)
+                    {
+                        _telemetry?.RecordHubQuarantine("startup_error");
+                    }
                     continue;
                 }
             }
@@ -520,7 +539,17 @@ public sealed class HubHostWorker(
             currentMatches.Add(busId);
             var statusRes = _exporter.ReadKernelDeviceStatus(busId);
             var kStatus = statusRes.IsSuccess ? statusRes.Value : LinuxUsbIpKernelStatus.Available;
-            _kernelStates[busId] = HubKernelStateEngine.ReconcileStartup(busId, kStatus, GetMonotonicMs());
+            var initialState = HubKernelStateEngine.ReconcileStartup(busId, kStatus, GetMonotonicMs());
+            _kernelStates[busId] = initialState;
+            if (initialState.Status == KernelDeviceStatus.Reclaiming)
+            {
+                EtherBusLog.HubStartupOrphanDetected(_logger, busId);
+                _exporter.RequestKernelDisconnect(busId);
+            }
+            else if (initialState.Status == KernelDeviceStatus.Error)
+            {
+                _telemetry?.RecordHubQuarantine("startup_error");
+            }
         }
 
         // Reconcile active/reclaiming devices against live kernel usbip_status.
@@ -632,23 +661,29 @@ public sealed class HubHostWorker(
 
     private UsbIpDeviceWireDescriptor[] ListAvailableWireDescriptors() => _availableDescriptorsSnapshot;
 
-    internal async Task<Result<UsbIpDeviceWireDescriptor>> ImportDeviceAsync(
+    internal async Task<UsbIpImportOutcome> ImportDeviceAsync(
         string busId, string remoteIp, Socket acceptedSocket, CancellationToken ct)
     {
         var validated = DeviceLifecycleEngine.ValidateBusId(busId);
         if (!validated.IsSuccess)
         {
-            return Result<UsbIpDeviceWireDescriptor>.Fail(validated.ErrorCode, validated.ErrorMessage);
+            return new UsbIpImportOutcome(
+                Result<UsbIpDeviceWireDescriptor>.Fail(validated.ErrorCode, validated.ErrorMessage));
         }
 
         busId = validated.Value!;
+        KernelExportState attachingState;
+        UsbIpDeviceWireDescriptor descriptor;
+        PhysicalUsbDevice validatedDevice;
 
+        // Phase 1: Validate live policy, claim Attaching state, and snapshot the wire descriptor under _stateLock.
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             if (!_kernelStates.TryGetValue(busId, out var current))
             {
-                return Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_NOT_EXPORTED", $"Device '{busId}' is not exported.");
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_NOT_EXPORTED", $"Device '{busId}' is not exported."));
             }
 
             // Revalidate live physical USB device identity + policy immediately before import to close device-swap races.
@@ -656,7 +691,8 @@ public sealed class HubHostWorker(
                 .FirstOrDefault(d => string.Equals(d.BusId, busId, StringComparison.Ordinal));
             if (liveDevice is null)
             {
-                return Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_GONE", $"Device '{busId}' is no longer present.");
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_GONE", $"Device '{busId}' is no longer present."));
             }
 
             var liveEval = HubPolicyEngine.Evaluate(liveDevice, _config.AllowlistRules ?? []);
@@ -671,77 +707,224 @@ public sealed class HubHostWorker(
 
                 _kernelStates.Remove(busId);
                 PublishSnapshotsLocked();
-                return Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_POLICY_DENIED", liveEval.Reason);
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_POLICY_DENIED", liveEval.Reason));
             }
 
             var kernelNow = _exporter.ReadKernelDeviceStatus(busId);
             if (!kernelNow.IsSuccess || kernelNow.Value != LinuxUsbIpKernelStatus.Available)
             {
-                return Result<UsbIpDeviceWireDescriptor>.Fail("KERNEL_NOT_AVAILABLE", $"Kernel usbip_status for '{busId}' is not Available.");
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("KERNEL_NOT_AVAILABLE", $"Kernel usbip_status for '{busId}' is not Available."));
             }
 
             var attaching = HubKernelStateEngine.BeginAttach(current, remoteIp, GetMonotonicMs());
             if (!attaching.IsSuccess)
             {
-                return Result<UsbIpDeviceWireDescriptor>.Fail(attaching.ErrorCode, attaching.ErrorMessage);
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail(attaching.ErrorCode, attaching.ErrorMessage));
             }
 
             var desc = _exporter.ReadWireDescriptor(busId);
             if (!desc.IsSuccess)
             {
-                return desc;
+                return new UsbIpImportOutcome(desc);
             }
 
-            _kernelStates[busId] = attaching.Value!;
+            attachingState = attaching.Value!;
+            descriptor = desc.Value!;
+            validatedDevice = liveDevice;
+            _kernelStates[busId] = attachingState;
             PublishSnapshotsLocked();
-
-            try
-            {
-                await LinuxUsbIpHostListener.SendAllAsync(
-                    acceptedSocket,
-                    LinuxUsbIpHostListener.BuildImportReplySuccess(desc.Value!),
-                    ct).ConfigureAwait(false);
-
-                var handoff = _exporter.HandoffSocketToKernel(busId, acceptedSocket);
-                if (!handoff.IsSuccess)
-                {
-                    _kernelStates[busId] = HubKernelStateEngine.BeginReclaim(attaching.Value!, GetMonotonicMs(), handoff.ErrorMessage);
-                    _exporter.RequestKernelDisconnect(busId);
-                    PublishSnapshotsLocked();
-                    _hotplugSignals.Writer.TryWrite(true);
-                    return Result<UsbIpDeviceWireDescriptor>.Fail(handoff.ErrorCode, handoff.ErrorMessage);
-                }
-
-                var active = HubKernelStateEngine.CompleteAttach(attaching.Value!, GetMonotonicMs());
-                _kernelStates[busId] = active.Value!;
-                string? corrId = Activity.Current?.GetTagItem("etherbus.correlation_id") as string;
-                if (!string.IsNullOrEmpty(corrId))
-                {
-                    _sessionCorrelationIds[busId] = corrId;
-                }
-                PublishSnapshotsLocked();
-                _hotplugSignals.Writer.TryWrite(true);
-                return desc;
-            }
-            catch (Exception ex)
-            {
-                // Roll back Attaching -> Reclaiming on ALL failures (including OperationCanceledException) so devices never wedge.
-                _kernelStates[busId] = HubKernelStateEngine.BeginReclaim(attaching.Value!, GetMonotonicMs(), ex.Message);
-                _exporter.RequestKernelDisconnect(busId);
-                PublishSnapshotsLocked();
-                _hotplugSignals.Writer.TryWrite(true);
-                if (ex is OperationCanceledException)
-                {
-                    throw;
-                }
-
-                return Result<UsbIpDeviceWireDescriptor>.Fail("IMPORT_IO_ERROR", ex.Message);
-            }
         }
         finally
         {
             _stateLock.Release();
         }
+
+        // Phase 2: Send OP_REP_IMPORT outside _stateLock so slow/stalled clients never block reconciliation or sibling imports.
+        byte[] replyBytes = LinuxUsbIpHostListener.BuildImportReplySuccess(descriptor);
+        try
+        {
+            await LinuxUsbIpHostListener.SendAllAsync(acceptedSocket, replyBytes, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Kernel never received usbip_sockfd; return to Available if kernel agrees, else Reclaiming.
+            await _stateLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                if (_kernelStates.TryGetValue(busId, out var currentAfterFail) && currentAfterFail == attachingState)
+                {
+                    var kernelAfterFail = _exporter.ReadKernelDeviceStatus(busId);
+                    if (kernelAfterFail.IsSuccess && kernelAfterFail.Value == LinuxUsbIpKernelStatus.Available)
+                    {
+                        _kernelStates[busId] = new KernelExportState(busId, KernelDeviceStatus.Available, null, GetMonotonicMs());
+                    }
+                    else
+                    {
+                        _kernelStates[busId] = HubKernelStateEngine.BeginReclaim(attachingState, GetMonotonicMs(), ex.Message);
+                        _exporter.RequestKernelDisconnect(busId);
+                    }
+                    PublishSnapshotsLocked();
+                    _hotplugSignals.Writer.TryWrite(true);
+                }
+            }
+            finally
+            {
+                _stateLock.Release();
+            }
+
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+
+            return new UsbIpImportOutcome(
+                Result<UsbIpDeviceWireDescriptor>.Fail("IMPORT_IO_ERROR", ex.Message),
+                ReplyAlreadySent: true);
+        }
+
+        // Phase 3: Re-acquire _stateLock, check deadline/cancellation, re-verify live device identity/generation/policy
+        // to close TOCTOU device-swap races (including serial-less identical devices via BusNum/DevNum),
+        // and hand off the socket fd to mainline kernel usbip-host with exception-safe rollback.
+        await _stateLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        bool handoffAttempted = false;
+        try
+        {
+            if (!_kernelStates.TryGetValue(busId, out var currentAfterSend) || currentAfterSend != attachingState)
+            {
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_STATE_CHANGED", $"Device '{busId}' state changed during import handshake."),
+                    ReplyAlreadySent: true);
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                RollbackAttachingLocked(busId, attachingState, handoffAttempted: false, "Import handshake timed out or cancelled before kernel handoff.");
+                ct.ThrowIfCancellationRequested();
+            }
+
+            var liveAfterSend = _exporter.EnumeratePhysicalDevices()
+                .FirstOrDefault(d => string.Equals(d.BusId, busId, StringComparison.Ordinal));
+            if (liveAfterSend is null)
+            {
+                _kernelStates.Remove(busId);
+                PublishSnapshotsLocked();
+                _hotplugSignals.Writer.TryWrite(true);
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_GONE", $"Device '{busId}' disappeared during import handshake."),
+                    ReplyAlreadySent: true);
+            }
+
+            var postDesc = _exporter.ReadWireDescriptor(busId);
+            bool generationUnchanged = postDesc.IsSuccess &&
+                descriptor.BusNum > 0 &&
+                descriptor.DevNum > 0 &&
+                postDesc.Value!.BusNum == descriptor.BusNum &&
+                postDesc.Value!.DevNum == descriptor.DevNum;
+            bool identityUnchanged = generationUnchanged &&
+                string.Equals(liveAfterSend.VendorId, validatedDevice.VendorId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(liveAfterSend.ProductId, validatedDevice.ProductId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(liveAfterSend.SerialNumber, validatedDevice.SerialNumber, StringComparison.Ordinal) &&
+                string.Equals(liveAfterSend.CanonicalSysfsPath, validatedDevice.CanonicalSysfsPath, StringComparison.Ordinal) &&
+                liveAfterSend.DeviceClass == validatedDevice.DeviceClass &&
+                liveAfterSend.InterfaceClasses.SequenceEqual(validatedDevice.InterfaceClasses);
+            var postSendEval = HubPolicyEngine.Evaluate(liveAfterSend, _config.AllowlistRules ?? []);
+            if (!identityUnchanged || !postSendEval.IsAllowed)
+            {
+                EtherBusLog.HubBlockedSwappedDeviceImport(_logger, busId, postSendEval.Outcome,
+                    identityUnchanged ? postSendEval.Reason : "Physical USB device or kernel devnum changed during import handshake.");
+                _exporter.RequestKernelDisconnect(busId);
+                if (_exporter.UnbindDevice(busId).IsSuccess)
+                {
+                    _ownedBusIds.Remove(busId);
+                }
+
+                _kernelStates.Remove(busId);
+                PublishSnapshotsLocked();
+                _hotplugSignals.Writer.TryWrite(true);
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_POLICY_DENIED", "Physical USB device changed or became denied during import handshake."),
+                    ReplyAlreadySent: true);
+            }
+
+            var kernelBeforeHandoff = _exporter.ReadKernelDeviceStatus(busId);
+            if (!kernelBeforeHandoff.IsSuccess || kernelBeforeHandoff.Value != LinuxUsbIpKernelStatus.Available)
+            {
+                RollbackAttachingLocked(busId, attachingState, handoffAttempted: true, "Kernel usbip_status left Available before handoff.");
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("KERNEL_NOT_AVAILABLE", $"Kernel usbip_status for '{busId}' is no longer Available."),
+                    ReplyAlreadySent: true);
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                RollbackAttachingLocked(busId, attachingState, handoffAttempted: false, "Import handshake timed out or cancelled before kernel handoff.");
+                ct.ThrowIfCancellationRequested();
+            }
+
+            handoffAttempted = true;
+            var handoff = _exporter.HandoffSocketToKernel(busId, acceptedSocket);
+            if (!handoff.IsSuccess)
+            {
+                RollbackAttachingLocked(busId, attachingState, handoffAttempted: true, handoff.ErrorMessage);
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail(handoff.ErrorCode, handoff.ErrorMessage),
+                    ReplyAlreadySent: true);
+            }
+
+            var active = HubKernelStateEngine.CompleteAttach(attachingState, GetMonotonicMs());
+            _kernelStates[busId] = active.Value!;
+            string? corrId = Activity.Current?.GetTagItem("etherbus.correlation_id") as string;
+            if (!string.IsNullOrEmpty(corrId))
+            {
+                _sessionCorrelationIds[busId] = corrId;
+            }
+            PublishSnapshotsLocked();
+            _hotplugSignals.Writer.TryWrite(true);
+            return new UsbIpImportOutcome(Result<UsbIpDeviceWireDescriptor>.Ok(descriptor), ReplyAlreadySent: true);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            RollbackAttachingLocked(busId, attachingState, handoffAttempted, ex.Message);
+            return new UsbIpImportOutcome(
+                Result<UsbIpDeviceWireDescriptor>.Fail("IMPORT_HANDOFF_EXCEPTION", ex.Message),
+                ReplyAlreadySent: true);
+        }
+        finally
+        {
+            _stateLock.Release();
+        }
+    }
+
+    private void RollbackAttachingLocked(string busId, KernelExportState attachingState, bool handoffAttempted, string reason)
+    {
+        if (!_kernelStates.TryGetValue(busId, out var current) || current != attachingState)
+        {
+            return;
+        }
+
+        if (!handoffAttempted)
+        {
+            var kernelStatus = _exporter.ReadKernelDeviceStatus(busId);
+            if (kernelStatus.IsSuccess && kernelStatus.Value == LinuxUsbIpKernelStatus.Available)
+            {
+                _kernelStates[busId] = new KernelExportState(busId, KernelDeviceStatus.Available, null, GetMonotonicMs());
+                PublishSnapshotsLocked();
+                _hotplugSignals.Writer.TryWrite(true);
+                return;
+            }
+        }
+
+        _kernelStates[busId] = HubKernelStateEngine.BeginReclaim(attachingState, GetMonotonicMs(), reason);
+        _exporter.RequestKernelDisconnect(busId);
+        PublishSnapshotsLocked();
+        _hotplugSignals.Writer.TryWrite(true);
     }
 
     private long GetMonotonicMs() =>
