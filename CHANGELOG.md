@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.1](https://github.com/daVinci2793/etherbus/compare/v2.3.0...v2.3.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* Android TLS LIST status, offline slot controller names, HIDMaestro LED noise, and LGTM stack ([#20](https://github.com/daVinci2793/etherbus/issues/20)) ([230e334](https://github.com/daVinci2793/etherbus/commit/230e334382509006004dd07b2048acfebf258ded))
+
 ## [2.3.0](https://github.com/daVinci2793/etherbus/compare/v2.2.0...v2.3.0) (2026-12-16)
 
 
