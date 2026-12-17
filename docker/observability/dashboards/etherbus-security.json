@@ -1,0 +1,107 @@
+{
+  "uid": "etherbus-security",
+  "title": "EtherBus: Security & Anomaly Audit",
+  "tags": ["etherbus", "security", "audit"],
+  "timezone": "browser",
+  "schemaVersion": 40,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "5s",
+  "time": { "from": "now-1h", "to": "now" },
+  "links": [
+    {
+      "title": "Back to Live Operations Overview",
+      "type": "link",
+      "url": "/d/etherbus-overview",
+      "icon": "dashboard",
+      "keepTime": true,
+      "includeVars": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "service",
+        "label": "Node / Service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": { "qryType": 1, "query": "label_values({__name__=~\"etherbus_.*\"}, service_name)" },
+        "refresh": 2,
+        "includeAll": true,
+        "allValue": ".+",
+        "multi": true,
+        "current": { "selected": true, "text": ["All"], "value": ["$__all"] },
+        "sort": 1
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "TLS 3246 Control Plane Outcomes (Inbound & Outbound)",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (direction, outcome) (increase(etherbus_control_tls_requests_total{service_name=~\"$service\"}[1m]))", "legendFormat": "{{direction}} · {{outcome}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 65 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"] } }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Local IPC Authorization Denials & Errors",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (command, outcome) (increase(etherbus_ipc_requests_total{service_name=~\"$service\",outcome!=\"ok\"}[1m]))", "legendFormat": "{{command}} · {{outcome}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 70 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"] } }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "UDP 3245 Rejected / Malformed / HMAC-Failed Packets",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 7, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (increase(etherbus_gamepad_packets_total{service_name=~\"$service\",outcome!=\"accepted\"}[1m]))", "legendFormat": "{{outcome}} / min" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 65 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"] } }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "USB/IP Import Denials, Policy Blocks & Session Lifetimes",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 7, "w": 12, "h": 7 },
+      "targets": [
+        { "refId": "A", "expr": "sum by (outcome) (increase(etherbus_hub_attaches_total{service_name=~\"$service\"}[1m]))", "legendFormat": "attach {{outcome}} / min" },
+        { "refId": "B", "expr": "sum by (reason) (increase(etherbus_hub_quarantines_total{service_name=~\"$service\"}[1m]))", "legendFormat": "quarantine {{reason}} / min" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 65 } } },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"] } }
+    },
+    {
+      "id": 5,
+      "type": "logs",
+      "title": "Warnings, Security Rejections & Errors (Loki)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "x": 0, "y": 14, "w": 24, "h": 11 },
+      "targets": [
+        { "refId": "A", "expr": "{service_name=~\"$service\"} | detected_level=~\"warn|warning|error|critical|fatal\"" }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

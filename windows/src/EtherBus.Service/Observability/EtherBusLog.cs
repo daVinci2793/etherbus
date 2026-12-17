@@ -368,7 +368,7 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 5016, Level = LogLevel.Debug, Message = "Could not subscribe to HIDMaestro rumble event for slot {Slot} ({Profile}).")]
     public static partial void HidMaestroRumbleSubscribeFailed(ILogger logger, Exception ex, int slot, VirtualGamepadProfile profile);
 
-    [LoggerMessage(EventId = 5017, Level = LogLevel.Information, Message = "Ignoring unrecognized HIDMaestro output for slot {Slot} ({Profile}): source {Source}, reportId 0x{ReportId:X2}, {Length} bytes.")]
+    [LoggerMessage(EventId = 5017, Level = LogLevel.Debug, Message = "Ignoring unrecognized HIDMaestro output for slot {Slot} ({Profile}): source {Source}, reportId 0x{ReportId:X2}, {Length} bytes.")]
     public static partial void HidMaestroUnrecognizedOutput(ILogger logger, int slot, VirtualGamepadProfile profile, byte source, byte reportId, int length);
 
     [LoggerMessage(EventId = 5018, Level = LogLevel.Warning, Message = "Failed to release HIDMaestro controller during shutdown.")]

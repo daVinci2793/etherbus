@@ -333,6 +333,29 @@ public sealed class OtlpExportAndRemoteMetricsTests
             Assert.Equal("REMOTE_METRICS_UNSUPPORTED", legacyRes.ErrorCode);
             // Legacy unsupported response must NOT forget paired credentials.
             Assert.True(credStore.FindByHost("127.0.0.1").IsSuccess);
+
+            // 4. Legacy Android LIST response returning {"devices":[...]} without "status":"OK" succeeds over pinned TLS 3246
+            var legacyListTask = Task.Run(async () =>
+            {
+                using var tcp = await legacyListener.AcceptTcpClientAsync();
+                await using var tls = new SslStream(tcp.GetStream(), false);
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = exportable,
+                    ClientCertificateRequired = false,
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                });
+                using var reader = new StreamReader(tls, Encoding.UTF8, leaveOpen: true);
+                _ = await reader.ReadLineAsync();
+                byte[] reply = Encoding.UTF8.GetBytes("{\"devices\":[{\"busid\":\"1-1\",\"vid\":\"046d\",\"pid\":\"c52b\",\"description\":\"Receiver\"}]}\n");
+                await tls.WriteAsync(reply);
+                await tls.FlushAsync();
+            });
+
+            var listRes = await legacyClient.SendAsync("127.0.0.1", _ => "LIST", CancellationToken.None);
+            await legacyListTask;
+            Assert.True(listRes.IsSuccess);
+            Assert.Equal(1, listRes.Value.GetProperty("devices").GetArrayLength());
         }
         finally
         {

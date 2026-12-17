@@ -1,0 +1,15 @@
+apiVersion: 1
+
+providers:
+  - name: "EtherBus"
+    orgId: 1
+    folder: "EtherBus"
+    folderUid: "etherbus"
+    type: file
+    disableDeletion: false
+    editable: true
+    updateIntervalSeconds: 10
+    allowUiUpdates: true
+    options:
+      path: /otel-lgtm/etherbus-dashboards
+      foldersFromFilesStructure: false

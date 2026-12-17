@@ -186,7 +186,7 @@ public partial class MainWindow
             return;
         }
 
-        var added = GamepadSlotEditor.AddSlot(currentConfigs, hostIp, hardwareId);
+        var added = GamepadSlotEditor.AddSlot(currentConfigs, hostIp, hardwareId, boundDeviceName: description);
         if (!added.IsSuccess)
         {
             SetStatus(added.ErrorMessage);
@@ -250,29 +250,11 @@ public partial class MainWindow
             return;
         }
 
-        // Build contextual controller picker options from discovered hosts + saved favorites
-        var knownControllers = new List<(string Display, string HardwareId, string HostIp)>();
-        var seenHw = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (_lastSnapshot is not null)
-        {
-            foreach (var h in _lastSnapshot.DiscoveredHosts)
-            {
-                foreach (var d in h.Devices)
-                {
-                    if (!string.IsNullOrWhiteSpace(d.HardwareId) && seenHw.Add(d.HardwareId))
-                    {
-                        knownControllers.Add(($"{d.Description} ({d.HardwareId})", d.HardwareId, h.ServerIp));
-                    }
-                }
-            }
-            foreach (var f in _lastSnapshot.Favorites)
-            {
-                if (!string.IsNullOrWhiteSpace(f.HardwareId) && seenHw.Add(f.HardwareId))
-                {
-                    knownControllers.Add(($"{f.Description} ({f.HardwareId})", f.HardwareId, f.ServerIp));
-                }
-            }
-        }
+        // Build controller picker options from live discovered hosts, saved favorites, and bound slots' persisted names.
+        var knownControllers = GamepadSlotEditor.BuildControllerOptions(
+            _lastSnapshot?.DiscoveredHosts,
+            _lastSnapshot?.Favorites,
+            _editableSlots);
 
         for (int i = 0; i < _editableSlots.Count; i++)
         {
@@ -417,16 +399,18 @@ public partial class MainWindow
                 VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = "Select a discovered or favorited controller, or type a custom VID:PID (e.g. 2dc8:310b)"
             };
-            hwCombo.Items.Add(new ComboBoxItem { Content = "(Unassigned)", Tag = "" });
-            foreach (var (Display, HardwareId, HostIp) in knownControllers)
+            hwCombo.Items.Add(new ComboBoxItem { Content = "(Unassigned)", Tag = null });
+            foreach (var option in knownControllers)
             {
-                hwCombo.Items.Add(new ComboBoxItem { Content = Display, Tag = HardwareId });
+                hwCombo.Items.Add(new ComboBoxItem { Content = option.Display, Tag = option });
             }
 
             if (!string.IsNullOrWhiteSpace(cfg.BoundHardwareId))
             {
-                var matchingItem = hwCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(ci =>
-                    string.Equals(ci.Tag as string, cfg.BoundHardwareId, StringComparison.OrdinalIgnoreCase));
+                var matchedOption = GamepadSlotEditor.FindMatchingOption(knownControllers, cfg);
+                var matchingItem = matchedOption is null
+                    ? null
+                    : hwCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(ci => Equals(ci.Tag, matchedOption));
                 if (matchingItem is not null)
                 {
                     hwCombo.SelectedItem = matchingItem;
@@ -443,25 +427,18 @@ public partial class MainWindow
 
             void ApplyHwSelection()
             {
-                string? hw = null;
-                if (hwCombo.SelectedItem is ComboBoxItem sel && sel.Tag is string tag)
-                {
-                    hw = string.IsNullOrWhiteSpace(tag) ? null : tag;
-                }
-                else
-                {
-                    string raw = hwCombo.Text?.Trim() ?? "";
-                    if (!string.IsNullOrEmpty(raw) && raw != "(Unassigned)")
-                    {
-                        var m = HardwareIdPattern().Match(raw);
-                        hw = m.Success ? m.Groups[1].Value.ToLowerInvariant() : raw;
-                    }
-                }
-                string? hostIp = knownControllers.FirstOrDefault(k => string.Equals(k.HardwareId, hw, StringComparison.OrdinalIgnoreCase)).HostIp
-                    ?? (!string.IsNullOrWhiteSpace(_currentConfig.DefaultHostIp)
-                        ? _currentConfig.DefaultHostIp
-                        : _pairedHosts.Count > 0 && _pairedHosts[0].Hosts.Count > 0 ? _pairedHosts[0].Hosts[0] : null);
-                _editableSlots[idx] = _editableSlots[idx] with { BoundHardwareId = hw, BoundHostIp = hostIp };
+                string? fallbackHost = !string.IsNullOrWhiteSpace(_currentConfig.DefaultHostIp)
+                    ? _currentConfig.DefaultHostIp
+                    : _pairedHosts.Count > 0 && _pairedHosts[0].Hosts.Count > 0 ? _pairedHosts[0].Hosts[0] : null;
+                var selectedItem = hwCombo.SelectedItem as ComboBoxItem;
+                bool isUnassigned = selectedItem is not null && selectedItem.Tag is null;
+                var selectedOption = selectedItem?.Tag as ControllerPickerOption;
+                _editableSlots[idx] = GamepadSlotEditor.ApplyControllerSelection(
+                    _editableSlots[idx],
+                    selectedOption,
+                    isUnassigned,
+                    hwCombo.Text,
+                    fallbackHost);
                 UpdateGamepadEditorButtons();
             }
 
@@ -540,7 +517,4 @@ public partial class MainWindow
             SetStatus($"Slot save failed: {res.ErrorMessage}");
         }
     }
-
-    [GeneratedRegex(@"([0-9a-fA-F]{4}:[0-9a-fA-F]{4})")]
-    private static partial Regex HardwareIdPattern();
 }

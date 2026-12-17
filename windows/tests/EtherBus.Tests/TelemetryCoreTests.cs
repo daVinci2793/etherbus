@@ -110,4 +110,24 @@ public sealed class TelemetryCoreTests
         Assert.DoesNotContain("abc123", scrubbed, StringComparison.Ordinal);
         Assert.DoesNotContain("BEGIN PRIVATE KEY", scrubbed, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void HidMaestroRumbleDecoder_RecognizesXboxLedOnlyOutput_AsKnownNonRumble()
+    {
+        // 5-byte XUSB_SET_STATE with LED flag (0x01) and vibration flag (0x02) unset
+        byte[] ledOnly = [0x00, 0x06, 0x00, 0x00, 0x01];
+        Assert.True(HidMaestroRumbleDecoder.IsKnownNonRumbleOutput(
+            VirtualGamepadProfile.Xbox360, HidMaestroRumbleDecoder.XInputOutputSource, 0x00, ledOnly));
+
+        // 5-byte XUSB_SET_STATE with vibration flag (0x02) set is a real rumble packet, not non-rumble
+        byte[] rumble = [0x00, 0x00, 0x80, 0x40, 0x02];
+        Assert.False(HidMaestroRumbleDecoder.IsKnownNonRumbleOutput(
+            VirtualGamepadProfile.Xbox360, HidMaestroRumbleDecoder.XInputOutputSource, 0x00, rumble));
+
+        // Unrecognized source or short payload remains unknown
+        Assert.False(HidMaestroRumbleDecoder.IsKnownNonRumbleOutput(
+            VirtualGamepadProfile.Xbox360, 0x09, 0x00, ledOnly));
+        Assert.False(HidMaestroRumbleDecoder.IsKnownNonRumbleOutput(
+            VirtualGamepadProfile.DualSense, HidMaestroRumbleDecoder.XInputOutputSource, 0x00, ledOnly));
+    }
 }

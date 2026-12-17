@@ -26,7 +26,8 @@ public sealed record GamepadSlotConfig(
     string? BoundHostIp = null,
     string? BoundHardwareId = null,
     string? BoundSerial = null,
-    int DeadManTimeoutMs = 500);
+    int DeadManTimeoutMs = 500,
+    string? BoundDeviceName = null);
 
 public sealed record GamepadSlotStatus(
     GamepadSlotConfig Config,
@@ -108,12 +109,43 @@ public static partial class GamepadValidation
         }
 
         string? normalizedSerial = string.IsNullOrWhiteSpace(slot.BoundSerial) ? null : slot.BoundSerial.Trim();
+        string? normalizedDeviceName = normalizedHwId is null
+            ? null
+            : NormalizeDeviceName(slot.BoundDeviceName, normalizedHwId);
         return Result<GamepadSlotConfig>.Ok(slot with
         {
             Label = label,
             BoundHostIp = normalizedHost,
             BoundHardwareId = normalizedHwId,
-            BoundSerial = normalizedSerial
+            BoundSerial = normalizedSerial,
+            BoundDeviceName = normalizedDeviceName
         });
+    }
+
+    public static string? NormalizeDeviceName(string? rawName, string? hardwareId = null)
+    {
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            return null;
+        }
+
+        string cleaned = new string([.. rawName.Trim().Where(static c => !char.IsControl(c))]).Trim();
+        if (cleaned.Length == 0)
+        {
+            return null;
+        }
+
+        if (cleaned.Length > 120)
+        {
+            cleaned = cleaned[..120].TrimEnd();
+        }
+
+        if (!string.IsNullOrWhiteSpace(hardwareId) &&
+            string.Equals(cleaned, hardwareId.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return cleaned;
     }
 }
