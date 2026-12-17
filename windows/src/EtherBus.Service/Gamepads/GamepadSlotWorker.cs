@@ -372,8 +372,12 @@ public sealed class GamepadSlotWorker : BackgroundService
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _telemetry?.RecordGamepadLeaseRenewal(false);
+            leaseSpan?.SetTag("etherbus.outcome", "error");
+            leaseSpan?.SetStatus(ActivityStatusCode.Error, ex.GetType().Name);
+            EtherBusLog.GamepadLeaseSyncException(_logger, ex, primaryHost);
             if (hostSlots is not null)
             {
                 _hostStatuses[primaryHost] = new(primaryHost, "CONTROL_UNAVAILABLE", "Gamepad lease could not be synchronized.");
@@ -519,12 +523,14 @@ public sealed class GamepadSlotWorker : BackgroundService
 
     private async Task ReceiveAsync(UdpClient udp, CancellationToken ct)
     {
+        byte[] recvBuffer = new byte[256];
+        EndPoint anyRemote = new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
         while (!ct.IsCancellationRequested)
         {
-            UdpReceiveResult recv;
+            SocketReceiveFromResult recv;
             try
             {
-                recv = await udp.ReceiveAsync(ct).ConfigureAwait(false);
+                recv = await udp.Client.ReceiveFromAsync(recvBuffer, SocketFlags.None, anyRemote, ct).ConfigureAwait(false);
             }
             catch (SocketException ex)
             {
@@ -534,7 +540,7 @@ public sealed class GamepadSlotWorker : BackgroundService
             await _routingLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                var decoded = DecodeAuthenticatedFrame(recv.Buffer);
+                var decoded = DecodeAuthenticatedFrame(recvBuffer.AsSpan(0, recv.ReceivedBytes));
                 if (!decoded.IsSuccess)
                 {
                     string rejectOutcome = decoded.ErrorCode switch
@@ -572,9 +578,9 @@ public sealed class GamepadSlotWorker : BackgroundService
                 {
                     StopRumbleAndForgetOwner(frame.SlotIndex);
                 }
-                else
+                else if (recv.RemoteEndPoint is IPEndPoint remoteEndPoint)
                 {
-                    _rumbleDispatcher.RunLocked(() => _slotOwners[frame.SlotIndex] = (recv.RemoteEndPoint, frame.SessionEpoch));
+                    _rumbleDispatcher.RunLocked(() => _slotOwners[frame.SlotIndex] = (remoteEndPoint, frame.SessionEpoch));
                 }
 
                 if (decision.StateToEmit is not null)

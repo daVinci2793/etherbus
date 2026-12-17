@@ -47,7 +47,7 @@ public sealed class ReconcilerWorker(
         }
     }
 
-    private async Task ReconcileOnceAsync(CancellationToken ct)
+    internal async Task ReconcileOnceAsync(CancellationToken ct)
     {
         var snap = _ipcServer.BuildSnapshot();
         var cfg = snap.Config ?? new ServiceConfig();
@@ -67,7 +67,8 @@ public sealed class ReconcilerWorker(
         }
 
         bool hasBoundSlots = cfg.GamepadSlots is { Count: > 0 };
-        if ((!cfg.AutoConnectFavorites || snap.Favorites.Count == 0) && !hasBoundSlots)
+        bool needsSleepDetach = snap.IsPowerSuspended && cfg.AutoDetachOnSleep;
+        if ((!cfg.AutoConnectFavorites || snap.Favorites.Count == 0) && !hasBoundSlots && !needsSleepDetach)
         {
             await ProbeStaticPeersBoundedAsync(ct).ConfigureAwait(false);
             return;
@@ -84,12 +85,13 @@ public sealed class ReconcilerWorker(
         }
 
         var updatedSnap = _ipcServer.BuildSnapshot();
+        var updatedCfg = updatedSnap.Config ?? cfg;
         var plan = DeviceLifecycleEngine.Reconcile(
             livePorts.Value!,
-            updatedSnap.Favorites,
+            updatedCfg.AutoConnectFavorites ? updatedSnap.Favorites : [],
             isStreamActive: updatedSnap.IsStreamActive,
-            isPowerSuspended: updatedSnap.IsPowerSuspended && cfg.AutoDetachOnSleep,
-            persistentGamepadSlots: cfg.GamepadSlots);
+            isPowerSuspended: updatedSnap.IsPowerSuspended && updatedCfg.AutoDetachOnSleep,
+            persistentGamepadSlots: updatedCfg.GamepadSlots);
 
         // Emit a trace span only when the tick actually performs attach/detach work so idle polls never flood Tempo.
         using var tickSpan = (plan.PortsToDetach.Count > 0 || plan.FavoritesToAttach.Count > 0)

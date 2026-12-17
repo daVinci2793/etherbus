@@ -302,17 +302,28 @@ public sealed class NamedPipeIpcServer
 
                         _snapshotStore.UpdateAttachedPorts(livePorts.Value!);
                         int detachedCount = 0;
+                        var failedPorts = new List<string>();
                         foreach (var attached in livePorts.Value!)
                         {
                             var detachRes = await _backend.DetachPortAsync(attached.Port, ct).ConfigureAwait(false);
                             if (!detachRes.IsSuccess)
                             {
-                                return Fail(req.RequestId, detachRes.ErrorCode, detachRes.ErrorMessage);
+                                failedPorts.Add($"port {attached.Port} ({detachRes.ErrorMessage})");
+                                continue;
                             }
 
                             _snapshotStore.RemoveAttachedPort(attached.Port);
                             detachedCount++;
                         }
+
+                        if (failedPorts.Count > 0)
+                        {
+                            return Fail(
+                                req.RequestId,
+                                "DETACH_PARTIAL_FAILURE",
+                                $"Detached {detachedCount} of {livePorts.Value!.Count} port(s); failed: {string.Join(", ", failedPorts)}.");
+                        }
+
                         return Ok(req.RequestId, new { detachedCount });
                     }
 

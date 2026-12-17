@@ -78,9 +78,13 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
         Thread? FfThread,
         UinputForceFeedbackState FfState);
 
+    private const int EventsPerStateFrame = 20;
+
+    internal delegate void InputEventBatchWriter(UinputDeviceHandle fd, ReadOnlySpan<InputEvent> events);
+
     private readonly ILogger<LinuxUinputBackend> _logger;
     private readonly Dictionary<int, MountedSlot> _slots = new();
-    private readonly Action<UinputDeviceHandle, ushort, ushort, int> _emit;
+    private readonly InputEventBatchWriter _emitBatch;
     private readonly Lock _gate = new();
     private bool _disposed;
     private long? _lastSubmitWarning;
@@ -90,14 +94,25 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
     public bool SupportsRumbleForProfile(VirtualGamepadProfile profile) => true;
     public event Action<GamepadRumbleState>? RumbleReceived;
 
-    public LinuxUinputBackend(ILogger<LinuxUinputBackend> logger) : this(logger, Emit)
+    public LinuxUinputBackend(ILogger<LinuxUinputBackend> logger) : this(logger, EmitBatch)
     {
     }
 
     internal LinuxUinputBackend(ILogger<LinuxUinputBackend> logger, Action<UinputDeviceHandle, ushort, ushort, int> emit)
+        : this(logger, (fd, events) =>
+        {
+            foreach (var ev in events)
+            {
+                emit(fd, ev.Type, ev.Code, ev.Value);
+            }
+        })
+    {
+    }
+
+    internal LinuxUinputBackend(ILogger<LinuxUinputBackend> logger, InputEventBatchWriter emitBatch)
     {
         _logger = logger;
-        _emit = emit;
+        _emitBatch = emitBatch;
     }
 
     internal sealed class UinputDeviceHandle : SafeHandleMinusOneIsInvalid
@@ -156,7 +171,7 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct InputEvent
+    internal struct InputEvent
     {
         public CLong TvSec;
         public CLong TvUsec;
@@ -226,7 +241,7 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
     private static partial int destroy(int fd, nuint request);
 
     [LibraryImport("libc", SetLastError = true)]
-    private static partial nint write(UinputDeviceHandle fd, ref InputEvent ev, nuint count);
+    private static unsafe partial nint write(UinputDeviceHandle fd, InputEvent* events, nuint count);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial nint read(UinputDeviceHandle fd, out InputEvent ev, nuint count);
@@ -504,24 +519,9 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
 
         try
         {
-            foreach (var (mask, keyCode) in XboxButtonMap)
-            {
-                _emit(fd, EV_KEY, keyCode, (state.Buttons & mask) != 0 ? 1 : 0);
-            }
-
-            int hatX = ((state.Buttons & DPAD_RIGHT) != 0 ? 1 : 0) - ((state.Buttons & DPAD_LEFT) != 0 ? 1 : 0);
-            int hatY = ((state.Buttons & DPAD_DOWN) != 0 ? 1 : 0) - ((state.Buttons & DPAD_UP) != 0 ? 1 : 0);
-            _emit(fd, EV_ABS, ABS_HAT0X, hatX);
-            _emit(fd, EV_ABS, ABS_HAT0Y, hatY);
-
-            // Linux evdev ABS_Y / ABS_RY use top-down polarity (negative = UP, positive = DOWN).
-            _emit(fd, EV_ABS, ABS_X, state.LeftStickX);
-            _emit(fd, EV_ABS, ABS_Y, Math.Clamp(-state.LeftStickY, -32768, 32767));
-            _emit(fd, EV_ABS, ABS_Z, state.LeftTrigger);
-            _emit(fd, EV_ABS, ABS_RX, state.RightStickX);
-            _emit(fd, EV_ABS, ABS_RY, Math.Clamp(-state.RightStickY, -32768, 32767));
-            _emit(fd, EV_ABS, ABS_RZ, state.RightTrigger);
-            _emit(fd, EV_SYN, 0, 0);
+            Span<InputEvent> batch = stackalloc InputEvent[EventsPerStateFrame];
+            FillStateEvents(batch, state);
+            _emitBatch(fd, batch);
         }
         catch (IOException ex)
         {
@@ -533,6 +533,29 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
             }
         }
         return ValueTask.CompletedTask;
+    }
+
+    internal static void FillStateEvents(Span<InputEvent> events, GamepadInputState state)
+    {
+        int idx = 0;
+        foreach (var (mask, keyCode) in XboxButtonMap)
+        {
+            events[idx++] = new InputEvent { Type = EV_KEY, Code = keyCode, Value = (state.Buttons & mask) != 0 ? 1 : 0 };
+        }
+
+        int hatX = ((state.Buttons & DPAD_RIGHT) != 0 ? 1 : 0) - ((state.Buttons & DPAD_LEFT) != 0 ? 1 : 0);
+        int hatY = ((state.Buttons & DPAD_DOWN) != 0 ? 1 : 0) - ((state.Buttons & DPAD_UP) != 0 ? 1 : 0);
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_HAT0X, Value = hatX };
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_HAT0Y, Value = hatY };
+
+        // Linux evdev ABS_Y / ABS_RY use top-down polarity (negative = UP, positive = DOWN).
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_X, Value = state.LeftStickX };
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_Y, Value = Math.Clamp(-state.LeftStickY, -32768, 32767) };
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_Z, Value = state.LeftTrigger };
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_RX, Value = state.RightStickX };
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_RY, Value = Math.Clamp(-state.RightStickY, -32768, 32767) };
+        events[idx++] = new InputEvent { Type = EV_ABS, Code = ABS_RZ, Value = state.RightTrigger };
+        events[idx] = new InputEvent { Type = EV_SYN, Code = 0, Value = 0 };
     }
 
     internal void RegisterMountedDevice(int slotIndex, UinputDeviceHandle fd)
@@ -551,13 +574,21 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
         slot.Fd.Dispose();
     }
 
-    private static void Emit(UinputDeviceHandle fd, ushort type, ushort code, int value)
+    private static unsafe void EmitBatch(UinputDeviceHandle fd, ReadOnlySpan<InputEvent> events)
     {
-        var ev = new InputEvent { Type = type, Code = code, Value = value };
-        int size = Marshal.SizeOf<InputEvent>();
-        if (write(fd, ref ev, (nuint)size) != size)
+        if (events.IsEmpty)
         {
-            throw new IOException($"Incomplete uinput event write (errno {Marshal.GetLastPInvokeError()}).");
+            return;
+        }
+
+        int totalBytes = events.Length * Marshal.SizeOf<InputEvent>();
+        fixed (InputEvent* ptr = events)
+        {
+            // Mainline Linux drivers/input/misc/uinput.c uinput_write() loops over all input_event structs in one syscall.
+            if (write(fd, ptr, (nuint)totalBytes) != totalBytes)
+            {
+                throw new IOException($"Incomplete uinput batch write (errno {Marshal.GetLastPInvokeError()}).");
+            }
         }
     }
 

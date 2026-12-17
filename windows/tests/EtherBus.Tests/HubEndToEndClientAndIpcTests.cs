@@ -201,6 +201,404 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
         await Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task LinuxUsbIpHostListener_DoesNotAppendErrorReply_WhenHandoffFailsAfterReplySent()
+    {
+        var descriptor = new UsbIpDeviceWireDescriptor(
+            SysfsPath: "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1.3",
+            BusId: "1-1.3",
+            BusNum: 1,
+            DevNum: 4,
+            Speed: 2,
+            VendorId: 0x0403,
+            ProductId: 0x6001,
+            BcdDevice: 0x0600,
+            DeviceClass: 0x00,
+            DeviceSubClass: 0x00,
+            DeviceProtocol: 0x00,
+            ConfigurationValue: 1,
+            NumConfigurations: 1,
+            NumInterfaces: 1,
+            Interfaces: [(0xFF, 0xFF, 0xFF)]);
+
+        var cfg = new HubConfiguration(SchemaVersion: 1, Role: NodeRole.Host, BindAddresses: ["127.0.0.1"]);
+        var listener = new LinuxUsbIpHostListener(
+            NullLogger<LinuxUsbIpHostListener>.Instance,
+            cfg,
+            () => [descriptor],
+            async (_, _, sock, ct) =>
+            {
+                await LinuxUsbIpHostListener.SendAllAsync(sock, LinuxUsbIpHostListener.BuildImportReplySuccess(descriptor), ct);
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail("USBIP_HANDOFF_FAILED", "simulated kernel failure"),
+                    ReplyAlreadySent: true);
+            },
+            port: 0);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runTask = listener.RunAsync(cts.Token);
+        await WaitUntilAsync(() => listener.BoundPort > 0, cts.Token);
+
+        using var client = new TcpClient();
+        await client.ConnectAsync("127.0.0.1", listener.BoundPort, cts.Token);
+        await using var stream = client.GetStream();
+
+        byte[] req = new byte[40];
+        BinaryPrimitives.WriteUInt16BigEndian(req.AsSpan(0, 2), LinuxUsbIpHostListener.ProtocolVersion);
+        BinaryPrimitives.WriteUInt16BigEndian(req.AsSpan(2, 2), LinuxUsbIpHostListener.OpReqImport);
+        Encoding.ASCII.GetBytes("1-1.3").CopyTo(req, 8);
+        await stream.WriteAsync(req, cts.Token);
+        await stream.FlushAsync(cts.Token);
+
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms, cts.Token);
+        // Must receive ONLY the 320-byte OP_REP_IMPORT reply, never an appended 8-byte error trailer.
+        Assert.Equal(8 + LinuxUsbIpHostListener.WireDescriptorBytes, ms.Length);
+
+        cts.Cancel();
+        await Task.WhenAny(runTask, Task.Delay(1000));
+    }
+
+    [Fact]
+    public async Task LinuxUsbIpHostListener_EnforcesConcurrentClientCap()
+    {
+        var cfg = new HubConfiguration(SchemaVersion: 1, Role: NodeRole.Host, BindAddresses: ["127.0.0.1"]);
+        var listener = new LinuxUsbIpHostListener(
+            NullLogger<LinuxUsbIpHostListener>.Instance,
+            cfg,
+            () => [],
+            (_, _, _, _) => Task.FromResult(new UsbIpImportOutcome(Result<UsbIpDeviceWireDescriptor>.Fail("NONE", "none"))),
+            port: 0,
+            maxConcurrentClients: 1);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runTask = listener.RunAsync(cts.Token);
+        await WaitUntilAsync(() => listener.BoundPort > 0, cts.Token);
+
+        // Hold the sole permit open by connecting and not sending the 8-byte header yet.
+        using var holder = new TcpClient();
+        await holder.ConnectAsync("127.0.0.1", listener.BoundPort, cts.Token);
+        await Task.Delay(100, cts.Token);
+
+        // Second concurrent connection must be closed immediately by the cap gate.
+        using var rejected = new TcpClient();
+        await rejected.ConnectAsync("127.0.0.1", listener.BoundPort, cts.Token);
+        byte[] buf = new byte[8];
+        int read = await rejected.GetStream().ReadAsync(buf, cts.Token);
+        Assert.Equal(0, read);
+
+        cts.Cancel();
+        await Task.WhenAny(runTask, Task.Delay(1000));
+    }
+
+    [Fact]
+    public async Task HubControlPlaneServer_EnforcesConcurrentClientCap()
+    {
+        string hubStateDir = Path.Combine(_tempDir, "cap-hub-state");
+        using var hubIdentity = new HubIdentityStore(hubStateDir);
+        var hubConfig = new HubConfiguration(SchemaVersion: 1, Role: NodeRole.Host, BindAddresses: ["127.0.0.1"]);
+        var server = new HubControlPlaneServer(
+            NullLogger<HubControlPlaneServer>.Instance,
+            hubIdentity,
+            hubConfig,
+            () => [],
+            port: 0,
+            maxConcurrentClients: 1);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = server.RunAsync(cts.Token);
+        await WaitUntilAsync(() => server.BoundPort > 0, cts.Token);
+
+        // Hold the single permit open before TLS handshake completes.
+        using var holder = new TcpClient();
+        await holder.ConnectAsync("127.0.0.1", server.BoundPort, cts.Token);
+        await Task.Delay(100, cts.Token);
+
+        // Second client must be disconnected immediately.
+        using var rejected = new TcpClient();
+        await rejected.ConnectAsync("127.0.0.1", server.BoundPort, cts.Token);
+        byte[] buf = new byte[8];
+        int read = await rejected.GetStream().ReadAsync(buf, cts.Token);
+        Assert.Equal(0, read);
+
+        cts.Cancel();
+        await Task.WhenAny(serverTask, Task.Delay(1000));
+    }
+
+    [Fact]
+    public async Task UsbIpBackend_ReadBoundedLineAsync_RejectsOversizedPayload()
+    {
+        byte[] valid = Encoding.UTF8.GetBytes("{\"status\":\"OK\",\"devices\":[]}\r\n");
+        using (var okStream = new MemoryStream(valid))
+        {
+            var okRes = await UsbIpBackend.ReadBoundedLineAsync(okStream, 128, CancellationToken.None);
+            Assert.True(okRes.IsSuccess);
+            Assert.Equal("{\"status\":\"OK\",\"devices\":[]}", okRes.Value);
+        }
+
+        byte[] oversized = Encoding.UTF8.GetBytes(new string('A', 200) + "\n");
+        using (var badStream = new MemoryStream(oversized))
+        {
+            var failRes = await UsbIpBackend.ReadBoundedLineAsync(badStream, 128, CancellationToken.None);
+            Assert.False(failRes.IsSuccess);
+            Assert.Equal("CONTROL_BOUNDS", failRes.ErrorCode);
+        }
+
+        // Verify UDP discovery probe wire contract matches Android ControlPlaneServer.PROBE_MESSAGE.
+        Assert.Equal("USBANYWHERE_DISCOVERY_PROBE", LanHostDiscovery.ProbeMessage);
+    }
+
+    [Fact]
+    public void HubIdentityStore_FailsClosedAndPreservesCorruptCertAndPeersFiles()
+    {
+        string corruptDir = Path.Combine(_tempDir, "corrupt-identity");
+        Directory.CreateDirectory(corruptDir);
+        string certPath = Path.Combine(corruptDir, "hub-tls.pfx");
+        string peersPath = Path.Combine(corruptDir, "hub-peers.json");
+        byte[] corruptCertBytes = Encoding.UTF8.GetBytes("not-a-valid-pfx");
+        string corruptPeersText = "{broken-json";
+        File.WriteAllBytes(certPath, corruptCertBytes);
+        File.WriteAllText(peersPath, corruptPeersText);
+
+        using var store = new HubIdentityStore(corruptDir, NullLogger<HubIdentityStore>.Instance);
+        Assert.NotNull(store.HealthError);
+
+        // Must fail closed on cert load and preserve corrupt hub-tls.pfx byte-for-byte.
+        Assert.Throws<InvalidDataException>(() => store.GetOrCreateServerCertificate());
+        Assert.Equal(corruptCertBytes, File.ReadAllBytes(certPath));
+
+        // Must refuse peer mutations and preserve corrupt hub-peers.json byte-for-byte.
+        var enroll = store.TryEnrollClient("test-pc");
+        Assert.False(enroll.IsSuccess);
+        Assert.Equal("PEERS_STATE_CORRUPT", enroll.ErrorCode);
+        Assert.Equal(corruptPeersText, File.ReadAllText(peersPath));
+
+        var revoke = store.TryRevokeClient("any-id");
+        Assert.False(revoke.IsSuccess);
+        Assert.Equal("PEERS_STATE_CORRUPT", revoke.ErrorCode);
+        Assert.Equal(corruptPeersText, File.ReadAllText(peersPath));
+
+        // Structurally valid JSON with null or malformed peer entries must also fail closed without overwriting.
+        string malformedDir = Path.Combine(_tempDir, "malformed-peers");
+        Directory.CreateDirectory(malformedDir);
+        string malformedPeersPath = Path.Combine(malformedDir, "hub-peers.json");
+        const string malformedJson = "[{}]";
+        File.WriteAllText(malformedPeersPath, malformedJson);
+        using var malformedStore = new HubIdentityStore(malformedDir, NullLogger<HubIdentityStore>.Instance);
+        Assert.NotNull(malformedStore.HealthError);
+        Assert.Null(malformedStore.AuthenticateToken("0123456789abcdef0123456789abcdef"));
+        Assert.False(malformedStore.TryEnrollClient("test-pc").IsSuccess);
+        Assert.Equal(malformedJson, File.ReadAllText(malformedPeersPath));
+
+        // Public-only PKCS#12 (no private key) must also fail closed without overwriting hub-tls.pfx.
+        string pubOnlyDir = Path.Combine(_tempDir, "public-only-pfx");
+        Directory.CreateDirectory(pubOnlyDir);
+        string pubOnlyCertPath = Path.Combine(pubOnlyDir, "hub-tls.pfx");
+        using (var ecdsa = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+        {
+            var req = new System.Security.Cryptography.X509Certificates.CertificateRequest(
+                "CN=EtherBus-PublicOnly", ecdsa, System.Security.Cryptography.HashAlgorithmName.SHA256);
+            using var selfSigned = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+            using var pubOnlyCert = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificate(selfSigned.RawData);
+            byte[] pubOnlyPfx = pubOnlyCert.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx);
+            File.WriteAllBytes(pubOnlyCertPath, pubOnlyPfx);
+            using var pubOnlyStore = new HubIdentityStore(pubOnlyDir, NullLogger<HubIdentityStore>.Instance);
+            Assert.Throws<InvalidDataException>(() => pubOnlyStore.GetOrCreateServerCertificate());
+            Assert.NotNull(pubOnlyStore.HealthError);
+            Assert.Equal(pubOnlyPfx, File.ReadAllBytes(pubOnlyCertPath));
+        }
+    }
+
+    [Fact]
+    public async Task HubHostWorker_ReconcileStartupAsync_DisconnectsOrphanedSessionExactlyOnce()
+    {
+        string stateDir = Path.Combine(_tempDir, "startup-orphan");
+        Directory.CreateDirectory(stateDir);
+        using var identity = new HubIdentityStore(stateDir);
+        identity.SaveOwnedBusIds(["1-1.3"]);
+
+        string hubConfigPath = Path.Combine(_tempDir, "hub-startup.json");
+        File.WriteAllText(hubConfigPath, """
+            {
+              "schemaVersion": 1,
+              "role": "host",
+              "bindAddresses": ["127.0.0.1"],
+              "allowlistRules": [
+                { "id": "r1", "label": "Adapter", "hardwareId": "0403:6001" }
+              ]
+            }
+            """);
+
+        var exporter = new CountingOrphanExporter();
+        var loader = new HubConfigurationLoader(NullLogger<HubConfigurationLoader>.Instance, hubConfigPath);
+        var loaded = loader.Load();
+        Assert.True(loaded.IsSuccess, loaded.ErrorMessage);
+
+        var worker = new HubHostWorker(
+            NullLogger<HubHostWorker>.Instance,
+            NullLoggerFactory.Instance,
+            loader,
+            exporter,
+            identity);
+
+        typeof(HubHostWorker)
+            .GetField("_config", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .SetValue(worker, loaded.Value!);
+
+        await worker.ReconcileStartupAsync(CancellationToken.None);
+
+        Assert.Equal(1, exporter.DisconnectCalls);
+        var summary = Assert.Single(worker.GetDeviceSummaries());
+        Assert.Equal(nameof(KernelDeviceStatus.Reclaiming), summary.KernelStatus);
+    }
+
+    [Fact]
+    public async Task NamedPipeIpcServer_DetachAll_AttemptsRemainingPortsAfterFirstFailure()
+    {
+        string stateDir = Path.Combine(_tempDir, "detach-all-state");
+        Directory.CreateDirectory(stateDir);
+        var stateStore = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, Path.Combine(stateDir, "state.json"));
+        var detachedPorts = new List<string>();
+        const string twoPortsStdout = """
+            Port 00: <Port in Use> at Full Speed(12Mbps)
+                   Vendor : Product (1234:5678)
+                   1-1 -> usbip://192.0.2.10:3240/1-1
+            Port 01: <Port in Use> at Full Speed(12Mbps)
+                   Vendor : Product (1234:5679)
+                   1-2 -> usbip://192.0.2.10:3240/1-2
+            """;
+
+        using var backend = new UsbIpBackend(
+            NullLogger<UsbIpBackend>.Instance,
+            () => "fake-usbip",
+            (_, args, _) =>
+            {
+                if (args[0] == "port")
+                {
+                    return Task.FromResult(Result<string>.Ok(twoPortsStdout));
+                }
+
+                if (args[0] == "detach")
+                {
+                    string port = args[2];
+                    detachedPorts.Add(port);
+                    return Task.FromResult(port == "0"
+                        ? Result<string>.Fail("USBIP_ERROR", "simulated port 0 busy")
+                        : Result<string>.Ok("detached"));
+                }
+
+                return Task.FromResult(Result<string>.Ok(string.Empty));
+            });
+
+        var creds = new ControlCredentialStore(stateStore);
+        using var gamepadWorker = new Service.Gamepads.GamepadSlotWorker(
+            NullLogger<Service.Gamepads.GamepadSlotWorker>.Instance,
+            stateStore,
+            new NullVirtualGamepadBackend(),
+            new RemoteControlClient(creds));
+
+        var ipc = new NamedPipeIpcServer(
+            NullLogger<NamedPipeIpcServer>.Instance,
+            backend,
+            stateStore,
+            new LanHostDiscovery(NullLogger<LanHostDiscovery>.Instance),
+            new DriverHealthChecker(),
+            gamepadWorker);
+
+        var res = await ipc.DispatchAsync(new IpcRequest("da-1", IpcCommands.DetachAll), CancellationToken.None);
+        Assert.False(res.Ok);
+        Assert.Equal("DETACH_PARTIAL_FAILURE", res.ErrorCode);
+        Assert.Equal(["0", "1"], detachedPorts);
+        var remaining = Assert.Single(ipc.BuildSnapshot().AttachedDevices);
+        Assert.Equal(0, remaining.Port);
+    }
+
+    [Fact]
+    public async Task ReconcilerWorker_DetachesManuallyAttachedPortsOnSleepWithoutFavoritesOrSlots()
+    {
+        string stateDir = Path.Combine(_tempDir, "sleep-detach-state");
+        Directory.CreateDirectory(stateDir);
+        var stateStore = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, Path.Combine(stateDir, "state.json"));
+        var detachedPorts = new List<string>();
+        const string singlePortStdout = """
+            Port 00: <Port in Use> at Full Speed(12Mbps)
+                   Vendor : Product (1234:5678)
+                   1-1 -> usbip://192.0.2.10:3240/1-1
+            """;
+
+        using var backend = new UsbIpBackend(
+            NullLogger<UsbIpBackend>.Instance,
+            () => "fake-usbip",
+            (_, args, _) =>
+            {
+                if (args[0] == "port")
+                {
+                    return Task.FromResult(Result<string>.Ok(singlePortStdout));
+                }
+
+                if (args[0] == "detach")
+                {
+                    detachedPorts.Add(args[2]);
+                    return Task.FromResult(Result<string>.Ok("detached"));
+                }
+
+                return Task.FromResult(Result<string>.Ok(string.Empty));
+            });
+
+        var creds = new ControlCredentialStore(stateStore);
+        using var gamepadWorker = new Service.Gamepads.GamepadSlotWorker(
+            NullLogger<Service.Gamepads.GamepadSlotWorker>.Instance,
+            stateStore,
+            new NullVirtualGamepadBackend(),
+            new RemoteControlClient(creds));
+
+        var ipc = new NamedPipeIpcServer(
+            NullLogger<NamedPipeIpcServer>.Instance,
+            backend,
+            stateStore,
+            new LanHostDiscovery(NullLogger<LanHostDiscovery>.Instance),
+            new DriverHealthChecker(),
+            gamepadWorker);
+
+        ipc.SetPowerSuspended(true);
+        var reconciler = new ReconcilerWorker(NullLogger<ReconcilerWorker>.Instance, ipc, backend);
+        await reconciler.ReconcileOnceAsync(CancellationToken.None);
+
+        Assert.Equal(["0"], detachedPorts);
+    }
+
+    private sealed class CountingOrphanExporter : IUsbHostExporter
+    {
+        public int DisconnectCalls { get; private set; }
+        public bool IsHostDriverAvailable(out string diagnosticMessage) { diagnosticMessage = "ok"; return true; }
+        public IReadOnlyList<PhysicalUsbDevice> EnumeratePhysicalDevices() =>
+        [
+            new PhysicalUsbDevice(
+                BusId: "1-1.3",
+                CanonicalSysfsPath: "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.3",
+                ControllerPath: "/sys/devices/pci0000:00/0000:00:14.0",
+                PortChain: "1.3",
+                VendorId: "0403",
+                ProductId: "6001",
+                SerialNumber: null,
+                DeviceClass: 0x00,
+                InterfaceClasses: [0xFF],
+                Description: "FTDI Adapter")
+        ];
+        public IReadOnlyList<string> ReadKernelMatchBusIds() => ["1-1.3"];
+        public Result<LinuxUsbIpKernelStatus> ReadKernelDeviceStatus(string busId) => Result<LinuxUsbIpKernelStatus>.Ok(LinuxUsbIpKernelStatus.Used);
+        public Result<UsbIpDeviceWireDescriptor> ReadWireDescriptor(string busId) => Result<UsbIpDeviceWireDescriptor>.Fail("NONE", "none");
+        public Result<bool> BindDevice(string busId) => Result<bool>.Ok(true);
+        public Result<bool> UnbindDevice(string busId) => Result<bool>.Ok(true);
+        public Result<bool> RemoveMatchBusId(string busId) => Result<bool>.Ok(true);
+        public Result<bool> HandoffSocketToKernel(string busId, Socket acceptedSocket) => Result<bool>.Ok(true);
+        public Result<bool> RequestKernelDisconnect(string busId)
+        {
+            DisconnectCalls++;
+            return Result<bool>.Ok(true);
+        }
+    }
+
     private static async Task WaitUntilAsync(Func<bool> predicate, CancellationToken ct)
     {
         while (!predicate())

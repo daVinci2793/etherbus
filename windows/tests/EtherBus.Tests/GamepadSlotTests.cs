@@ -883,6 +883,46 @@ public class GamepadSlotTests
             GamepadSlotRouter.ComputeSlotSyncHash("192.0.2.50", 3245, key, [withoutName]));
     }
 
+    [Fact]
+    public async Task LinuxUinputBackend_PushStateAsync_EmitsAll20EventsInSingleBatch()
+    {
+        int batchCalls = 0;
+        LinuxUinputBackend.InputEvent[]? captured = null;
+        await using var backend = new LinuxUinputBackend(
+            NullLogger<LinuxUinputBackend>.Instance,
+            (_, events) =>
+            {
+                batchCalls++;
+                captured = events.ToArray();
+            });
+        backend.RegisterMountedDevice(1, new LinuxUinputBackend.UinputDeviceHandle(42, _ => true));
+
+        var state = new GamepadInputState(
+            Buttons: 0x0001 | 0x1000, // A + D-Pad Up
+            LeftTrigger: 120,
+            RightTrigger: 255,
+            LeftStickX: 1234,
+            LeftStickY: 5000,
+            RightStickX: -4321,
+            RightStickY: -32768);
+
+        await backend.PushStateAsync(1, state, CancellationToken.None);
+
+        Assert.Equal(1, batchCalls);
+        Assert.NotNull(captured);
+        Assert.Equal(20, captured.Length);
+        Assert.Equal(1, captured[0].Value); // BTN_SOUTH (A) pressed
+        Assert.Equal(0, captured[11].Value); // ABS_HAT0X neutral
+        Assert.Equal(-1, captured[12].Value); // ABS_HAT0Y up
+        Assert.Equal(1234, captured[13].Value); // ABS_X
+        Assert.Equal(-5000, captured[14].Value); // ABS_Y inverted
+        Assert.Equal(120, captured[15].Value); // ABS_Z (LT)
+        Assert.Equal(-4321, captured[16].Value); // ABS_RX
+        Assert.Equal(32767, captured[17].Value); // ABS_RY clamped inversion of -32768
+        Assert.Equal(255, captured[18].Value); // ABS_RZ (RT)
+        Assert.Equal((ushort)0x00, captured[19].Type); // EV_SYN
+    }
+
     private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider
     {
         private long _timestampMs;
