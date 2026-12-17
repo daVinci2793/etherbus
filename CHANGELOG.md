@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.3.2](https://github.com/daVinci2793/etherbus/compare/v2.3.1...v2.3.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* harden Linux Hub listeners/identity, Android JNI/discovery, and service hot paths ([#24](https://github.com/daVinci2793/etherbus/issues/24)) ([dcc0575](https://github.com/daVinci2793/etherbus/commit/dcc05758ea0b984e3dead46797cf6b688b778790))
+
+
+### Documentation
+
+* **readme:** overhaul README with quickstart, PCB topology schematic, and sanitized screenshots ([#22](https://github.com/daVinci2793/etherbus/issues/22)) ([14a1fa6](https://github.com/daVinci2793/etherbus/commit/14a1fa6fe6447524e6eb678e2f9b1ec6ccf37cfe))
+
 ## [2.3.1](https://github.com/daVinci2793/etherbus/compare/v2.3.0...v2.3.1) (2026-12-17)
 
 
