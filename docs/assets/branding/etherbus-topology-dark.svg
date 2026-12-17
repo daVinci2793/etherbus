@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 336" width="960" height="336" role="img" aria-label="EtherBus Protocol Topology Schematic: Android TV and Linux Hosts to Windows 11 and Linux Clients">
+  <!-- Outer board canvas matching etherbus-banner-dark.svg -->
+  <rect width="960" height="336" rx="14" fill="#070C18"/>
+  <rect x="1" y="1" width="958" height="334" rx="13" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Subtle transit plane between vertical datum rails -->
+  <rect x="308" y="44" width="344" height="254" fill="#0C1426"/>
+
+  <!-- Faint PCB drafting hairlines & subtle corner trace echoes matching banner motif -->
+  <g stroke="#1E293B" stroke-width="1" fill="none">
+    <line x1="0" y1="44" x2="960" y2="44"/>
+    <line x1="0" y1="298" x2="960" y2="298"/>
+    <line x1="308" y1="44" x2="308" y2="298"/>
+    <line x1="652" y1="44" x2="652" y2="298"/>
+
+    <!-- Subtle board-edge scale ticks on transit rails -->
+    <line x1="304" y1="96" x2="312" y2="96" opacity="0.5"/>
+    <line x1="304" y1="190" x2="312" y2="190" opacity="0.5"/>
+    <line x1="304" y1="262" x2="312" y2="262" opacity="0.5"/>
+    <line x1="648" y1="96" x2="656" y2="96" opacity="0.5"/>
+    <line x1="648" y1="190" x2="656" y2="190" opacity="0.5"/>
+    <line x1="648" y1="262" x2="656" y2="262" opacity="0.5"/>
+
+    <!-- Subtle decorative corner PCB reference traces (low contrast, non-competing) -->
+    <path d="M 920 44 L 938 62 H 960" opacity="0.45"/>
+    <path d="M 0 278 H 14 L 28 292 V 298" opacity="0.45"/>
+  </g>
+
+  <!-- Precision registration crosshairs & fiducial rings at transit datum corners -->
+  <g stroke="#60A5FA" stroke-width="1" fill="none" opacity="0.6">
+    <path d="M 303 44 H 313 M 308 39 V 49"/>
+    <path d="M 647 44 H 657 M 652 39 V 49"/>
+    <path d="M 303 298 H 313 M 308 293 V 303"/>
+    <path d="M 647 298 H 657 M 652 293 V 303"/>
+  </g>
+
+  <!-- Header datum bar -->
+  <text x="28" y="28" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="2">01 · USB/IP HOST</text>
+  <text x="480" y="28" text-anchor="middle" fill="#94A3B8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="1.8">PRIVATE LAN  /  WIREGUARD  /  TAILSCALE</text>
+  <text x="932" y="28" text-anchor="end" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5" font-weight="600" letter-spacing="2">02 · USB/IP CLIENT</text>
+
+  <!-- ==================== LEFT COLUMN: USB/IP HOST (x=28..258) ==================== -->
+  <!-- Host A: Linux / Raspberry Pi -->
+  <line x1="28" y1="68" x2="258" y2="68" stroke="#334155" stroke-width="1.2"/>
+  <text x="28" y="90" fill="#F8FAFC" font-family="'Space Grotesk', 'Segoe UI', system-ui, sans-serif" font-size="15.5" font-weight="700">Linux / Raspberry Pi</text>
+  <text x="28" y="109" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5">usbip-host · netlink hotplug</text>
+  <text x="28" y="126" fill="#94A3B8" font-family="'Segoe UI', system-ui, sans-serif" font-size="11.5">Wheels, serial, audio, raw USB</text>
+
+  <!-- Host B: Android TV / NVIDIA Shield -->
+  <line x1="28" y1="150" x2="258" y2="150" stroke="#3B82F6" stroke-width="1.4"/>
+  <text x="28" y="172" fill="#F8FAFC" font-family="'Space Grotesk', 'Segoe UI', system-ui, sans-serif" font-size="15.5" font-weight="700">Android TV / Shield</text>
+  <text x="28" y="191" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5">usbfs JNI · UsbManager XInput</text>
+  <text x="28" y="208" fill="#94A3B8" font-family="'Segoe UI', system-ui, sans-serif" font-size="11.5">Raw USB + UDP gamepad producer</text>
+
+  <!-- Host Control Anchor -->
+  <line x1="28" y1="240" x2="258" y2="240" stroke="#334155" stroke-width="1"/>
+  <text x="28" y="261" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5">Control server (both hosts)</text>
+  <text x="28" y="278" fill="#94A3B8" font-family="'Segoe UI', system-ui, sans-serif" font-size="11.5">6-digit pairing · pinned TLS cert</text>
+
+  <!-- ==================== RIGHT COLUMN: USB/IP CLIENT (x=706..932) ==================== -->
+  <!-- Client 1: Native OS USB Drivers -->
+  <line x1="706" y1="68" x2="932" y2="68" stroke="#334155" stroke-width="1.2"/>
+  <text x="706" y="90" fill="#F8FAFC" font-family="'Space Grotesk', 'Segoe UI', system-ui, sans-serif" font-size="15.5" font-weight="700">Native OS USB Drivers</text>
+  <text x="706" y="109" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5">usbip-win2 · vhci_hcd</text>
+  <text x="706" y="126" fill="#94A3B8" font-family="'Segoe UI', system-ui, sans-serif" font-size="11.5">Windows 11 and Linux clients</text>
+
+  <!-- Client 2: Persistent Virtual Gamepads -->
+  <line x1="706" y1="150" x2="932" y2="150" stroke="#3B82F6" stroke-width="1.4"/>
+  <text x="706" y="172" fill="#F8FAFC" font-family="'Space Grotesk', 'Segoe UI', system-ui, sans-serif" font-size="15.5" font-weight="700">Virtual Gamepads (P1-P4)</text>
+  <text x="706" y="191" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5">HIDMaestro UMDF2 · /dev/uinput</text>
+  <text x="706" y="208" fill="#94A3B8" font-family="'Segoe UI', system-ui, sans-serif" font-size="11.5">Mounted across sleep &amp; wake</text>
+
+  <!-- Client 3: Service & UI -->
+  <line x1="706" y1="240" x2="932" y2="240" stroke="#334155" stroke-width="1"/>
+  <text x="706" y="261" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11.5">EtherBus.Service + UI / CLI</text>
+  <text x="706" y="278" fill="#94A3B8" font-family="'Segoe UI', system-ui, sans-serif" font-size="11.5">Session 0 / systemd · asInvoker UI</text>
+
+  <!-- ==================== COPPER SIGNAL BUS TRACES (100% FLUSH, ZERO GAPS) ==================== -->
+
+  <!-- BUS 1: TCP 3240 USB/IP DATA (y=96, continuous neutral bus + exact 45-degree PCB splice from Android TV) -->
+  <g stroke="#CBD5E1" stroke-width="1.8" fill="none" stroke-linecap="butt" stroke-linejoin="round">
+    <!-- Unbroken primary horizontal bus from left pad rim (278) to right pad rim (682) -->
+    <line x1="278" y1="96" x2="682" y2="96"/>
+    <!-- Exact 45° PCB miter splice from Android TV USB/IP pad (278,162) into main bus at (308,96): dx=dy=12 at both bends -->
+    <path d="M 278 162 H 284 L 296 150 V 108 L 308 96"/>
+  </g>
+  <!-- Solder junction via at splice point (308,96) -->
+  <circle cx="308" cy="96" r="2.8" fill="#CBD5E1"/>
+  <!-- Aligned inline directional arrowheads on x=326 and x=634 datums -->
+  <polygon points="326,96 335,91.8 335,100.2" fill="#CBD5E1"/>
+  <polygon points="634,96 625,91.8 625,100.2" fill="#CBD5E1"/>
+  <!-- Uniform r=4 hollow copper terminal pads -->
+  <circle cx="274" cy="96" r="4" fill="#070C18" stroke="#CBD5E1" stroke-width="1.8"/>
+  <circle cx="274" cy="162" r="4" fill="#070C18" stroke="#CBD5E1" stroke-width="1.8"/>
+  <circle cx="686" cy="96" r="4" fill="#070C18" stroke="#CBD5E1" stroke-width="1.8"/>
+  <!-- Inline Bus 1 labels -->
+  <text x="480" y="80" text-anchor="middle" fill="#F8FAFC" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="700">TCP 3240 · USB/IP DATA</text>
+  <text x="480" y="116" text-anchor="middle" fill="#94A3B8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11">plaintext · unpaired import on LAN/VPN</text>
+
+  <!-- BUS 2: UDP 3245 PERSISTENT GAMEPADS (Signature Cobalt differential pair: y=182 input ->, y=198 <- rumble) -->
+  <!-- Forward input trace (unbroken from left pad rim 278 to right pad rim 682) -->
+  <line x1="278" y1="182" x2="682" y2="182" stroke="#3B82F6" stroke-width="2.2"/>
+  <!-- Reverse rumble trace (unbroken dashed from right pad rim 682 to left pad rim 278) -->
+  <line x1="278" y1="198" x2="682" y2="198" stroke="#60A5FA" stroke-width="1.6" stroke-dasharray="5 3.5"/>
+  <!-- Aligned inline directional arrowheads locked to x=634 (input ->) and x=326 (<- rumble) -->
+  <polygon points="634,182 624,177.2 624,186.8" fill="#3B82F6"/>
+  <polygon points="326,198 335,193.8 335,202.2" fill="#60A5FA"/>
+  <!-- Uniform r=4 hollow cobalt pads -->
+  <circle cx="274" cy="182" r="4" fill="#070C18" stroke="#3B82F6" stroke-width="1.8"/>
+  <circle cx="686" cy="182" r="4" fill="#070C18" stroke="#3B82F6" stroke-width="1.8"/>
+  <circle cx="274" cy="198" r="4" fill="#070C18" stroke="#60A5FA" stroke-width="1.6"/>
+  <circle cx="686" cy="198" r="4" fill="#070C18" stroke="#60A5FA" stroke-width="1.6"/>
+  <!-- Inline Bus 2 labels -->
+  <text x="480" y="166" text-anchor="middle" fill="#60A5FA" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="12.5" font-weight="700">UDP 3245 · INPUT &#x2192; · &#x2190; RUMBLE</text>
+  <text x="480" y="218" text-anchor="middle" fill="#CBD5E1" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11">HMAC-SHA256 authenticated · Android TV producer</text>
+
+  <!-- BUS 3: TCP 3246 PINNED TLS CONTROL (y=262, unbroken dashed rail flush into both pads) -->
+  <line x1="278" y1="262" x2="682" y2="262" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6 4"/>
+  <!-- Aligned inline directional arrowheads locked to x=326 and x=634 -->
+  <polygon points="326,262 335,257.8 335,266.2" fill="#94A3B8"/>
+  <polygon points="634,262 625,257.8 625,266.2" fill="#94A3B8"/>
+  <!-- Uniform r=4 hollow neutral pads -->
+  <circle cx="274" cy="262" r="4" fill="#070C18" stroke="#94A3B8" stroke-width="1.8"/>
+  <circle cx="686" cy="262" r="4" fill="#070C18" stroke="#94A3B8" stroke-width="1.8"/>
+  <!-- Inline Bus 3 labels -->
+  <text x="480" y="246" text-anchor="middle" fill="#E2E8F0" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="12" font-weight="700">TCP 3246 · PINNED TLS 1.2 / 1.3 CONTROL</text>
+  <text x="480" y="282" text-anchor="middle" fill="#94A3B8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11">pairing · leases · policy · remote metrics</text>
+
+  <!-- Footer datum -->
+  <text x="28" y="321" fill="#94A3B8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11">LAN discovery (Android): TCP/UDP 3241 (plaintext, read-only)</text>
+  <text x="932" y="321" text-anchor="end" fill="#94A3B8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="11">Linux roles: client | host | both</text>
+</svg>
