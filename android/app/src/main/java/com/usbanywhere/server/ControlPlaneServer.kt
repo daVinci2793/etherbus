@@ -77,6 +77,33 @@ internal fun openBoundServerSocket(port: Int, bindAddr: InetAddress?): ServerSoc
 }
 
 /**
+ * Opens a UDP listening socket on [port]. Uses wildcard binding when [bindAddr] is null so LAN
+ * broadcast discovery probes arrive; fails closed on explicit [bindAddr] so discovery replies never
+ * leak onto unintended interfaces.
+ */
+internal fun openBoundDatagramSocket(port: Int, bindAddr: InetAddress?): DatagramSocket {
+    val socket = DatagramSocket(null)
+    try {
+        socket.reuseAddress = true
+        if (bindAddr == null) {
+            socket.bind(InetSocketAddress(port))
+        } else {
+            socket.bind(InetSocketAddress(bindAddr, port))
+        }
+        return socket
+    } catch (e: IOException) {
+        runCatching { socket.close() }
+        if (bindAddr != null) {
+            throw IOException(
+                "Failed to bind UDP discovery to ${bindAddr.hostAddress}:$port (${e.message})",
+                e,
+            )
+        }
+        throw e
+    }
+}
+
+/**
  * Handles the EtherBus discovery and control plane:
  * - UDP 3241 LAN discovery probe responder
  * - TCP 3241 read-only control responder (LIST, STATUS)
@@ -94,9 +121,13 @@ internal class ControlPlaneServer(
         private const val TAG = "ControlPlaneServer"
         const val DISCOVERY_PORT = AppPreferences.RESERVED_DISCOVERY_PORT
         private const val MAX_TCP_CONTROL_CLIENTS = 32
-        private const val PROBE_MESSAGE = "USBANYWHERE_DISCOVERY_PROBE"
+        internal const val PROBE_MESSAGE = "USBANYWHERE_DISCOVERY_PROBE"
+        internal const val LEGACY_PROBE_MESSAGE = "USBANYWHERE_DISCOVER"
         private val HW_ID_UPPER_REGEX = Regex("^[0-9A-F]{4}:[0-9A-F]{4}$")
         private val HW_ID_LOWER_REGEX = Regex("[0-9a-f]{4}:[0-9a-f]{4}")
+
+        internal fun isValidDiscoveryProbe(message: String): Boolean =
+            message == PROBE_MESSAGE || message == LEGACY_PROBE_MESSAGE
 
         /**
          * Mutating control commands are limited to loopback, link-local, RFC1918 and CGNAT
@@ -140,7 +171,7 @@ internal class ControlPlaneServer(
             currentResources = resources
             lastTlsError = null
         }
-        startUdpResponder(resources)
+        startUdpResponder(resources, bindAddress)
         tcpControlJob?.cancel()
         tlsControlJob?.cancel()
         tcpControlJob = launchControlListener(resources, bindAddress, secure = false)
@@ -179,12 +210,12 @@ internal class ControlPlaneServer(
             gamepadStreamManager.releaseController(id)
         }
 
-    private fun startUdpResponder(resources: CloseableResources) {
+    private fun startUdpResponder(resources: CloseableResources, bindAddress: InetAddress?) {
         udpResponderJob?.cancel()
         udpResponderJob = scope.launch {
             var ownedSocket: DatagramSocket? = null
             try {
-                val socket = DatagramSocket(DISCOVERY_PORT)
+                val socket = openBoundDatagramSocket(DISCOVERY_PORT, bindAddress)
                 ownedSocket = socket
                 if (!resources.add(socket)) return@launch
                 if (currentResources !== resources) return@launch
@@ -200,7 +231,7 @@ internal class ControlPlaneServer(
                         packet.length = buffer.size
                         socket.receive(packet)
                         val receivedStr = String(packet.data, 0, packet.length).trim()
-                        if (receivedStr == PROBE_MESSAGE) {
+                        if (isValidDiscoveryProbe(receivedStr)) {
                             val replyPacket =
                                 DatagramPacket(
                                     responseBytes,

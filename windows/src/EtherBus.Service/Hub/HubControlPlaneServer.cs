@@ -38,9 +38,11 @@ public sealed class HubControlPlaneServer(
     TimeProvider? timeProvider = null,
     int port = HubControlPlaneServer.ControlPort,
     EtherBusTelemetry? telemetry = null,
-    Func<RemoteHostMetricsSummary>? getMetricsSummary = null)
+    Func<RemoteHostMetricsSummary>? getMetricsSummary = null,
+    int maxConcurrentClients = HubControlPlaneServer.DefaultMaxConcurrentClients)
 {
     public const int ControlPort = RemoteControlClient.TlsPort;
+    public const int DefaultMaxConcurrentClients = 32;
     private const int MaxLineBytes = 8192;
 
     private static readonly JsonSerializerOptions MetricsJsonOptions = new()
@@ -55,8 +57,10 @@ public sealed class HubControlPlaneServer(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly Lock _pairingGate = new();
     private readonly int _port = port;
+    private readonly int _maxConcurrentClients = Math.Max(1, maxConcurrentClients);
     private readonly EtherBusTelemetry? _telemetry = telemetry;
     private readonly Func<RemoteHostMetricsSummary>? _getMetricsSummary = getMetricsSummary;
+    private readonly LogRateLimiter _capLogLimiter = new();
     private HubPairingCode? _activePairingCode;
 
     public int BoundPort { get; private set; }
@@ -106,7 +110,26 @@ public sealed class HubControlPlaneServer(
                 return;
             }
 
-            await Task.WhenAll(listeners.Select(l => AcceptLoopAsync(l, ct))).ConfigureAwait(false);
+            using var clientPermits = new SemaphoreSlim(_maxConcurrentClients, _maxConcurrentClients);
+            var tasksGate = new Lock();
+            var activeClients = new HashSet<Task>();
+            try
+            {
+                await Task.WhenAll(listeners.Select(l => AcceptLoopAsync(l, clientPermits, tasksGate, activeClients, ct))).ConfigureAwait(false);
+            }
+            finally
+            {
+                Task[] pending;
+                lock (tasksGate)
+                {
+                    pending = [.. activeClients];
+                }
+
+                if (pending.Length > 0)
+                {
+                    await Task.WhenAll(pending).ConfigureAwait(false);
+                }
+            }
         }
         finally
         {
@@ -117,7 +140,12 @@ public sealed class HubControlPlaneServer(
         }
     }
 
-    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
+    private async Task AcceptLoopAsync(
+        TcpListener listener,
+        SemaphoreSlim clientPermits,
+        Lock tasksGate,
+        HashSet<Task> activeClients,
+        CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -125,7 +153,35 @@ public sealed class HubControlPlaneServer(
             try
             {
                 client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
-                _ = HandleClientAsync(client, ct);
+                if (!clientPermits.Wait(0))
+                {
+                    string remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
+                    client.Dispose();
+                    if (_capLogLimiter.TryAcquire("cap", GetMonotonicMs(), out long suppressed))
+                    {
+                        EtherBusLog.HubControlClientCapReached(_logger, remoteIp, _maxConcurrentClients, suppressed);
+                    }
+                    continue;
+                }
+
+                var clientTask = HandleClientWithPermitAsync(client, clientPermits, ct);
+                lock (tasksGate)
+                {
+                    activeClients.Add(clientTask);
+                }
+                _ = clientTask.ContinueWith(
+                    static (completed, state) =>
+                    {
+                        var (gate, set) = ((Lock, HashSet<Task>))state!;
+                        lock (gate)
+                        {
+                            set.Remove(completed);
+                        }
+                    },
+                    (tasksGate, activeClients),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -138,6 +194,29 @@ public sealed class HubControlPlaneServer(
                 EtherBusLog.HubControlPlaneAcceptError(_logger, ex);
                 await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
             }
+        }
+    }
+
+    private async Task HandleClientWithPermitAsync(
+        TcpClient client,
+        SemaphoreSlim clientPermits,
+        CancellationToken ct)
+    {
+        try
+        {
+            await HandleClientAsync(client, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Normal shutdown
+        }
+        catch (Exception ex)
+        {
+            EtherBusLog.HubControlPlaneAcceptError(_logger, ex);
+        }
+        finally
+        {
+            clientPermits.Release();
         }
     }
 
@@ -255,7 +334,15 @@ public sealed class HubControlPlaneServer(
 
         if (string.Equals(trimmed, "UNPAIR", StringComparison.Ordinal))
         {
-            _identityStore.RevokeClient(authenticatedClient.ClientId);
+            var revoked = _identityStore.TryRevokeClient(authenticatedClient.ClientId);
+            if (!revoked.IsSuccess)
+            {
+                _telemetry?.RecordControlTlsRequest("inbound", "error");
+                span?.SetTag("etherbus.outcome", "error");
+                span?.SetStatus(ActivityStatusCode.Error, revoked.ErrorCode);
+                return JsonSerializer.Serialize(new { status = "ERROR", message = revoked.ErrorMessage });
+            }
+
             _telemetry?.RecordControlTlsRequest("inbound", "ok");
             span?.SetTag("etherbus.outcome", "ok");
             EtherBusLog.HubControlPeerUnpaired(_logger, authenticatedClient.Name, authenticatedClient.ClientId, remoteIp);
@@ -353,7 +440,13 @@ public sealed class HubControlPlaneServer(
                 });
             }
 
-            var (client, token) = _identityStore.EnrollClient(name);
+            var enrolled = _identityStore.TryEnrollClient(name);
+            if (!enrolled.IsSuccess)
+            {
+                return JsonSerializer.Serialize(new { status = "ERROR", message = enrolled.ErrorMessage });
+            }
+
+            var (client, token) = enrolled.Value;
             EtherBusLog.HubControlPeerPaired(_logger, client.Name, client.ClientId, remoteIp);
             return JsonSerializer.Serialize(new
             {

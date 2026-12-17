@@ -113,14 +113,17 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 2029, Level = LogLevel.Information, Message = "Paired new hub control client '{Name}' ({ClientId}) from {RemoteIp}.")]
     public static partial void HubControlPeerPaired(ILogger logger, string name, string clientId, string remoteIp);
 
-    [LoggerMessage(EventId = 2030, Level = LogLevel.Warning, Message = "Could not load existing hub TLS certificate; regenerating.")]
+    [LoggerMessage(EventId = 2030, Level = LogLevel.Error, Message = "Could not load existing hub TLS certificate; refusing to regenerate and overwrite.")]
     public static partial void HubCertLoadFailed(ILogger logger, Exception ex);
 
-    [LoggerMessage(EventId = 2031, Level = LogLevel.Warning, Message = "Could not parse existing hub peers file at {Path}.")]
+    [LoggerMessage(EventId = 2031, Level = LogLevel.Error, Message = "Could not parse existing hub peers file at {Path}; refusing to overwrite.")]
     public static partial void HubPeersParseFailed(ILogger logger, Exception ex, string path);
 
     [LoggerMessage(EventId = 2032, Level = LogLevel.Information, Message = "Administrator revoked hub control peer {ClientId}.")]
     public static partial void HubPeerRevokedByAdmin(ILogger logger, string clientId);
+
+    [LoggerMessage(EventId = 2033, Level = LogLevel.Warning, Message = "Rejected hub control connection from {RemoteIp}: concurrent client cap ({Max}) reached (suppressed {Suppressed}).")]
+    public static partial void HubControlClientCapReached(ILogger logger, string remoteIp, int max, long suppressed);
 
     // =========================================================================
     // 3000..3999: USB/IP client attach/detach, reconciler, LAN discovery
@@ -295,6 +298,12 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 4057, Level = LogLevel.Information, Message = "Handed USB/IP device '{BusId}' to kernel usbip-host for {RemoteIp}.")]
     public static partial void UsbIpImportHandedOff(ILogger logger, string busId, string remoteIp);
 
+    [LoggerMessage(EventId = 4058, Level = LogLevel.Warning, Message = "Rejected USB/IP connection from {RemoteIp}: concurrent client cap ({Max}) reached (suppressed {Suppressed}).")]
+    public static partial void UsbIpClientCapReached(ILogger logger, string remoteIp, int max, long suppressed);
+
+    [LoggerMessage(EventId = 4059, Level = LogLevel.Error, Message = "Hub host role refused to start due to corrupted identity state: {Error}")]
+    public static partial void HubHostRefusedCorruptIdentity(ILogger logger, string error);
+
     [LoggerMessage(EventId = 4060, Level = LogLevel.Warning, Message = "Could not open AF_NETLINK uevent socket (errno={Errno}); falling back to periodic sysfs polling.")]
     public static partial void NetlinkSocketOpenFailed(ILogger logger, int errno);
 
@@ -346,6 +355,9 @@ internal static partial class EtherBusLog
 
     [LoggerMessage(EventId = 5007, Level = LogLevel.Warning, Message = "Gamepad slot {Slot} exceeded dead-man timeout; neutralizing inputs and rumble.")]
     public static partial void GamepadDeadManTimeout(ILogger logger, int slot);
+
+    [LoggerMessage(EventId = 5008, Level = LogLevel.Warning, Message = "Unexpected error syncing gamepad lease to {Host}.")]
+    public static partial void GamepadLeaseSyncException(ILogger logger, Exception ex, string host);
 
     [LoggerMessage(EventId = 5010, Level = LogLevel.Warning, Message = "External XInput controller occupies OS slot {Expected}; mounting EtherBus slot {Slot} at next available OS slot {Actual}.")]
     public static partial void HidMaestroSlotConflict(ILogger logger, int expected, int slot, int actual);

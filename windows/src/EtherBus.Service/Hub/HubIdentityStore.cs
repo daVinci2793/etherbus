@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using EtherBus.Core;
 using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
@@ -20,6 +21,7 @@ public sealed record HubPairedClientSummary(
 /// <summary>
 /// Persists the hub's self-signed TLS 1.3 identity certificate and paired 32-hex client token hashes
 /// strictly inside `$STATE_DIRECTORY` (`/var/lib/etherbus/`, mode 0600), never under `/etc/etherbus/`.
+/// Fails closed if existing certificate or peer state files are corrupted instead of silently overwriting them.
 /// </summary>
 public sealed class HubIdentityStore : IDisposable
 {
@@ -30,12 +32,25 @@ public sealed class HubIdentityStore : IDisposable
     private readonly ILogger<HubIdentityStore>? _logger;
     private X509Certificate2? _certificate;
     private List<HubPairedClient> _clients = [];
+    private string? _certLoadError;
+    private string? _peersLoadError;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true
     };
+
+    public string? HealthError
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _certLoadError ?? _peersLoadError;
+            }
+        }
+    }
 
     public HubIdentityStore(string stateDirectory, ILogger<HubIdentityStore>? logger = null)
     {
@@ -61,15 +76,34 @@ public sealed class HubIdentityStore : IDisposable
                 try
                 {
                     byte[] pfxBytes = File.ReadAllBytes(_certPath);
-                    _certificate = X509CertificateLoader.LoadPkcs12(pfxBytes, password: null);
+                    var loadedCert = X509CertificateLoader.LoadPkcs12(pfxBytes, password: null);
+                    try
+                    {
+                        using var ecdsaKey = loadedCert.GetECDsaPrivateKey();
+                        using var rsaKey = loadedCert.GetRSAPrivateKey();
+                        if (!loadedCert.HasPrivateKey || (ecdsaKey is null && rsaKey is null))
+                        {
+                            throw new InvalidDataException("Hub TLS certificate PKCS#12 file does not contain a usable server private key.");
+                        }
+                    }
+                    catch
+                    {
+                        loadedCert.Dispose();
+                        throw;
+                    }
+
+                    _certificate = loadedCert;
+                    _certLoadError = null;
                     return _certificate;
                 }
                 catch (Exception ex)
                 {
+                    _certLoadError = $"Existing hub TLS certificate '{_certPath}' could not be loaded: {ex.Message}";
                     if (_logger is not null)
                     {
                         EtherBusLog.HubCertLoadFailed(_logger, ex);
                     }
+                    throw new InvalidDataException(_certLoadError, ex);
                 }
             }
 
@@ -83,8 +117,9 @@ public sealed class HubIdentityStore : IDisposable
             var now = DateTimeOffset.UtcNow;
             using var ephemeral = req.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(10));
             byte[] exported = ephemeral.Export(X509ContentType.Pfx);
-            PrivateStateFile.WriteAtomic(_certPath, exported, overwrite: true);
+            PrivateStateFile.WriteAtomic(_certPath, exported, overwrite: false);
             _certificate = X509CertificateLoader.LoadPkcs12(exported, password: null);
+            _certLoadError = null;
             return _certificate;
         }
     }
@@ -95,7 +130,7 @@ public sealed class HubIdentityStore : IDisposable
         return Convert.ToHexStringLower(SHA256.HashData(cert.RawData));
     }
 
-    public (HubPairedClientSummary Client, string PlaintextToken) EnrollClient(string clientName)
+    public Result<(HubPairedClientSummary Client, string PlaintextToken)> TryEnrollClient(string clientName)
     {
         string safeName = string.IsNullOrWhiteSpace(clientName) ? "EtherBus-Client" : clientName.Trim();
         if (safeName.Length > 64)
@@ -109,11 +144,28 @@ public sealed class HubIdentityStore : IDisposable
 
         lock (_gate)
         {
+            if (_peersLoadError is not null)
+            {
+                return Result<(HubPairedClientSummary, string)>.Fail("PEERS_STATE_CORRUPT", _peersLoadError);
+            }
+
             _clients.Add(record);
             SavePeersLocked();
         }
 
-        return (new HubPairedClientSummary(record.ClientId, record.Name, record.PairedAtUtc), token);
+        return Result<(HubPairedClientSummary, string)>.Ok(
+            (new HubPairedClientSummary(record.ClientId, record.Name, record.PairedAtUtc), token));
+    }
+
+    public (HubPairedClientSummary Client, string PlaintextToken) EnrollClient(string clientName)
+    {
+        var result = TryEnrollClient(clientName);
+        if (!result.IsSuccess)
+        {
+            throw new InvalidOperationException(result.ErrorMessage);
+        }
+
+        return result.Value;
     }
 
     public HubPairedClientSummary? AuthenticateToken(string? candidateToken)
@@ -126,6 +178,11 @@ public sealed class HubIdentityStore : IDisposable
         byte[] candidateHashBytes = Encoding.ASCII.GetBytes(HashToken(candidateToken));
         lock (_gate)
         {
+            if (_peersLoadError is not null)
+            {
+                return null;
+            }
+
             foreach (var client in _clients)
             {
                 byte[] expectedBytes = Encoding.ASCII.GetBytes(client.TokenHash);
@@ -148,19 +205,27 @@ public sealed class HubIdentityStore : IDisposable
         }
     }
 
-    public bool RevokeClient(string clientId)
+    public Result<bool> TryRevokeClient(string clientId)
     {
         lock (_gate)
         {
+            if (_peersLoadError is not null)
+            {
+                return Result<bool>.Fail("PEERS_STATE_CORRUPT", _peersLoadError);
+            }
+
             int removed = _clients.RemoveAll(c => string.Equals(c.ClientId, clientId, StringComparison.OrdinalIgnoreCase));
             if (removed > 0)
             {
                 SavePeersLocked();
-                return true;
+                return Result<bool>.Ok(true);
             }
-            return false;
+
+            return Result<bool>.Fail("PEER_NOT_FOUND", $"Paired client '{clientId}' was not found.");
         }
     }
+
+    public bool RevokeClient(string clientId) => TryRevokeClient(clientId).IsSuccess;
 
     public HashSet<string> LoadOwnedBusIds()
     {
@@ -203,19 +268,49 @@ public sealed class HubIdentityStore : IDisposable
 
         try
         {
-            var loaded = JsonSerializer.Deserialize<List<HubPairedClient>>(File.ReadAllText(_peersPath), JsonOptions);
-            if (loaded is not null)
+            var loaded = JsonSerializer.Deserialize<List<HubPairedClient>>(File.ReadAllText(_peersPath), JsonOptions)
+                ?? throw new InvalidDataException("Hub peers file contained null JSON.");
+            foreach (var client in loaded)
             {
-                _clients = loaded;
+                if (client is null ||
+                    string.IsNullOrWhiteSpace(client.ClientId) ||
+                    client.Name is null ||
+                    !IsValidSha256Hex(client.TokenHash))
+                {
+                    throw new InvalidDataException("Hub peers file contained a null or malformed peer entry.");
+                }
             }
+            _clients = loaded;
+            _peersLoadError = null;
         }
         catch (Exception ex)
         {
+            _peersLoadError = $"Existing hub peers file '{_peersPath}' could not be loaded: {ex.Message}";
+            _clients = [];
             if (_logger is not null)
             {
                 EtherBusLog.HubPeersParseFailed(_logger, ex, _peersPath);
             }
         }
+    }
+
+    private static bool IsValidSha256Hex(string? value)
+    {
+        if (value is null || value.Length != 64)
+        {
+            return false;
+        }
+
+        foreach (char c in value)
+        {
+            bool isHex = c is (>= '0' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F');
+            if (!isHex)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private void SavePeersLocked()

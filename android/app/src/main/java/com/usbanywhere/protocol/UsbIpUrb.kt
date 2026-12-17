@@ -84,6 +84,14 @@ object UsbIpUrb {
         data: ByteArray?,
         isoDescriptors: ByteArray? = null,
     ) {
+        if (direction == UsbIpConstants.USBIP_DIR_IN && actualLength > 0) {
+            if (data == null || data.size < actualLength) {
+                throw java.io.IOException(
+                    "Refusing to write truncated USBIP_RET_SUBMIT IN frame: actualLength=$actualLength, dataSize=${data?.size ?: 0}",
+                )
+            }
+        }
+
         val header = headerBuffer.get()!!
         header.fill(0)
         putBe32(header, 0, UsbIpConstants.USBIP_RET_SUBMIT)

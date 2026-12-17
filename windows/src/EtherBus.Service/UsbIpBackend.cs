@@ -13,6 +13,7 @@ namespace EtherBus.Service;
 /// </summary>
 public sealed partial class UsbIpBackend : IDisposable
 {
+    internal const int MaxControlLineBytes = 65_536;
     private readonly ILogger<UsbIpBackend> _logger;
     private readonly SemaphoreSlim _mutationLock = new(1, 1);
     private readonly Func<string?> _resolveExecutable;
@@ -139,11 +140,14 @@ public sealed partial class UsbIpBackend : IDisposable
             await stream.WriteAsync(cmd, cts.Token).ConfigureAwait(false);
             await stream.FlushAsync(cts.Token).ConfigureAwait(false);
 
-            using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
-            string? line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(line))
+            var lineRes = await ReadBoundedLineAsync(stream, MaxControlLineBytes, cts.Token).ConfigureAwait(false);
+            if (!lineRes.IsSuccess)
             {
-                var devices = ParseControlApiDevices(host, line);
+                EtherBusLog.ClientTcpQueryFallback(_logger, controlPort, host, lineRes.ErrorMessage);
+            }
+            else if (!string.IsNullOrWhiteSpace(lineRes.Value))
+            {
+                var devices = ParseControlApiDevices(host, lineRes.Value);
                 return Result<DiscoveredHost>.Ok(new DiscoveredHost(host, sw.Elapsed.TotalMilliseconds, devices, DateTimeOffset.UtcNow));
             }
         }
@@ -328,6 +332,45 @@ public sealed partial class UsbIpBackend : IDisposable
     }
 
     public void Dispose() => _mutationLock.Dispose();
+
+    internal static async Task<Result<string?>> ReadBoundedLineAsync(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        var collected = new List<byte>(256);
+        byte[] chunk = new byte[1024];
+        while (true)
+        {
+            int read = await stream.ReadAsync(chunk, ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            int newlineIdx = Array.IndexOf(chunk, (byte)'\n', 0, read);
+            int toTake = newlineIdx >= 0 ? newlineIdx : read;
+            if (collected.Count + toTake > maxBytes)
+            {
+                return Result<string?>.Fail("CONTROL_BOUNDS", $"Control response exceeded {maxBytes}-byte limit.");
+            }
+
+            for (int i = 0; i < toTake; i++)
+            {
+                collected.Add(chunk[i]);
+            }
+
+            if (newlineIdx >= 0)
+            {
+                break;
+            }
+        }
+
+        if (collected.Count == 0)
+        {
+            return Result<string?>.Ok(null);
+        }
+
+        int len = collected[^1] == '\r' ? collected.Count - 1 : collected.Count;
+        return Result<string?>.Ok(Encoding.UTF8.GetString(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(collected)[..len]));
+    }
 
     private static List<RemoteUsbDevice> ParseControlApiDevices(string host, string jsonLine)
     {

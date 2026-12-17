@@ -8,6 +8,10 @@ using EtherBus.Service.Observability;
 
 namespace EtherBus.Service.Hub;
 
+public sealed record UsbIpImportOutcome(
+    Result<UsbIpDeviceWireDescriptor> Result,
+    bool ReplyAlreadySent = false);
+
 /// <summary>
 /// Linux USB/IP v1.1.1 (`0x0111`) handshake listener (`OP_REQ_DEVLIST` / `OP_REQ_IMPORT`)
 /// bound strictly to configured non-wildcard IPv4 addresses, configuring bounded TCP keepalives
@@ -17,11 +21,13 @@ public sealed class LinuxUsbIpHostListener(
     ILogger<LinuxUsbIpHostListener> logger,
     HubConfiguration config,
     Func<IReadOnlyList<UsbIpDeviceWireDescriptor>> listExportableDevices,
-    Func<string, string, Socket, CancellationToken, Task<Result<UsbIpDeviceWireDescriptor>>> importDeviceAsync,
+    Func<string, string, Socket, CancellationToken, Task<UsbIpImportOutcome>> importDeviceAsync,
     int port = LinuxUsbIpHostListener.UsbIpPort,
-    EtherBusTelemetry? telemetry = null)
+    EtherBusTelemetry? telemetry = null,
+    int maxConcurrentClients = LinuxUsbIpHostListener.DefaultMaxConcurrentClients)
 {
     public const int UsbIpPort = 3240;
+    public const int DefaultMaxConcurrentClients = 16;
     public const ushort ProtocolVersion = 0x0111;
     public const ushort OpReqDevList = 0x8005;
     public const ushort OpRepDevList = 0x0005;
@@ -31,10 +37,14 @@ public sealed class LinuxUsbIpHostListener(
 
     private readonly ILogger<LinuxUsbIpHostListener> _logger = logger;
     private readonly Func<IReadOnlyList<UsbIpDeviceWireDescriptor>> _listExportableDevices = listExportableDevices;
-    private readonly Func<string, string, Socket, CancellationToken, Task<Result<UsbIpDeviceWireDescriptor>>> _importDeviceAsync = importDeviceAsync;
+    private readonly Func<string, string, Socket, CancellationToken, Task<UsbIpImportOutcome>> _importDeviceAsync = importDeviceAsync;
     private readonly HubConfiguration _config = config;
     private readonly int _port = port;
+    private readonly int _maxConcurrentClients = Math.Max(1, maxConcurrentClients);
     private readonly EtherBusTelemetry? _telemetry = telemetry;
+    private readonly LogRateLimiter _capLogLimiter = new();
+
+    public int BoundPort { get; private set; }
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -48,6 +58,7 @@ public sealed class LinuxUsbIpHostListener(
                 listener.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 listener.Bind(new IPEndPoint(ip, _port));
                 listener.Listen(16);
+                BoundPort = ((IPEndPoint)listener.LocalEndPoint!).Port;
                 listeners.Add(listener);
                 if (_logger.IsEnabled(LogLevel.Information))
                 {
@@ -61,7 +72,26 @@ public sealed class LinuxUsbIpHostListener(
                 return;
             }
 
-            await Task.WhenAll(listeners.Select(l => AcceptLoopAsync(l, ct))).ConfigureAwait(false);
+            using var clientPermits = new SemaphoreSlim(_maxConcurrentClients, _maxConcurrentClients);
+            var tasksGate = new Lock();
+            var activeClients = new HashSet<Task>();
+            try
+            {
+                await Task.WhenAll(listeners.Select(l => AcceptLoopAsync(l, clientPermits, tasksGate, activeClients, ct))).ConfigureAwait(false);
+            }
+            finally
+            {
+                Task[] pending;
+                lock (tasksGate)
+                {
+                    pending = [.. activeClients];
+                }
+
+                if (pending.Length > 0)
+                {
+                    await Task.WhenAll(pending).ConfigureAwait(false);
+                }
+            }
         }
         finally
         {
@@ -72,7 +102,12 @@ public sealed class LinuxUsbIpHostListener(
         }
     }
 
-    private async Task AcceptLoopAsync(Socket listener, CancellationToken ct)
+    private async Task AcceptLoopAsync(
+        Socket listener,
+        SemaphoreSlim clientPermits,
+        Lock tasksGate,
+        HashSet<Task> activeClients,
+        CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
@@ -80,7 +115,36 @@ public sealed class LinuxUsbIpHostListener(
             try
             {
                 client = await listener.AcceptAsync(ct).ConfigureAwait(false);
-                _ = HandleClientAsync(client, ct);
+                if (!clientPermits.Wait(0))
+                {
+                    string remoteIp = (client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
+                    client.Dispose();
+                    long nowMs = Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency;
+                    if (_capLogLimiter.TryAcquire("cap", nowMs, out long suppressed))
+                    {
+                        EtherBusLog.UsbIpClientCapReached(_logger, remoteIp, _maxConcurrentClients, suppressed);
+                    }
+                    continue;
+                }
+
+                var clientTask = HandleClientWithPermitAsync(client, clientPermits, ct);
+                lock (tasksGate)
+                {
+                    activeClients.Add(clientTask);
+                }
+                _ = clientTask.ContinueWith(
+                    static (completed, state) =>
+                    {
+                        var (gate, set) = ((Lock, HashSet<Task>))state!;
+                        lock (gate)
+                        {
+                            set.Remove(completed);
+                        }
+                    },
+                    (tasksGate, activeClients),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -93,6 +157,29 @@ public sealed class LinuxUsbIpHostListener(
                 EtherBusLog.UsbIpAcceptError(_logger, ex);
                 await Task.Delay(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
             }
+        }
+    }
+
+    private async Task HandleClientWithPermitAsync(
+        Socket client,
+        SemaphoreSlim clientPermits,
+        CancellationToken ct)
+    {
+        try
+        {
+            await HandleClientAsync(client, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Normal shutdown
+        }
+        catch (Exception ex)
+        {
+            EtherBusLog.UsbIpAcceptError(_logger, ex);
+        }
+        finally
+        {
+            clientPermits.Release();
         }
     }
 
@@ -170,7 +257,8 @@ public sealed class LinuxUsbIpHostListener(
 
         ApplyKernelKeepAlives(client, _config);
 
-        var imported = await _importDeviceAsync(busId, remoteIp, client, ct).ConfigureAwait(false);
+        var importOutcome = await _importDeviceAsync(busId, remoteIp, client, ct).ConfigureAwait(false);
+        var imported = importOutcome.Result;
         double elapsedMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
         if (!imported.IsSuccess)
         {
@@ -190,7 +278,11 @@ public sealed class LinuxUsbIpHostListener(
                 EtherBusEventSource.Log.SecurityRejection("usbip-host", imported.ErrorCode);
             }
             EtherBusLog.UsbIpImportDenied(_logger, busId, remoteIp, imported.ErrorCode, imported.ErrorMessage);
-            await SendImportErrorAsync(client, ct).ConfigureAwait(false);
+            // Never append an error reply after OP_REP_IMPORT success bytes were already written on this socket.
+            if (!importOutcome.ReplyAlreadySent)
+            {
+                await SendImportErrorAsync(client, ct).ConfigureAwait(false);
+            }
             return;
         }
 
