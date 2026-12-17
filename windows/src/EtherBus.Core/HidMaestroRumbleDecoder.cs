@@ -23,6 +23,21 @@ public static class HidMaestroRumbleDecoder
         profile is VirtualGamepadProfile.DualSense or VirtualGamepadProfile.SwitchPro;
 
     /// <summary>
+    /// Returns true for well-known non-rumble output reports (such as Windows xusb22.sys LED-ring
+    /// assignment packets on virtual Xbox 360/One slots) so they are ignored quietly without
+    /// producing false "unrecognized output" diagnostics.
+    /// </summary>
+    public static bool IsKnownNonRumbleOutput(
+        VirtualGamepadProfile profile,
+        byte source,
+        byte reportId,
+        ReadOnlySpan<byte> data) =>
+        source == XInputOutputSource &&
+        profile is VirtualGamepadProfile.Xbox360 or VirtualGamepadProfile.XboxOne &&
+        data.Length >= 5 &&
+        (data[4] & XusbVibrationFlag) == 0;
+
+    /// <summary>
     /// Decodes rumble motor magnitudes from a raw HIDMaestro HMOutputPacket (ReportId + post-ReportId Data).
     /// </summary>
     public static bool TryDecodeOutputPacket(

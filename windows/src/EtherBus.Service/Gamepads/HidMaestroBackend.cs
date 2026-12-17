@@ -444,7 +444,8 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
                 lastSmall = small;
                 RaiseRumble(new GamepadRumbleState(slotIndex, large, small, DateTimeOffset.UtcNow));
             }
-            else if (Interlocked.Exchange(ref reportedUnknown, 1) == 0)
+            else if (!HidMaestroRumbleDecoder.IsKnownNonRumbleOutput(profile, source, reportId, mem.Span) &&
+                     Interlocked.Exchange(ref reportedUnknown, 1) == 0)
             {
                 EtherBusLog.HidMaestroUnrecognizedOutput(_logger, slotIndex, profile, source, reportId, mem.Length);
             }

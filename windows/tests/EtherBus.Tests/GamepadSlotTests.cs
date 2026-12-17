@@ -829,6 +829,60 @@ public class GamepadSlotTests
         Assert.Equal(DeviceRoutingMode.AvailableGenericUsb, unpairedPad.Mode);
     }
 
+    [Fact]
+    public void GamepadSlotEditor_ControllerOptions_PreservesOfflineNames_DisambiguatesHosts_AndClearsStaleMetadata()
+    {
+        // 1. Offline slot with BoundDeviceName renders friendly name even with zero discovered hosts and zero favorites
+        var offlineSlot = new GamepadSlotConfig(
+            1, "EtherBus Player 1", VirtualGamepadProfile.Xbox360,
+            BoundHostIp: "192.0.2.10", BoundHardwareId: "1234:5678",
+            BoundSerial: "SER-1", BoundDeviceName: "Example Wireless Gamepad");
+
+        var offlineOptions = GamepadSlotEditor.BuildControllerOptions(hosts: [], favorites: [], slots: [offlineSlot]);
+        Assert.Single(offlineOptions);
+        Assert.Equal("Example Wireless Gamepad (1234:5678)", offlineOptions[0].Display);
+        Assert.Equal(offlineOptions[0], GamepadSlotEditor.FindMatchingOption(offlineOptions, offlineSlot));
+
+        // 2. Same VID:PID on two hosts stays distinct and matches exact (HostIp, HardwareId)
+        var hostA = new DiscoveredHost("192.0.2.10", 5, [new RemoteUsbDevice("192.0.2.10", "1-1", "Host-A Gamepad", "1234", "5678")], DateTimeOffset.UtcNow);
+        var hostB = new DiscoveredHost("198.51.100.20", 5, [new RemoteUsbDevice("198.51.100.20", "1-2", "Host-B Gamepad", "1234", "5678")], DateTimeOffset.UtcNow);
+        var multiOptions = GamepadSlotEditor.BuildControllerOptions([hostA, hostB], favorites: [], slots: [offlineSlot]);
+        Assert.Equal(2, multiOptions.Count);
+        Assert.Contains(multiOptions, o => o.Display == "Host-A Gamepad (1234:5678) @ 192.0.2.10");
+        Assert.Contains(multiOptions, o => o.Display == "Host-B Gamepad (1234:5678) @ 198.51.100.20");
+        Assert.Equal("192.0.2.10", GamepadSlotEditor.FindMatchingOption(multiOptions, offlineSlot)?.HostIp);
+
+        // 3. LostFocus with formatted display text does NOT clobber or clear BoundDeviceName/BoundSerial
+        var unchanged = GamepadSlotEditor.ApplyControllerSelection(
+            offlineSlot, selectedOption: null, isUnassignedSelected: false,
+            manualText: "Example Wireless Gamepad (1234:5678)", fallbackHostIp: "192.0.2.10");
+        Assert.Equal(offlineSlot, unchanged);
+
+        // 4. Typing a different raw VID:PID clears stale BoundDeviceName and BoundSerial
+        var switchedRaw = GamepadSlotEditor.ApplyControllerSelection(
+            offlineSlot, selectedOption: null, isUnassignedSelected: false,
+            manualText: "ABCD:EF01", fallbackHostIp: "192.0.2.10");
+        Assert.Equal("abcd:ef01", switchedRaw.BoundHardwareId);
+        Assert.Null(switchedRaw.BoundDeviceName);
+        Assert.Null(switchedRaw.BoundSerial);
+
+        // 5. Selecting (Unassigned) clears hardware binding and metadata cleanly
+        var unassigned = GamepadSlotEditor.ApplyControllerSelection(
+            offlineSlot, selectedOption: null, isUnassignedSelected: true,
+            manualText: "(Unassigned)", fallbackHostIp: "192.0.2.10");
+        Assert.Null(unassigned.BoundHardwareId);
+        Assert.Null(unassigned.BoundDeviceName);
+        Assert.Null(unassigned.BoundSerial);
+
+        // 6. BoundDeviceName is pure display metadata: excluded from AreEquivalent and ComputeSlotSyncHash
+        var withoutName = offlineSlot with { BoundDeviceName = null };
+        Assert.True(GamepadSlotEditor.AreEquivalent([offlineSlot], [withoutName]));
+        byte[] key = new byte[32];
+        Assert.Equal(
+            GamepadSlotRouter.ComputeSlotSyncHash("192.0.2.50", 3245, key, [offlineSlot]),
+            GamepadSlotRouter.ComputeSlotSyncHash("192.0.2.50", 3245, key, [withoutName]));
+    }
+
     private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider
     {
         private long _timestampMs;

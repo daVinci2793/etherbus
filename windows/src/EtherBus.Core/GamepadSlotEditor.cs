@@ -19,11 +19,17 @@ public sealed record VirtualGamepadProfileInfo(
     string CapabilitySummary,
     bool SupportsRumble);
 
+public sealed record ControllerPickerOption(
+    string Display,
+    string? DeviceName,
+    string HardwareId,
+    string? HostIp);
+
 /// <summary>
 /// Pure functional operations for managing the ordered list of persistent virtual gamepad slots
 /// (1..MaxSlots) with explicit add, targeted remove, reorder, and device opt-in helpers.
 /// </summary>
-public static class GamepadSlotEditor
+public static partial class GamepadSlotEditor
 {
     public const int MaxSlots = 4;
 
@@ -63,7 +69,8 @@ public static class GamepadSlotEditor
         IReadOnlyList<GamepadSlotConfig> current,
         string? defaultHostIp = null,
         string? boundHardwareId = null,
-        string? label = null)
+        string? label = null,
+        string? boundDeviceName = null)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.Count >= MaxSlots)
@@ -94,13 +101,17 @@ public static class GamepadSlotEditor
         int nextIndex = current.Count + 1;
         string nextLabel = string.IsNullOrWhiteSpace(label) ? $"EtherBus Player {nextIndex}" : label.Trim();
         string? nextHost = string.IsNullOrWhiteSpace(defaultHostIp) ? null : defaultHostIp.Trim();
+        string? nextDeviceName = normalizedHw is null
+            ? null
+            : GamepadValidation.NormalizeDeviceName(boundDeviceName, normalizedHw);
         var next = current.ToList();
         next.Add(new GamepadSlotConfig(
             SlotIndex: nextIndex,
             Label: nextLabel,
             Profile: VirtualGamepadProfile.Xbox360,
             BoundHostIp: nextHost,
-            BoundHardwareId: normalizedHw));
+            BoundHardwareId: normalizedHw,
+            BoundDeviceName: nextDeviceName));
         return Result<IReadOnlyList<GamepadSlotConfig>>.Ok(Renumber(next));
     }
 
@@ -290,6 +301,171 @@ public static class GamepadSlotEditor
 
         return false;
     }
+
+    public static IReadOnlyList<ControllerPickerOption> BuildControllerOptions(
+        IReadOnlyList<DiscoveredHost>? hosts,
+        IReadOnlyList<SavedFavorite>? favorites,
+        IReadOnlyList<GamepadSlotConfig>? slots)
+    {
+        var raw = new List<(string? DeviceName, string HardwareId, string? HostIp)>();
+        var seen = new HashSet<(string Host, string Hw)>();
+
+        void TryAdd(string? hostIp, string? hardwareId, string? deviceName)
+        {
+            if (string.IsNullOrWhiteSpace(hardwareId))
+            {
+                return;
+            }
+
+            string normalizedHw = hardwareId.Trim().ToLowerInvariant();
+            string? normalizedHost = string.IsNullOrWhiteSpace(hostIp) ? null : hostIp.Trim();
+            var key = (normalizedHost?.ToLowerInvariant() ?? string.Empty, normalizedHw);
+            if (!seen.Add(key))
+            {
+                return;
+            }
+
+            string? normalizedName = GamepadValidation.NormalizeDeviceName(deviceName, normalizedHw);
+            raw.Add((normalizedName, normalizedHw, normalizedHost));
+        }
+
+        if (hosts is not null)
+        {
+            foreach (var h in hosts)
+            {
+                foreach (var d in h.Devices)
+                {
+                    TryAdd(h.ServerIp, d.HardwareId, d.Description);
+                }
+            }
+        }
+
+        if (favorites is not null)
+        {
+            foreach (var f in favorites)
+            {
+                TryAdd(f.ServerIp, f.HardwareId, f.Description);
+            }
+        }
+
+        if (slots is not null)
+        {
+            foreach (var s in slots)
+            {
+                TryAdd(s.BoundHostIp, s.BoundHardwareId, s.BoundDeviceName);
+            }
+        }
+
+        var hwCounts = raw
+            .GroupBy(static r => r.HardwareId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+        var options = new List<ControllerPickerOption>(raw.Count);
+        foreach (var (deviceName, hw, hostIp) in raw)
+        {
+            string baseLabel = deviceName is not null ? $"{deviceName} ({hw})" : hw;
+            string display = hwCounts[hw] > 1 && !string.IsNullOrEmpty(hostIp)
+                ? $"{baseLabel} @ {hostIp}"
+                : baseLabel;
+            options.Add(new ControllerPickerOption(display, deviceName, hw, hostIp));
+        }
+
+        return options;
+    }
+
+    public static ControllerPickerOption? FindMatchingOption(
+        IReadOnlyList<ControllerPickerOption> options,
+        GamepadSlotConfig slot)
+    {
+        if (string.IsNullOrWhiteSpace(slot.BoundHardwareId))
+        {
+            return null;
+        }
+
+        string targetHw = slot.BoundHardwareId.Trim();
+        if (!string.IsNullOrWhiteSpace(slot.BoundHostIp))
+        {
+            string targetHost = slot.BoundHostIp.Trim();
+            var exact = options.FirstOrDefault(o =>
+                string.Equals(o.HardwareId, targetHw, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(o.HostIp, targetHost, StringComparison.OrdinalIgnoreCase));
+            if (exact is not null)
+            {
+                return exact;
+            }
+        }
+
+        return options.FirstOrDefault(o =>
+            string.Equals(o.HardwareId, targetHw, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static GamepadSlotConfig ApplyControllerSelection(
+        GamepadSlotConfig current,
+        ControllerPickerOption? selectedOption,
+        bool isUnassignedSelected,
+        string? manualText,
+        string? fallbackHostIp)
+    {
+        if (isUnassignedSelected)
+        {
+            return current with
+            {
+                BoundHardwareId = null,
+                BoundDeviceName = null,
+                BoundSerial = null
+            };
+        }
+
+        if (selectedOption is not null)
+        {
+            bool sameHw = string.Equals(current.BoundHardwareId, selectedOption.HardwareId, StringComparison.OrdinalIgnoreCase);
+            string? resolvedHost = selectedOption.HostIp ?? current.BoundHostIp ?? fallbackHostIp;
+            bool sameHost = string.Equals(current.BoundHostIp ?? "", resolvedHost ?? "", StringComparison.OrdinalIgnoreCase);
+            string? resolvedName = selectedOption.DeviceName ?? (sameHw ? current.BoundDeviceName : null);
+            return current with
+            {
+                BoundHardwareId = selectedOption.HardwareId,
+                BoundHostIp = resolvedHost,
+                BoundDeviceName = resolvedName,
+                BoundSerial = sameHw && sameHost ? current.BoundSerial : null
+            };
+        }
+
+        string trimmed = manualText?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(trimmed) || string.Equals(trimmed, "(Unassigned)", StringComparison.OrdinalIgnoreCase))
+        {
+            return current with
+            {
+                BoundHardwareId = null,
+                BoundDeviceName = null,
+                BoundSerial = null
+            };
+        }
+
+        // Only commit a manually entered complete VID:PID; never overwrite from an unchanged display string on LostFocus.
+        var match = ExactHardwareIdRegex().Match(trimmed);
+        if (!match.Success)
+        {
+            return current;
+        }
+
+        string typedHw = match.Groups[1].Value.ToLowerInvariant();
+        if (string.Equals(current.BoundHardwareId, typedHw, StringComparison.OrdinalIgnoreCase))
+        {
+            return current;
+        }
+
+        return current with
+        {
+            BoundHardwareId = typedHw,
+            BoundHostIp = current.BoundHostIp ?? fallbackHostIp,
+            BoundDeviceName = null,
+            BoundSerial = null
+        };
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex("\\A([0-9a-fA-F]{4}:[0-9a-fA-F]{4})\\z")]
+    private static partial System.Text.RegularExpressions.Regex ExactHardwareIdRegex();
 
     private static int FindIndex(IReadOnlyList<GamepadSlotConfig> slots, int slotIndex)
     {
