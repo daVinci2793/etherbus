@@ -454,7 +454,7 @@ internal class ControlPlaneServer(
                     .put("policy", policyStr),
             )
         }
-        return JSONObject().put("devices", arr).toString()
+        return JSONObject().put("status", "OK").put("devices", arr).toString()
     }
 
     private fun handleSetGamepadSlots(

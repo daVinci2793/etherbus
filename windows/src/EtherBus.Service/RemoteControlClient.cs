@@ -270,7 +270,11 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
             }
             using var document = JsonDocument.Parse(bytes.ToArray());
             var body = document.RootElement;
-            string? status = body.GetProperty("status").GetString();
+            string? status = body.TryGetProperty("status", out var statusProp) && statusProp.ValueKind == JsonValueKind.String
+                ? statusProp.GetString()
+                : body.TryGetProperty("devices", out var devicesProp) && devicesProp.ValueKind == JsonValueKind.Array
+                    ? "OK"
+                    : null;
             if (status != "OK")
             {
                 if (status == "UNAUTHORIZED" && credential is not null)
