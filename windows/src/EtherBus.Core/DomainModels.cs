@@ -42,7 +42,8 @@ public sealed record DiscoveredHost(
     string ServerIp,
     double LatencyMs,
     IReadOnlyList<RemoteUsbDevice> Devices,
-    DateTimeOffset LastQueriedUtc);
+    DateTimeOffset LastQueriedUtc,
+    IReadOnlyList<RemoteGamepadDevice>? Gamepads = null);
 
 public sealed record ServiceConfig(
     bool AutoScanOnStart = true,

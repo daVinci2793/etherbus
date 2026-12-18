@@ -107,4 +107,31 @@ public static class LinuxUeventParser
 
         return ev.Action is "add" or "remove" or "bind" or "unbind" or "change";
     }
+
+    /// <summary>
+    /// Returns true when the uevent represents a physical input device add/remove/change
+    /// (excluding /virtual/input/ uinput nodes and /vhci_hcd. virtual USB imports).
+    /// </summary>
+    public static bool IsRelevantPhysicalInputEvent(ReadOnlySpan<byte> datagram)
+    {
+        var parsed = Parse(datagram);
+        if (!parsed.IsSuccess)
+        {
+            return false;
+        }
+
+        var ev = parsed.Value!;
+        if (!string.Equals(ev.Subsystem, "input", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (ev.DevPath.Contains("/virtual/input/", StringComparison.Ordinal) ||
+            ev.DevPath.Contains("/vhci_hcd.", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return ev.Action is "add" or "remove" or "change";
+    }
 }

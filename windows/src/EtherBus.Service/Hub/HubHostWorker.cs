@@ -16,7 +16,9 @@ public sealed record HubStatusSnapshot(
     IReadOnlyList<string> BindAddresses,
     int MaxBoundDevices,
     int BoundDeviceCount,
-    int ActiveAttachCount);
+    int ActiveAttachCount,
+    IReadOnlyList<PhysicalGamepadSummary>? DetectedGamepads = null,
+    GamepadLeasePublicStatus? GamepadLease = null);
 
 /// <summary>
 /// Coordinates Linux USB/IP host startup reconciliation (stale `match_busid` cleanup + orphaned
@@ -31,7 +33,8 @@ public sealed class HubHostWorker(
     HubIdentityStore identityStore,
     TimeProvider? timeProvider = null,
     EtherBusTelemetry? telemetry = null,
-    LocalMetricsCollector? metricsCollector = null) : BackgroundService
+    LocalMetricsCollector? metricsCollector = null,
+    IGamepadLeaseCoordinator? gamepadLeaseCoordinator = null) : BackgroundService
 {
     private readonly ILogger<HubHostWorker> _logger = logger;
     private readonly ILoggerFactory _loggerFactory = loggerFactory;
@@ -41,6 +44,7 @@ public sealed class HubHostWorker(
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly EtherBusTelemetry? _telemetry = telemetry;
     private readonly LocalMetricsCollector? _metricsCollector = metricsCollector;
+    private readonly IGamepadLeaseCoordinator? _gamepadLeaseCoordinator = gamepadLeaseCoordinator;
     private readonly SemaphoreSlim _stateLock = new(1, 1);
 
     private readonly Dictionary<string, KernelExportState> _kernelStates = new(StringComparer.Ordinal);
@@ -92,7 +96,9 @@ public sealed class HubHostWorker(
             BindAddresses: cfg.BindAddresses ?? [],
             MaxBoundDevices: cfg.MaxBoundDevices,
             BoundDeviceCount: Volatile.Read(ref _boundDeviceCount),
-            ActiveAttachCount: Volatile.Read(ref _activeAttachCount));
+            ActiveAttachCount: Volatile.Read(ref _activeAttachCount),
+            DetectedGamepads: _gamepadLeaseCoordinator?.GetDetectedGamepads(),
+            GamepadLease: _gamepadLeaseCoordinator?.GetPublicLeaseStatus());
     }
 
     public IReadOnlyList<HubExportedDeviceSummary> GetDeviceSummaries() => _deviceSummariesSnapshot;
@@ -115,6 +121,8 @@ public sealed class HubHostWorker(
         long kernelReclaimErrors = snap?.Counters
             .Where(c => c.Name == "etherbus.hub.quarantines")
             .Sum(c => c.Value) ?? 0;
+        var senderTelemetry = _gamepadLeaseCoordinator?.GetTelemetryCounts();
+        int? detectedGamepads = _gamepadLeaseCoordinator?.GetDetectedGamepads().Count;
 
         return new RemoteHostMetricsSummary(
             Status: "OK",
@@ -122,12 +130,14 @@ public sealed class HubHostWorker(
             UptimeSeconds: snap?.UptimeSeconds ?? 0,
             ActiveSessions: Volatile.Read(ref _activeAttachCount),
             ExportedDevices: Volatile.Read(ref _boundDeviceCount),
-            GamepadPacketsSent: null,
+            GamepadPacketsSent: senderTelemetry?.PacketsSent,
             GamepadPacketsReceived: receivedGamepad,
-            RumblePacketsHandled: rumbleHandled,
+            RumblePacketsHandled: rumbleHandled + (senderTelemetry?.RumbleFramesApplied ?? 0),
             AuthRejections: authRejections,
             UsbUrbErrors: null,
-            KernelReclaimErrors: kernelReclaimErrors);
+            KernelReclaimErrors: kernelReclaimErrors,
+            DetectedGamepads: detectedGamepads,
+            ActiveGamepadStreams: senderTelemetry?.ActiveStreams);
     }
 
     public Result<(string SixDigitCode, string ServerFingerprint, int TtlSeconds)> CreatePairingCode(int ttlSeconds = HubPairingCode.DefaultTtlSeconds)
@@ -150,6 +160,7 @@ public sealed class HubHostWorker(
             return revoked;
         }
 
+        _gamepadLeaseCoordinator?.RevokePeer(clientId);
         EtherBusLog.HubPeerRevokedByAdmin(_logger, clientId);
         return Result<bool>.Ok(true);
     }
@@ -247,7 +258,13 @@ public sealed class HubHostWorker(
             GetDeviceSummaries,
             _timeProvider,
             telemetry: _telemetry,
-            getMetricsSummary: BuildRemoteMetricsSummary);
+            getMetricsSummary: BuildRemoteMetricsSummary,
+            gamepadLeaseCoordinator: _gamepadLeaseCoordinator);
+
+        if (_gamepadLeaseCoordinator is LinuxEvdevGamepadSenderWorker senderWorker)
+        {
+            senderWorker.RegisterLeaseChangedCallback(() => _hotplugSignals.Writer.TryWrite(true));
+        }
 
         var dataListener = new LinuxUsbIpHostListener(
             _loggerFactory.CreateLogger<LinuxUsbIpHostListener>(),
@@ -268,7 +285,10 @@ public sealed class HubHostWorker(
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         _ueventMonitor = new LinuxUsbUeventMonitor(_loggerFactory.CreateLogger<LinuxUsbUeventMonitor>(), _telemetry);
-        var ueventTask = _ueventMonitor.RunAsync(() => _hotplugSignals.Writer.TryWrite(true), linkedCts.Token);
+        var ueventTask = _ueventMonitor.RunAsync(
+            () => _hotplugSignals.Writer.TryWrite(true),
+            linkedCts.Token,
+            onPhysicalInputChange: () => _gamepadLeaseCoordinator?.NotifyTopologyChanged());
         var controlTask = _controlServer.RunAsync(linkedCts.Token);
         var dataTask = dataListener.RunAsync(linkedCts.Token);
         // Schedule reconciliation on the thread pool so listeners start immediately even if a wedged
@@ -467,13 +487,16 @@ public sealed class HubHostWorker(
             ct.ThrowIfCancellationRequested();
             string busId = expected.BusId;
 
-            // Pre-bind revalidation: reject hot-swapped or vanished devices before unbinding Linux's driver.
+            // Pre-bind revalidation: reject hot-swapped, vanished, or newly gamepad-leased devices before unbinding Linux's driver.
             var preLive = _exporter.EnumeratePhysicalDevice(busId);
             var preEval = preLive is not null ? HubPolicyEngine.Evaluate(preLive, rules) : null;
+            bool leasedBeforeBind = preLive is not null &&
+                (_gamepadLeaseCoordinator?.IsUsbDeviceClaimedByGamepadLease(preLive.HardwareId, preLive.SerialNumber) ?? false);
             if (preLive is null ||
                 !SamePhysicalIdentity(preLive, expected) ||
                 preEval is null ||
-                !preEval.IsAllowed)
+                !preEval.IsAllowed ||
+                leasedBeforeBind)
             {
                 await _stateLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
                 try
@@ -511,10 +534,13 @@ public sealed class HubHostWorker(
             {
                 postLive = _exporter.EnumeratePhysicalDevice(busId);
                 postEval = postLive is not null ? HubPolicyEngine.Evaluate(postLive, rules) : null;
+                bool leasedAfterBind = postLive is not null &&
+                    (_gamepadLeaseCoordinator?.IsUsbDeviceClaimedByGamepadLease(postLive.HardwareId, postLive.SerialNumber) ?? false);
                 if (postLive is null ||
                     !SamePhysicalIdentity(postLive, expected) ||
                     postEval is null ||
-                    !postEval.IsAllowed)
+                    !postEval.IsAllowed ||
+                    leasedAfterBind)
                 {
                     swappedAfterBind = true;
                     _exporter.RequestKernelDisconnect(busId);
@@ -610,7 +636,17 @@ public sealed class HubHostWorker(
             _telemetry?.RecordHubPolicyEvaluation(policyTag);
             if (eval.IsAllowed)
             {
-                currentlyAllowed.Add(eval.Device.BusId);
+                // Mutual exclusion with Linux evdev gamepad sender: yield non-busy USB gamepads back to native
+                // Linux input drivers when leased for gamepad streaming, without disrupting Active/Attaching raw USB sessions.
+                bool claimedForGamepad = _gamepadLeaseCoordinator?.IsUsbDeviceClaimedByGamepadLease(
+                    eval.Device.HardwareId, eval.Device.SerialNumber) ?? false;
+                bool rawUsbBusy = _kernelStates.TryGetValue(eval.Device.BusId, out var existingState) &&
+                    existingState.Status is KernelDeviceStatus.Active or KernelDeviceStatus.Attaching;
+
+                if (!claimedForGamepad || rawUsbBusy)
+                {
+                    currentlyAllowed.Add(eval.Device.BusId);
+                }
             }
         }
 
@@ -868,6 +904,14 @@ public sealed class HubHostWorker(
                 PublishSnapshotsLocked();
                 return new UsbIpImportOutcome(
                     Result<UsbIpDeviceWireDescriptor>.Fail("DEVICE_POLICY_DENIED", liveEval.Reason));
+            }
+
+            if (_gamepadLeaseCoordinator?.IsUsbDeviceClaimedByGamepadLease(liveDevice.HardwareId, liveDevice.SerialNumber) ?? false)
+            {
+                return new UsbIpImportOutcome(
+                    Result<UsbIpDeviceWireDescriptor>.Fail(
+                        "DEVICE_LEASED_FOR_GAMEPAD",
+                        $"Device '{busId}' is currently leased for gamepad streaming."));
             }
 
             var kernelNow = _exporter.ReadKernelDeviceStatus(busId);

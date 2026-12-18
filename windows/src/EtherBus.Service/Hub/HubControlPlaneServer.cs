@@ -39,7 +39,8 @@ public sealed class HubControlPlaneServer(
     int port = HubControlPlaneServer.ControlPort,
     EtherBusTelemetry? telemetry = null,
     Func<RemoteHostMetricsSummary>? getMetricsSummary = null,
-    int maxConcurrentClients = HubControlPlaneServer.DefaultMaxConcurrentClients)
+    int maxConcurrentClients = HubControlPlaneServer.DefaultMaxConcurrentClients,
+    IGamepadLeaseCoordinator? gamepadLeaseCoordinator = null)
 {
     public const int ControlPort = RemoteControlClient.TlsPort;
     public const int DefaultMaxConcurrentClients = 32;
@@ -60,6 +61,7 @@ public sealed class HubControlPlaneServer(
     private readonly int _maxConcurrentClients = Math.Max(1, maxConcurrentClients);
     private readonly EtherBusTelemetry? _telemetry = telemetry;
     private readonly Func<RemoteHostMetricsSummary>? _getMetricsSummary = getMetricsSummary;
+    private readonly IGamepadLeaseCoordinator? _gamepadLeaseCoordinator = gamepadLeaseCoordinator;
     private readonly LogRateLimiter _capLogLimiter = new();
     private HubPairingCode? _activePairingCode;
 
@@ -343,10 +345,44 @@ public sealed class HubControlPlaneServer(
                 return JsonSerializer.Serialize(new { status = "ERROR", message = revoked.ErrorMessage });
             }
 
+            _gamepadLeaseCoordinator?.RevokePeer(authenticatedClient.ClientId);
             _telemetry?.RecordControlTlsRequest("inbound", "ok");
             span?.SetTag("etherbus.outcome", "ok");
             EtherBusLog.HubControlPeerUnpaired(_logger, authenticatedClient.Name, authenticatedClient.ClientId, remoteIp);
             return JsonSerializer.Serialize(new { status = "OK" });
+        }
+
+        if (trimmed.StartsWith("SET_GAMEPAD_SLOTS ", StringComparison.Ordinal))
+        {
+            if (_gamepadLeaseCoordinator is null)
+            {
+                _telemetry?.RecordControlTlsRequest("inbound", "error");
+                span?.SetTag("etherbus.outcome", "error");
+                return JsonSerializer.Serialize(new { status = "UNSUPPORTED_COMMAND", message = "Gamepad sender is not active on this node." });
+            }
+
+            string payload = trimmed["SET_GAMEPAD_SLOTS ".Length..].Trim();
+            var applied = _gamepadLeaseCoordinator.ApplySetGamepadSlots(
+                authenticatedClient.ClientId,
+                remoteIp,
+                payload,
+                _identityStore.IsClientAuthorized);
+
+            if (!applied.IsSuccess)
+            {
+                _telemetry?.RecordControlTlsRequest("inbound", "error");
+                span?.SetTag("etherbus.outcome", "error");
+                span?.SetStatus(ActivityStatusCode.Error, applied.ErrorCode);
+                return JsonSerializer.Serialize(new { status = applied.ErrorCode, message = applied.ErrorMessage });
+            }
+
+            _telemetry?.RecordControlTlsRequest("inbound", "ok");
+            span?.SetTag("etherbus.outcome", "ok");
+            return JsonSerializer.Serialize(new
+            {
+                status = "OK",
+                action = applied.Value.ToString().ToUpperInvariant()
+            });
         }
 
         if (string.Equals(trimmed, "LIST", StringComparison.Ordinal))
@@ -368,7 +404,26 @@ public sealed class HubControlPlaneServer(
                 })
                 .ToArray();
 
-            return JsonSerializer.Serialize(new { status = "OK", devices = exported });
+            var gamepads = (_gamepadLeaseCoordinator?.GetDetectedGamepads() ?? [])
+                .Select(g =>
+                {
+                    string[] parts = g.HardwareId.Split(':');
+                    return new
+                    {
+                        deviceKey = g.DeviceKey,
+                        vid = parts.Length == 2 ? parts[0] : string.Empty,
+                        pid = parts.Length == 2 ? parts[1] : string.Empty,
+                        hardwareId = g.HardwareId,
+                        name = g.Name,
+                        serial = g.SerialNumber,
+                        transport = g.Transport,
+                        supportsRumble = g.SupportsRumble,
+                        usbBusId = g.UsbBusId
+                    };
+                })
+                .ToArray();
+
+            return JsonSerializer.Serialize(new { status = "OK", devices = exported, gamepads });
         }
 
         if (string.Equals(trimmed, "METRICS", StringComparison.Ordinal))
@@ -410,6 +465,11 @@ public sealed class HubControlPlaneServer(
         if (body.StartsWith("PAIR ", StringComparison.Ordinal))
         {
             return "PAIR";
+        }
+
+        if (body.StartsWith("SET_GAMEPAD_SLOTS ", StringComparison.Ordinal))
+        {
+            return "SET_GAMEPAD_SLOTS";
         }
 
         return body is "VERIFY" or "UNPAIR" or "LIST" or "METRICS" ? body : "OTHER";

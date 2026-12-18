@@ -107,8 +107,10 @@ public sealed partial class UsbIpBackend : IDisposable
                     if (tlsList.IsSuccess)
                     {
                         sw.Stop();
-                        var devices = ParseControlApiDevices(host, tlsList.Value.GetRawText());
-                        return Result<DiscoveredHost>.Ok(new DiscoveredHost(host, sw.Elapsed.TotalMilliseconds, devices, DateTimeOffset.UtcNow));
+                        string rawJson = tlsList.Value.GetRawText();
+                        var devices = ParseControlApiDevices(host, rawJson);
+                        var gamepads = ParseControlApiGamepads(host, rawJson);
+                        return Result<DiscoveredHost>.Ok(new DiscoveredHost(host, sw.Elapsed.TotalMilliseconds, devices, DateTimeOffset.UtcNow, gamepads));
                     }
 
                     // Never downgrade pinned-identity mismatch or revoked pairing to plaintext TCP 3241.
@@ -400,6 +402,41 @@ public sealed partial class UsbIpBackend : IDisposable
                 _ => null
             } : null;
             result.Add(new RemoteUsbDevice(host, busId, desc, vid, pid, hostPolicy));
+        }
+
+        return result;
+    }
+
+    internal static List<RemoteGamepadDevice> ParseControlApiGamepads(string host, string jsonLine)
+    {
+        var result = new List<RemoteGamepadDevice>();
+        using var doc = JsonDocument.Parse(jsonLine);
+        if (!doc.RootElement.TryGetProperty("gamepads", out var arr) || arr.ValueKind != JsonValueKind.Array)
+        {
+            return result;
+        }
+
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            string deviceKey = el.TryGetProperty("deviceKey", out var k) && k.ValueKind == JsonValueKind.String ? k.GetString() ?? "" : "";
+            string vid = el.TryGetProperty("vid", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            string pid = el.TryGetProperty("pid", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() ?? "" : "";
+            if (string.IsNullOrWhiteSpace(vid) || string.IsNullOrWhiteSpace(pid))
+            {
+                continue;
+            }
+
+            string name = el.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? $"Gamepad {vid}:{pid}" : $"Gamepad {vid}:{pid}";
+            string? serial = el.TryGetProperty("serial", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+            string transport = el.TryGetProperty("transport", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "usb" : "usb";
+            bool supportsRumble = el.TryGetProperty("supportsRumble", out var r) && r.ValueKind == JsonValueKind.True;
+            string? usbBusId = el.TryGetProperty("usbBusId", out var b) && b.ValueKind == JsonValueKind.String ? b.GetString() : null;
+            result.Add(new RemoteGamepadDevice(host, deviceKey, vid, pid, name, serial, transport, supportsRumble, usbBusId));
         }
 
         return result;

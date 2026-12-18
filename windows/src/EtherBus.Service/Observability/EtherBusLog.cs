@@ -328,6 +328,21 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 4065, Level = LogLevel.Warning, Message = "NETLINK_KOBJECT_UEVENT socket error/overflow (errno={Errno}); scheduling full sysfs reconcile.")]
     public static partial void NetlinkSocketOverflow(ILogger logger, int errno);
 
+    [LoggerMessage(EventId = 4070, Level = LogLevel.Information, Message = "Linux gamepad sender lease updated by peer {ClientId} (action={Action}, slots={SlotCount}).")]
+    public static partial void GamepadSenderLeaseUpdated(ILogger logger, string clientId, string action, int slotCount);
+
+    [LoggerMessage(EventId = 4071, Level = LogLevel.Information, Message = "Linux gamepad sender lease revoked for peer {ClientId}.")]
+    public static partial void GamepadSenderLeaseRevoked(ILogger logger, string clientId);
+
+    [LoggerMessage(EventId = 4072, Level = LogLevel.Information, Message = "Linux gamepad sender lease expired cleanly; stopping active streams.")]
+    public static partial void GamepadSenderLeaseExpired(ILogger logger);
+
+    [LoggerMessage(EventId = 4073, Level = LogLevel.Information, Message = "Started Linux evdev gamepad stream for slot {Slot} ({DeviceKey} '{Name}' -> {Destination}).")]
+    public static partial void GamepadSenderStreamStarted(ILogger logger, int slot, string deviceKey, string name, string destination);
+
+    [LoggerMessage(EventId = 4074, Level = LogLevel.Information, Message = "Stopped Linux evdev gamepad stream for slot {Slot} ({DeviceKey}).")]
+    public static partial void GamepadSenderStreamStopped(ILogger logger, int slot, string deviceKey);
+
     [LoggerMessage(EventId = 4066, Level = LogLevel.Warning, Message = "NETLINK_KOBJECT_UEVENT ENOBUFS overflow; scheduling full sysfs reconcile.")]
     public static partial void NetlinkEnobufsOverflow(ILogger logger);
 

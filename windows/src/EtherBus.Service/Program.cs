@@ -161,6 +161,11 @@ builder.Services.AddSingleton<DriverHealthChecker>();
 builder.Services.AddSingleton<UsbIpBackend>();
 builder.Services.AddSingleton<EtherBus.Service.Hub.HubConfigurationLoader>();
 builder.Services.AddSingleton<EtherBus.Service.Hub.IUsbHostExporter, EtherBus.Service.Hub.LinuxUsbIpHostExporter>();
+builder.Services.AddSingleton<EtherBus.Service.Hub.ILinuxEvdevEnumerator, EtherBus.Service.Hub.LinuxEvdevEnumerator>();
+builder.Services.AddSingleton<EtherBus.Service.Hub.ILinuxEvdevStreamAdapter, EtherBus.Service.Hub.LinuxEvdevStreamAdapter>();
+builder.Services.AddSingleton<EtherBus.Service.Hub.LinuxEvdevGamepadSenderWorker>();
+builder.Services.AddSingleton<EtherBus.Service.Hub.IGamepadLeaseCoordinator>(sp =>
+    sp.GetRequiredService<EtherBus.Service.Hub.LinuxEvdevGamepadSenderWorker>());
 builder.Services.AddSingleton(sp =>
 {
     var stateStore = sp.GetRequiredService<ServiceStateStore>();
@@ -185,6 +190,7 @@ builder.Services.AddSingleton<NamedPipeIpcServer>();
 builder.Services.AddHostedService<WindowsServiceWorker>();
 builder.Services.AddHostedService<ReconcilerWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.Gamepads.GamepadSlotWorker>());
+builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.Hub.LinuxEvdevGamepadSenderWorker>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<EtherBus.Service.Hub.HubHostWorker>());
 
 IHost host = builder.Build();

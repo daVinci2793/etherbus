@@ -299,8 +299,15 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
                     return Result<Exchange>.Fail("UNSUPPORTED_COMMAND", "Remote host does not support this control command.");
                 }
 
+                if (string.Equals(status, "LEASE_BUSY", StringComparison.Ordinal))
+                {
+                    return Result<Exchange>.Fail(
+                        "LEASE_BUSY",
+                        wireMessage ?? "Another paired host currently holds an active gamepad lease on this hub.");
+                }
+
                 return Result<Exchange>.Fail("CONTROL_DENIED",
-                    "Host rejected the request. Check pairing, export permissions and gamepad lease ownership on Android.");
+                    "Host rejected the request. Check pairing, export permissions and gamepad lease ownership on the remote host.");
             }
             if (credential is not null && !credential.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
             {

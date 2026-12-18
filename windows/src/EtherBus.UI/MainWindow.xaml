@@ -137,6 +137,7 @@
                                     <StackPanel>
                                         <TextBlock x:Name="txtGamepadBackendTitle" Text="Virtual Gamepads" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
                                         <TextBlock x:Name="txtGamepadBackendStatus" Text="Keep virtual controllers mounted to retain player assignments while physical controllers sleep." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
+                                        <WrapPanel x:Name="panelGamepadLeasePills" Orientation="Horizontal" Margin="0,6,0,0" Visibility="Collapsed"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
