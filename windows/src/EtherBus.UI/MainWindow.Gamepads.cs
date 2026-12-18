@@ -48,6 +48,8 @@ public partial class MainWindow
             _gamepadBackendReady = false;
             txtGamepadBackendTitle.Text = "Virtual Gamepad Backend (Offline)";
             txtGamepadBackendStatus.Text = res.ErrorMessage;
+            panelGamepadLeasePills.Children.Clear();
+            panelGamepadLeasePills.Visibility = Visibility.Collapsed;
             UpdateGamepadEditorButtons();
             return;
         }
@@ -71,9 +73,40 @@ public partial class MainWindow
 
     private void UpdateGamepadControlStatus(GamepadSlotsResponse data)
     {
-        string backend = data.BackendReady ? "Keep Player 1-4 assignments stable across sleep." : data.BackendStatus;
-        txtGamepadBackendStatus.Text = string.Join("\n", new[] { backend }
-            .Concat((data.Hosts ?? []).Select(h => $"{h.Host}: {h.Message}")));
+        txtGamepadBackendStatus.Text = data.BackendReady
+            ? "Keep Player 1-4 assignments stable across sleep."
+            : data.BackendStatus;
+
+        panelGamepadLeasePills.Children.Clear();
+        var hosts = data.Hosts;
+        if (hosts is null || hosts.Count == 0)
+        {
+            panelGamepadLeasePills.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var statusOk = (Brush)FindResource("StatusOk");
+        var statusWarn = (Brush)FindResource("StatusWarn");
+        var statusErr = (Brush)FindResource("StatusErr");
+
+        foreach (var h in hosts)
+        {
+            (string shortState, Brush fg, string bgHex) = h.ErrorCode switch
+            {
+                null or "" => ("Synced", statusOk, "#142B22"),
+                "LEASE_BUSY" => ("Busy", statusWarn, "#332410"),
+                "NOT_PAIRED" or "UNAUTHORIZED" or "HOST_IDENTITY_CHANGED" => ("Pair Required", statusWarn, "#332410"),
+                "CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE" => ("Offline", statusWarn, "#332410"),
+                _ => ("Error", statusErr, "#3B1A1E")
+            };
+
+            var pill = UiElementFactory.MakePill($"● {h.Host} · {shortState}", fg, bgHex);
+            pill.Margin = new Thickness(0, 0, 6, 4);
+            pill.ToolTip = string.IsNullOrWhiteSpace(h.Message) ? $"{h.Host}: {shortState}" : $"{h.Host}: {h.Message}";
+            panelGamepadLeasePills.Children.Add(pill);
+        }
+
+        panelGamepadLeasePills.Visibility = Visibility.Visible;
     }
 
     private void UpdateGamepadEditorButtons()
@@ -168,7 +201,7 @@ public partial class MainWindow
         RenderEditableSlotPreview();
     }
 
-    private async Task OptInDeviceToGamepadSlotAsync(string hostIp, string hardwareId, string description)
+    private async Task OptInDeviceToGamepadSlotAsync(string hostIp, string hardwareId, string description, string? serialNumber = null)
     {
         var currentRes = await _ipc.GetGamepadSlotsAsync();
         if (!currentRes.IsSuccess)
@@ -178,7 +211,7 @@ public partial class MainWindow
         }
 
         var currentConfigs = currentRes.Value!.Slots.Select(s => s.Config).ToList();
-        var existing = GamepadSlotEditor.FindSlotForDevice(currentConfigs, hostIp, hardwareId);
+        var existing = GamepadSlotEditor.FindSlotForDevice(currentConfigs, hostIp, hardwareId, serialNumber);
         if (existing is not null)
         {
             NavGamepads_Click(navGamepads, new RoutedEventArgs());
@@ -186,7 +219,7 @@ public partial class MainWindow
             return;
         }
 
-        var added = GamepadSlotEditor.AddSlot(currentConfigs, hostIp, hardwareId, boundDeviceName: description);
+        var added = GamepadSlotEditor.AddSlot(currentConfigs, hostIp, hardwareId, boundDeviceName: description, boundSerial: serialNumber);
         if (!added.IsSuccess)
         {
             SetStatus(added.ErrorMessage);

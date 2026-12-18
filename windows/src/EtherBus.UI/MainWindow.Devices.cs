@@ -171,7 +171,12 @@ public partial class MainWindow
                 var latencyPill = UiElementFactory.MakePill($"{host.LatencyMs:F1} ms", statusOk, "#142B22");
                 _hostLatencyLabels[host.ServerIp] = (System.Windows.Controls.TextBlock)latencyPill.Child;
                 hdrLeft.Children.Add(latencyPill);
-                hdrLeft.Children.Add(UiElementFactory.MakePill($"{host.Devices.Count} device{(host.Devices.Count == 1 ? "" : "s")}", fgSecondary, "#222632"));
+                int evdevOnlyCount = host.Gamepads?.Count(g =>
+                    !host.Devices.Any(d =>
+                        !string.IsNullOrEmpty(g.UsbBusId) &&
+                        string.Equals(d.BusId, g.UsbBusId, StringComparison.OrdinalIgnoreCase))) ?? 0;
+                int hostDeviceTotal = host.Devices.Count + evdevOnlyCount;
+                hdrLeft.Children.Add(UiElementFactory.MakePill($"{hostDeviceTotal} device{(hostDeviceTotal == 1 ? "" : "s")}", fgSecondary, "#222632"));
 
                 var pairingPill = _pairedHostsError is not null
                     ? UiElementFactory.MakePill("Status unknown", fgSecondary, "#222632")
@@ -399,6 +404,97 @@ public partial class MainWindow
                         Margin = new Thickness(0, 4, 0, 0),
                         Child = rowGrid
                     });
+                }
+
+                if (host.Gamepads is not null)
+                {
+                    foreach (var gp in host.Gamepads)
+                    {
+                        bool alreadyListedAsUsb = !string.IsNullOrEmpty(gp.UsbBusId) &&
+                            host.Devices.Any(d => string.Equals(d.BusId, gp.UsbBusId, StringComparison.OrdinalIgnoreCase));
+                        if (alreadyListedAsUsb)
+                        {
+                            continue;
+                        }
+
+                        var boundSlot = GamepadSlotEditor.FindSlotForDevice(snap.Config?.GamepadSlots, host.ServerIp, gp.HardwareId, gp.SerialNumber);
+                        var rowGrid = new Grid();
+                        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+                        left.Children.Add(new System.Windows.Controls.TextBlock { Text = gp.Name, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, TextTrimming = TextTrimming.CharacterEllipsis });
+                        var meta = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 3, 0, 0) };
+                        string transportTag = string.Equals(gp.Transport, "bluetooth", StringComparison.OrdinalIgnoreCase) ? "BLUETOOTH" : "USB EVDEV";
+                        var transportPill = UiElementFactory.MakePill(transportTag, fgSecondary, "#222632");
+                        transportPill.Margin = new Thickness(0, 0, 6, 0);
+                        meta.Children.Add(transportPill);
+                        if (boundSlot is not null)
+                        {
+                            var modePill = UiElementFactory.MakePill("VIRTUAL SLOT", (Brush)FindResource("StatusInfo"), "#1B2A44");
+                            modePill.Margin = new Thickness(0, 0, 6, 0);
+                            modePill.ToolTip = $"Streams into Persistent Virtual Gamepad Player {boundSlot.SlotIndex}";
+                            meta.Children.Add(modePill);
+                        }
+
+                        string idText = !string.IsNullOrWhiteSpace(gp.SerialNumber)
+                            ? $"{gp.HardwareId} · #{gp.SerialNumber}"
+                            : gp.HardwareId;
+                        if (!string.IsNullOrEmpty(idText))
+                        {
+                            meta.Children.Add(new System.Windows.Controls.TextBlock { Text = idText, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Foreground = fgSecondary, VerticalAlignment = VerticalAlignment.Center });
+                        }
+
+                        left.Children.Add(meta);
+                        Grid.SetColumn(left, 0);
+                        rowGrid.Children.Add(left);
+
+                        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                        if (boundSlot is not null)
+                        {
+                            var btnSlot = new Wpf.Ui.Controls.Button
+                            {
+                                Content = $"Player {boundSlot.SlotIndex}",
+                                Icon = new SymbolIcon(SymbolRegular.Games20),
+                                Appearance = ControlAppearance.Secondary,
+                                Height = 30,
+                                ToolTip = $"Managed by Persistent Virtual Gamepad Player {boundSlot.SlotIndex}. Click to open Gamepads."
+                            };
+                            btnSlot.Click += (_, _) => NavGamepads_Click(navGamepads, new RoutedEventArgs());
+                            right.Children.Add(btnSlot);
+                        }
+                        else if (pairedHost is not null && !string.IsNullOrEmpty(gp.HardwareId))
+                        {
+                            string gpHost = host.ServerIp;
+                            string gpHw = gp.HardwareId;
+                            string gpName = gp.Name;
+                            string? gpSerial = gp.SerialNumber;
+                            var btnOptIn = new Wpf.Ui.Controls.Button
+                            {
+                                Content = "Virtual Slot",
+                                Icon = new SymbolIcon(SymbolRegular.Games20),
+                                Appearance = ControlAppearance.Secondary,
+                                Height = 30,
+                                ToolTip = "Bind this Linux evdev gamepad to Persistent Virtual Gamepad Player 1-4"
+                            };
+                            btnOptIn.Click += async (_, _) => await OptInDeviceToGamepadSlotAsync(gpHost, gpHw, gpName, gpSerial);
+                            right.Children.Add(btnOptIn);
+                        }
+
+                        Grid.SetColumn(right, 1);
+                        rowGrid.Children.Add(right);
+
+                        hostStack.Children.Add(new Border
+                        {
+                            Background = bgRow,
+                            BorderBrush = border,
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(6),
+                            Padding = new Thickness(12, 8, 12, 8),
+                            Margin = new Thickness(0, 4, 0, 0),
+                            Child = rowGrid
+                        });
+                    }
                 }
 
                 panelCards.Children.Add(new Border
