@@ -57,6 +57,7 @@ public sealed class HubHostWorker(
     private HubControlPlaneServer? _controlServer;
     private volatile string? _configurationError;
     private volatile bool _hostActive;
+    private bool _ownershipLoaded;
     private int _boundDeviceCount;
     private int _activeAttachCount;
 
@@ -237,7 +238,6 @@ public sealed class HubHostWorker(
             return;
         }
 
-        await ReconcileStartupAsync(stoppingToken).ConfigureAwait(false);
         _telemetry?.RegisterHubGaugesProvider(() => (Volatile.Read(ref _boundDeviceCount), Volatile.Read(ref _activeAttachCount)));
 
         _controlServer = new HubControlPlaneServer(
@@ -262,12 +262,18 @@ public sealed class HubHostWorker(
             EtherBusLog.HubHostActive(_logger, _config.Role, _config.MaxBoundDevices, fingerprint);
         }
 
+        // Load persisted bus-ID ownership before starting listeners or entering try/finally so an
+        // early listener exit can never overwrite persisted ownership with an empty set in ShutdownCleanup.
+        await EnsureOwnershipLoadedAsync(stoppingToken).ConfigureAwait(false);
+
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         _ueventMonitor = new LinuxUsbUeventMonitor(_loggerFactory.CreateLogger<LinuxUsbUeventMonitor>(), _telemetry);
         var ueventTask = _ueventMonitor.RunAsync(() => _hotplugSignals.Writer.TryWrite(true), linkedCts.Token);
         var controlTask = _controlServer.RunAsync(linkedCts.Token);
         var dataTask = dataListener.RunAsync(linkedCts.Token);
-        var reconcileTask = RunReconcileLoopAsync(linkedCts.Token);
+        // Schedule reconciliation on the thread pool so listeners start immediately even if a wedged
+        // USB storage device blocks inside kernel driver/unbind during startup.
+        var reconcileTask = Task.Run(() => RunReconcileLoopAsync(linkedCts.Token), CancellationToken.None);
 
         try
         {
@@ -317,6 +323,13 @@ public sealed class HubHostWorker(
         _stateLock.Wait();
         try
         {
+            if (!_ownershipLoaded)
+            {
+                _kernelStates.Clear();
+                PublishSnapshotsLocked();
+                return;
+            }
+
             foreach (string? busId in _ownedBusIds.ToArray())
             {
                 _exporter.RequestKernelDisconnect(busId);
@@ -336,19 +349,19 @@ public sealed class HubHostWorker(
         }
     }
 
-    internal async Task ReconcileStartupAsync(CancellationToken ct)
+    private async Task EnsureOwnershipLoadedAsync(CancellationToken ct)
     {
         await _stateLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            foreach (string owned in _identityStore.LoadOwnedBusIds())
+            if (!_ownershipLoaded)
             {
-                _ownedBusIds.Add(owned);
+                foreach (string owned in _identityStore.LoadOwnedBusIds())
+                {
+                    _ownedBusIds.Add(owned);
+                }
+                _ownershipLoaded = true;
             }
-
-            // Single-pass startup reconciliation: adopts persisted EtherBus-owned bus IDs,
-            // tears down orphaned Used kernel sessions, and records startup error quarantines once.
-            ReconcileLocked("startup");
         }
         finally
         {
@@ -356,8 +369,30 @@ public sealed class HubHostWorker(
         }
     }
 
+    internal async Task ReconcileStartupAsync(CancellationToken ct)
+    {
+        await EnsureOwnershipLoadedAsync(ct).ConfigureAwait(false);
+
+        // Single-pass startup reconciliation: adopts persisted EtherBus-owned bus IDs,
+        // tears down orphaned Used kernel sessions, and binds newly allowed devices outside _stateLock.
+        await ReconcilePassAsync("startup", ct).ConfigureAwait(false);
+    }
+
     private async Task RunReconcileLoopAsync(CancellationToken ct)
     {
+        try
+        {
+            await ReconcileStartupAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            EtherBusLog.HubReconcileError(_logger, ex);
+        }
+
         while (!ct.IsCancellationRequested)
         {
             try
@@ -392,15 +427,7 @@ public sealed class HubHostWorker(
                     while (_hotplugSignals.Reader.TryRead(out _)) { }
                 }
 
-                await _stateLock.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    ReconcileLocked(triggeredByUevent ? "netlink" : "periodic");
-                }
-                finally
-                {
-                    _stateLock.Release();
-                }
+                await ReconcilePassAsync(triggeredByUevent ? "netlink" : "periodic", ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -413,13 +440,158 @@ public sealed class HubHostWorker(
         }
     }
 
-    private void ReconcileLocked(string trigger = "startup")
+    private async Task ReconcilePassAsync(string trigger, CancellationToken ct)
     {
         long startedAt = Stopwatch.GetTimestamp();
         // Record metrics on every tick; emit Tempo spans only for event-driven/startup passes so idle periodic polls never flood traces.
         using var span = !string.Equals(trigger, "periodic", StringComparison.Ordinal)
             ? _telemetry?.StartHubReconcile(trigger)
             : null;
+
+        List<PhysicalUsbDevice> devicesToBind;
+        await _stateLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            devicesToBind = PrepareReconcileLocked();
+        }
+        finally
+        {
+            _stateLock.Release();
+        }
+
+        // Execute potentially blocking kernel BindDevice() calls outside _stateLock so sibling imports,
+        // admin detaches, and snapshots stay responsive even if one USB storage drive stalls during unbind.
+        var rules = _config.AllowlistRules ?? [];
+        foreach (var expected in devicesToBind)
+        {
+            ct.ThrowIfCancellationRequested();
+            string busId = expected.BusId;
+
+            // Pre-bind revalidation: reject hot-swapped or vanished devices before unbinding Linux's driver.
+            var preLive = _exporter.EnumeratePhysicalDevice(busId);
+            var preEval = preLive is not null ? HubPolicyEngine.Evaluate(preLive, rules) : null;
+            if (preLive is null ||
+                !SamePhysicalIdentity(preLive, expected) ||
+                preEval is null ||
+                !preEval.IsAllowed)
+            {
+                await _stateLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    if (!_exporter.ReadKernelMatchBusIds().Contains(busId, StringComparer.Ordinal))
+                    {
+                        _ownedBusIds.Remove(busId);
+                    }
+                    if (preEval is not null)
+                    {
+                        _lastEvaluations[busId] = preEval;
+                    }
+                    else
+                    {
+                        _lastEvaluations.Remove(busId);
+                    }
+                    _identityStore.SaveOwnedBusIds(_ownedBusIds);
+                    PublishSnapshotsLocked();
+                }
+                finally
+                {
+                    _stateLock.Release();
+                }
+                continue;
+            }
+
+            var bound = _exporter.BindDevice(busId);
+
+            // Post-bind revalidation: if the device hot-swapped during kernel unbind/bind, unbind immediately
+            // outside _stateLock so a denied replacement is never published in _availableDescriptorsSnapshot.
+            PhysicalUsbDevice? postLive = null;
+            HubPolicyEvaluation? postEval = null;
+            bool swappedAfterBind = false;
+            if (bound.IsSuccess)
+            {
+                postLive = _exporter.EnumeratePhysicalDevice(busId);
+                postEval = postLive is not null ? HubPolicyEngine.Evaluate(postLive, rules) : null;
+                if (postLive is null ||
+                    !SamePhysicalIdentity(postLive, expected) ||
+                    postEval is null ||
+                    !postEval.IsAllowed)
+                {
+                    swappedAfterBind = true;
+                    _exporter.RequestKernelDisconnect(busId);
+                    _exporter.UnbindDevice(busId);
+                }
+            }
+
+            await _stateLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                if (!bound.IsSuccess)
+                {
+                    // Never adopt an externally registered bus ID when LinuxUsbIpHostExporter refused takeover.
+                    if (string.Equals(bound.ErrorCode, "EXTERNAL_DEVICE_BOUND", StringComparison.Ordinal) ||
+                        !_exporter.ReadKernelMatchBusIds().Contains(busId, StringComparer.Ordinal))
+                    {
+                        _ownedBusIds.Remove(busId);
+                    }
+                    _identityStore.SaveOwnedBusIds(_ownedBusIds);
+                    continue;
+                }
+
+                if (swappedAfterBind)
+                {
+                    if (!_exporter.ReadKernelMatchBusIds().Contains(busId, StringComparer.Ordinal))
+                    {
+                        _ownedBusIds.Remove(busId);
+                    }
+                    if (postEval is not null)
+                    {
+                        _lastEvaluations[busId] = postEval;
+                    }
+                    else
+                    {
+                        _lastEvaluations.Remove(busId);
+                    }
+                    _identityStore.SaveOwnedBusIds(_ownedBusIds);
+                    PublishSnapshotsLocked();
+                    continue;
+                }
+
+                var statusRes = _exporter.ReadKernelDeviceStatus(busId);
+                var kStatus = statusRes.IsSuccess ? statusRes.Value : LinuxUsbIpKernelStatus.Available;
+                var initialState = HubKernelStateEngine.ReconcileStartup(busId, kStatus, GetMonotonicMs());
+                _kernelStates[busId] = initialState;
+                if (initialState.Status == KernelDeviceStatus.Reclaiming)
+                {
+                    EtherBusLog.HubStartupOrphanDetected(_logger, busId);
+                    _exporter.RequestKernelDisconnect(busId);
+                }
+                else if (initialState.Status == KernelDeviceStatus.Error)
+                {
+                    _telemetry?.RecordHubQuarantine("startup_error");
+                }
+                PublishSnapshotsLocked();
+            }
+            finally
+            {
+                _stateLock.Release();
+            }
+        }
+
+        double reconcileMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
+        span?.SetTag("etherbus.bound_count", Volatile.Read(ref _boundDeviceCount));
+        _telemetry?.RecordHubReconcileDuration(trigger, reconcileMs);
+    }
+
+    private static bool SamePhysicalIdentity(PhysicalUsbDevice a, PhysicalUsbDevice b) =>
+        string.Equals(a.VendorId, b.VendorId, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.ProductId, b.ProductId, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.SerialNumber, b.SerialNumber, StringComparison.Ordinal) &&
+        string.Equals(a.CanonicalSysfsPath, b.CanonicalSysfsPath, StringComparison.Ordinal) &&
+        a.DeviceClass == b.DeviceClass &&
+        a.InterfaceClasses.SequenceEqual(b.InterfaceClasses);
+
+    private List<PhysicalUsbDevice> PrepareReconcileLocked()
+    {
         var devices = _exporter.EnumeratePhysicalDevices();
         var evaluations = HubPolicyEngine.EvaluateBatch(devices, _config.AllowlistRules ?? []);
 
@@ -478,7 +650,13 @@ public sealed class HubHostWorker(
                 }
             }
         }
-        foreach (string busId in currentlyAllowed)
+
+        // Prioritize non-storage peripherals ahead of Mass Storage devices so a slow SCSI unbind
+        // on a storage drive never delays serial/HID/gamepad binding.
+        var devicesToBind = new List<PhysicalUsbDevice>();
+        foreach (string busId in currentlyAllowed
+            .OrderBy(id => _lastEvaluations.TryGetValue(id, out var ev) && ev.Device.HasMassStorageClass ? 1 : 0)
+            .ThenBy(id => id, StringComparer.Ordinal))
         {
             if (_kernelStates.ContainsKey(busId))
             {
@@ -506,6 +684,10 @@ public sealed class HubHostWorker(
                         EtherBusLog.HubAdoptedOrphanSession(_logger, busId);
                         _exporter.RequestKernelDisconnect(busId);
                     }
+                    else if (adopted.Status == KernelDeviceStatus.Available)
+                    {
+                        _exporter.EnsureDeviceConfigured(busId);
+                    }
                     else if (adopted.Status == KernelDeviceStatus.Error)
                     {
                         _telemetry?.RecordHubQuarantine("startup_error");
@@ -523,33 +705,8 @@ public sealed class HubHostWorker(
 
             // Write-ahead ownership persistence so a crash mid-bind still knows EtherBus owns busId on restart.
             _ownedBusIds.Add(busId);
-            _identityStore.SaveOwnedBusIds(_ownedBusIds);
-
-            var bound = _exporter.BindDevice(busId);
-            if (!bound.IsSuccess)
-            {
-                if (!currentMatches.Contains(busId))
-                {
-                    _ownedBusIds.Remove(busId);
-                }
-
-                continue;
-            }
-
             currentMatches.Add(busId);
-            var statusRes = _exporter.ReadKernelDeviceStatus(busId);
-            var kStatus = statusRes.IsSuccess ? statusRes.Value : LinuxUsbIpKernelStatus.Available;
-            var initialState = HubKernelStateEngine.ReconcileStartup(busId, kStatus, GetMonotonicMs());
-            _kernelStates[busId] = initialState;
-            if (initialState.Status == KernelDeviceStatus.Reclaiming)
-            {
-                EtherBusLog.HubStartupOrphanDetected(_logger, busId);
-                _exporter.RequestKernelDisconnect(busId);
-            }
-            else if (initialState.Status == KernelDeviceStatus.Error)
-            {
-                _telemetry?.RecordHubQuarantine("startup_error");
-            }
+            devicesToBind.Add(_lastEvaluations[busId].Device);
         }
 
         // Reconcile active/reclaiming devices against live kernel usbip_status.
@@ -610,13 +767,16 @@ public sealed class HubHostWorker(
                 EtherBusLog.HubKernelStateChanged(_logger, busId, state.Status, next.Status, next.LastError ?? "ok");
                 _kernelStates[busId] = next;
             }
+
+            if (next.Status == KernelDeviceStatus.Available)
+            {
+                _exporter.EnsureDeviceConfigured(busId);
+            }
         }
 
         _identityStore.SaveOwnedBusIds(_ownedBusIds);
         PublishSnapshotsLocked();
-        double reconcileMs = Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds;
-        span?.SetTag("etherbus.bound_count", _kernelStates.Count);
-        _telemetry?.RecordHubReconcileDuration(trigger, reconcileMs);
+        return devicesToBind;
     }
 
     private void PublishSnapshotsLocked()
@@ -687,8 +847,7 @@ public sealed class HubHostWorker(
             }
 
             // Revalidate live physical USB device identity + policy immediately before import to close device-swap races.
-            var liveDevice = _exporter.EnumeratePhysicalDevices()
-                .FirstOrDefault(d => string.Equals(d.BusId, busId, StringComparison.Ordinal));
+            var liveDevice = _exporter.EnumeratePhysicalDevice(busId);
             if (liveDevice is null)
             {
                 return new UsbIpImportOutcome(
@@ -805,8 +964,7 @@ public sealed class HubHostWorker(
                 ct.ThrowIfCancellationRequested();
             }
 
-            var liveAfterSend = _exporter.EnumeratePhysicalDevices()
-                .FirstOrDefault(d => string.Equals(d.BusId, busId, StringComparison.Ordinal));
+            var liveAfterSend = _exporter.EnumeratePhysicalDevice(busId);
             if (liveAfterSend is null)
             {
                 _kernelStates.Remove(busId);

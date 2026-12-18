@@ -21,6 +21,7 @@ public sealed class LinuxUsbIpHostExporter(
     private readonly string _usbDevicesRoot = usbDevicesRoot;
     private readonly string _usbipHostDriverRoot = usbipHostDriverRoot;
     private readonly string _genericUsbDriverRoot = genericUsbDriverRoot;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (uint BusNum, uint DevNum, string ConfigValue)> _rememberedConfigs = new(StringComparer.Ordinal);
 
     public bool IsHostDriverAvailable(out string diagnosticMessage)
     {
@@ -41,6 +42,8 @@ public sealed class LinuxUsbIpHostExporter(
     }
 
     public IReadOnlyList<PhysicalUsbDevice> EnumeratePhysicalDevices() => _enumerator.Enumerate();
+
+    public PhysicalUsbDevice? EnumeratePhysicalDevice(string busId) => _enumerator.EnumerateSingle(busId);
 
     public Result<UsbIpDeviceWireDescriptor> ReadWireDescriptor(string busId) => _enumerator.ReadWireDescriptor(busId);
 
@@ -112,6 +115,9 @@ public sealed class LinuxUsbIpHostExporter(
 
         bool addedMatch = false;
         bool unboundGeneric = false;
+        // Capture a coherent (generation, active bConfigurationValue) snapshot before unbinding generic
+        // `usb` driver, because Linux usb_unbind_device() calls usb_set_configuration(udev, -1).
+        var preBindSnapshot = CaptureCoherentConfigurationSnapshot(busId);
         try
         {
             // Mainline Linux stub_main.c stores raw bytes verbatim without stripping '\n'; write exact busId without newline.
@@ -134,6 +140,15 @@ public sealed class LinuxUsbIpHostExporter(
             {
                 throw new IOException($"usbip_status attribute did not appear for '{busId}' after bind.");
             }
+
+            if (preBindSnapshot is { } captured)
+            {
+                _rememberedConfigs[busId] = captured;
+            }
+
+            // Restore active USB configuration under usbip-host so Windows usbip-win2 clients that
+            // skip SET_CONFIGURATION on single-config HID/XInput devices find populated kernel endpoints.
+            EnsureDeviceConfigured(busId);
 
             EtherBusLog.ExporterBoundDevice(_logger, busId);
             return Result<bool>.Ok(true);
@@ -164,6 +179,7 @@ public sealed class LinuxUsbIpHostExporter(
         }
 
         busId = validated.Value!;
+        _rememberedConfigs.TryRemove(busId, out _);
         try
         {
             // Exact torvalds/linux drivers/usb/usbip/stub_main.c sequence:
@@ -311,6 +327,191 @@ public sealed class LinuxUsbIpHostExporter(
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return Result<bool>.Fail("USBIP_DISCONNECT_FAILED", $"Failed to write -1 to usbip_sockfd for '{validated.Value}': {ex.Message}");
+        }
+    }
+
+    public void EnsureDeviceConfigured(string busId)
+    {
+        var validated = DeviceLifecycleEngine.ValidateBusId(busId);
+        if (!validated.IsSuccess)
+        {
+            return;
+        }
+
+        busId = validated.Value!;
+        string devDir = Path.Combine(_usbDevicesRoot, busId);
+        string cfgPath = Path.Combine(devDir, "bConfigurationValue");
+        if (!File.Exists(cfgPath))
+        {
+            return;
+        }
+
+        // Only configure devices actively owned by usbip-host and currently Available (never active or external devices).
+        var kernelStatus = ReadKernelDeviceStatus(busId);
+        if (!kernelStatus.IsSuccess || kernelStatus.Value != LinuxUsbIpKernelStatus.Available)
+        {
+            return;
+        }
+
+        var genBefore = TryReadDeviceGeneration(busId);
+        if (TryReadPositiveByteFile(cfgPath) is { } currentActive)
+        {
+            if (genBefore is { } activeGen)
+            {
+                _rememberedConfigs[busId] = (activeGen.BusNum, activeGen.DevNum, currentActive.ToString(CultureInfo.InvariantCulture));
+            }
+            return;
+        }
+
+        // Never guess a configuration for multi-config devices (e.g. RNDIS vs CDC-ECM) when the
+        // prior kernel selection was not observed for this exact device generation.
+        string? target = genBefore is { } g &&
+            _rememberedConfigs.TryGetValue(busId, out var remembered) &&
+            remembered.BusNum == g.BusNum &&
+            remembered.DevNum == g.DevNum
+            ? remembered.ConfigValue
+            : ResolveUnambiguousSingleConfigValue(busId);
+
+        if (string.IsNullOrEmpty(target))
+        {
+            return;
+        }
+
+        // Revalidate generation and Available status immediately before writing bConfigurationValue.
+        if (genBefore is { } expectedGen)
+        {
+            var genAfter = TryReadDeviceGeneration(busId);
+            if (genAfter is not { } verified || verified != expectedGen)
+            {
+                return;
+            }
+        }
+
+        var statusBeforeWrite = ReadKernelDeviceStatus(busId);
+        if (!statusBeforeWrite.IsSuccess || statusBeforeWrite.Value != LinuxUsbIpKernelStatus.Available)
+        {
+            return;
+        }
+
+        try
+        {
+            File.WriteAllText(cfgPath, target);
+            EtherBusLog.ExporterConfigRestored(_logger, busId, target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            EtherBusLog.ExporterConfigRestoreFailed(_logger, ex, busId, target);
+        }
+    }
+
+    private (uint BusNum, uint DevNum, string ConfigValue)? CaptureCoherentConfigurationSnapshot(string busId)
+    {
+        var genBefore = TryReadDeviceGeneration(busId);
+        if (genBefore is not { } g1)
+        {
+            return null;
+        }
+
+        string? cfg = TryReadPositiveByteFile(Path.Combine(_usbDevicesRoot, busId, "bConfigurationValue"))
+            ?.ToString(CultureInfo.InvariantCulture)
+            ?? ResolveUnambiguousSingleConfigValue(busId);
+        if (string.IsNullOrEmpty(cfg))
+        {
+            return null;
+        }
+
+        var genAfter = TryReadDeviceGeneration(busId);
+        return genAfter is { } g2 && g1 == g2
+            ? (g1.BusNum, g1.DevNum, cfg)
+            : null;
+    }
+
+    private string? ResolveUnambiguousSingleConfigValue(string busId)
+    {
+        string devDir = Path.Combine(_usbDevicesRoot, busId);
+        byte? numConfigs = TryReadPositiveByteFile(Path.Combine(devDir, "bNumConfigurations"));
+        if (numConfigs is > 1)
+        {
+            return null;
+        }
+
+        string descriptorsPath = Path.Combine(devDir, "descriptors");
+        if (File.Exists(descriptorsPath))
+        {
+            try
+            {
+                const int maxSysfsDescriptorBytes = 65553;
+                byte[] raw = LinuxSysfsUsbEnumerator.ReadVirtualFileBytes(descriptorsPath, maxBytes: maxSysfsDescriptorBytes + 1);
+                if (raw.Length > maxSysfsDescriptorBytes)
+                {
+                    return null;
+                }
+
+                // Device descriptor offset 17 is bNumConfigurations; refuse guessing when > 1.
+                if (raw.Length >= 18 && raw[17] > 1)
+                {
+                    return null;
+                }
+
+                byte? parsedCfg = UsbDescriptorParser.TryExtractFirstConfigurationValue(raw);
+                return parsedCfg is { } fromDescriptor
+                    ? fromDescriptor.ToString(CultureInfo.InvariantCulture)
+                    : null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                EtherBusLog.ExporterReadFailed(_logger, ex, descriptorsPath);
+                return null;
+            }
+        }
+
+        return numConfigs == 1 ? "1" : null;
+    }
+
+    private (uint BusNum, uint DevNum)? TryReadDeviceGeneration(string busId)
+    {
+        string devDir = Path.Combine(_usbDevicesRoot, busId);
+        string busPath = Path.Combine(devDir, "busnum");
+        string devPath = Path.Combine(devDir, "devnum");
+        if (!File.Exists(busPath) || !File.Exists(devPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            if (uint.TryParse(File.ReadAllText(busPath).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out uint busNum) &&
+                uint.TryParse(File.ReadAllText(devPath).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out uint devNum) &&
+                busNum > 0 && devNum > 0)
+            {
+                return (busNum, devNum);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static byte? TryReadPositiveByteFile(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            string text = File.ReadAllText(path).Trim();
+            return byte.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out byte val) && val > 0
+                ? val
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 

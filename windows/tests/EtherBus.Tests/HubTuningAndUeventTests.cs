@@ -161,4 +161,131 @@ public sealed class HubTuningAndUeventTests
             Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void UsbDescriptorParser_TryExtractFirstConfigurationValue_ExtractsNonZeroConfigAndRejectsMalformed()
+    {
+        // Valid 18B device descriptor + 9B configuration descriptor with bConfigurationValue = 2 (offset 5).
+        byte[] configTwo =
+        [
+            18, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 64, 0x6d, 0x04, 0x77, 0xc0, 0x00, 0x01, 1, 2, 0, 1,
+            9, 0x02, 18, 0, 1, 2, 0, 0xa0, 50,
+            9, 0x04, 0, 0, 1, 0x03, 0x01, 0x02, 0
+        ];
+        Assert.Equal((byte)2, UsbDescriptorParser.TryExtractFirstConfigurationValue(configTwo));
+
+        // Zero bConfigurationValue must return null.
+        byte[] configZero = (byte[])configTwo.Clone();
+        configZero[18 + 5] = 0;
+        Assert.Null(UsbDescriptorParser.TryExtractFirstConfigurationValue(configZero));
+
+        // Truncated/malformed descriptors return null.
+        Assert.Null(UsbDescriptorParser.TryExtractFirstConfigurationValue([18, 0x01, 0x00]));
+    }
+
+    [Fact]
+    public void LinuxUsbIpHostExporter_EnsureDeviceConfigured_RestoresEmptyConfigWithoutOverwritingActive()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"etherbus-cfg-restore-{Guid.NewGuid():N}");
+        string devRoot = Path.Combine(tempRoot, "devices");
+        string devDir = Path.Combine(devRoot, "1-1.3");
+        string usbipDriver = Path.Combine(tempRoot, "usbip-host");
+        string genericDriver = Path.Combine(tempRoot, "usb");
+        Directory.CreateDirectory(devDir);
+        Directory.CreateDirectory(usbipDriver);
+        Directory.CreateDirectory(genericDriver);
+        try
+        {
+            var exporter = new LinuxUsbIpHostExporter(
+                NullLogger<LinuxUsbIpHostExporter>.Instance,
+                usbDevicesRoot: devRoot,
+                usbipHostDriverRoot: usbipDriver,
+                genericUsbDriverRoot: genericDriver);
+
+            string cfgPath = Path.Combine(devDir, "bConfigurationValue");
+            string statusPath = Path.Combine(devDir, "usbip_status");
+            File.WriteAllText(cfgPath, "\n");
+            File.WriteAllText(Path.Combine(devDir, "bNumConfigurations"), "1\n");
+            byte[] descriptorConfigTwo =
+            [
+                18, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 64, 0x6d, 0x04, 0x77, 0xc0, 0x00, 0x01, 1, 2, 0, 1,
+                9, 0x02, 18, 0, 1, 2, 0, 0xa0, 50,
+                9, 0x04, 0, 0, 1, 0x03, 0x01, 0x02, 0
+            ];
+            File.WriteAllBytes(Path.Combine(devDir, "descriptors"), descriptorConfigTwo);
+
+            // Must refuse to configure when device is not bound to usbip-host (usbip_status absent) or Used (status=2).
+            exporter.EnsureDeviceConfigured("1-1.3");
+            Assert.Equal("", File.ReadAllText(cfgPath).Trim());
+
+            File.WriteAllText(statusPath, "2\n");
+            exporter.EnsureDeviceConfigured("1-1.3");
+            Assert.Equal("", File.ReadAllText(cfgPath).Trim());
+
+            // Once usbip_status == 1 (Available), empty bConfigurationValue is restored from descriptors (2).
+            File.WriteAllText(statusPath, "1\n");
+            exporter.EnsureDeviceConfigured("1-1.3");
+            Assert.Equal("2", File.ReadAllText(cfgPath).Trim());
+
+            // Already-configured value (e.g. 3) must remain untouched.
+            File.WriteAllText(cfgPath, "3\n");
+            exporter.EnsureDeviceConfigured("1-1.3");
+            Assert.Equal("3", File.ReadAllText(cfgPath).Trim());
+
+            // Without descriptors file, falls back to "1" only when bNumConfigurations == 1.
+            File.Delete(Path.Combine(devDir, "descriptors"));
+            File.WriteAllText(cfgPath, "");
+            exporter.EnsureDeviceConfigured("1-1.3");
+            Assert.Equal("1", File.ReadAllText(cfgPath).Trim());
+
+            // Multi-config device (bNumConfigurations == 2): must remember observed active config per
+            // (busnum, devnum), restore it for the same generation, and never guess across a new devnum.
+            File.WriteAllText(Path.Combine(devDir, "busnum"), "1\n");
+            File.WriteAllText(Path.Combine(devDir, "devnum"), "7\n");
+            File.WriteAllText(Path.Combine(devDir, "bNumConfigurations"), "2\n");
+            File.WriteAllText(cfgPath, "2\n");
+            exporter.EnsureDeviceConfigured("1-1.3"); // observes & remembers (1, 7) -> "2"
+
+            File.WriteAllText(cfgPath, "");
+            exporter.EnsureDeviceConfigured("1-1.3"); // same generation (1, 7) -> restores "2"
+            Assert.Equal("2", File.ReadAllText(cfgPath).Trim());
+
+            // Hotplug replacement increments devnum to 8 -> must NOT apply stale remembered config "2" or guess "1".
+            File.WriteAllText(Path.Combine(devDir, "devnum"), "8\n");
+            File.WriteAllText(cfgPath, "");
+            exporter.EnsureDeviceConfigured("1-1.3");
+            Assert.Equal("", File.ReadAllText(cfgPath).Trim());
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LinuxSysfsUsbEnumerator_ShortCircuitsVhciDevicesWithoutReadingAttributes()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"etherbus-vhci-enum-{Guid.NewGuid():N}");
+        string devDir = Path.Combine(tempRoot, "4-1");
+        Directory.CreateDirectory(devDir);
+        try
+        {
+            // Bare directory with NO serial/idVendor/bDeviceClass files.
+            // EnumerateSingle must short-circuit on /vhci_hcd. canonical path without opening any sysfs
+            // attribute files (avoiding serial_show() / usb_lock_device() loopback deadlocks).
+            var enumerator = new LinuxSysfsUsbEnumerator(
+                logger: null,
+                sysfsUsbDevicesRoot: tempRoot,
+                resolveCanonicalPath: _ => "/sys/devices/platform/vhci_hcd.0/usb4/4-1");
+
+            var dev = enumerator.EnumerateSingle("4-1");
+            Assert.NotNull(dev);
+            Assert.True(dev.IsImportedVirtualDevice);
+            Assert.Equal(HubPolicyOutcome.ExcludedInvariant, HubPolicyEngine.Evaluate(dev, []).Outcome);
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

@@ -8,10 +8,14 @@ namespace EtherBus.Service.Hub;
 /// Reads `/sys/bus/usb/devices` on Linux, resolving canonical symlinks (`realpath`) to enforce
 /// unconditional `/vhci_hcd.` anti-recursion exclusion and extract reboot-stable `ControllerPath` + `PortChain`.
 /// </summary>
-public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfsUsbDevicesRoot = "/sys/bus/usb/devices")
+public sealed class LinuxSysfsUsbEnumerator(
+    ILogger? logger = null,
+    string sysfsUsbDevicesRoot = "/sys/bus/usb/devices",
+    Func<string, string?>? resolveCanonicalPath = null)
 {
     private readonly string _sysfsUsbDevicesRoot = sysfsUsbDevicesRoot;
     private readonly ILogger? _logger = logger;
+    private readonly Func<string, string?> _resolveCanonicalPath = resolveCanonicalPath ?? ResolveCanonicalPath;
 
     public IReadOnlyList<PhysicalUsbDevice> Enumerate()
     {
@@ -29,97 +33,135 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
                 continue;
             }
 
-            string? vidHex = ReadTrimmed(Path.Combine(entry, "idVendor"));
-            string? pidHex = ReadTrimmed(Path.Combine(entry, "idProduct"));
-            if (string.IsNullOrEmpty(vidHex) || string.IsNullOrEmpty(pidHex))
+            var dev = ReadDeviceEntry(entry, busId);
+            if (dev is not null)
             {
-                continue;
+                devices.Add(dev);
             }
-
-            string? canonicalPath = ResolveCanonicalPath(entry);
-            if (canonicalPath is null)
-            {
-                if (_logger is not null)
-                {
-                    EtherBusLog.SysfsPathUnresolved(_logger, busId);
-                }
-
-                continue;
-            }
-
-            string? devClassRaw = ReadTrimmed(Path.Combine(entry, "bDeviceClass"));
-            if (string.IsNullOrEmpty(devClassRaw) ||
-                !byte.TryParse(devClassRaw, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte devClass))
-            {
-                if (_logger is not null)
-                {
-                    EtherBusLog.SysfsInvalidDeviceClass(_logger, busId);
-                }
-
-                continue;
-            }
-
-            string? serial = ReadTrimmed(Path.Combine(entry, "serial"));
-            string? manufacturer = ReadTrimmed(Path.Combine(entry, "manufacturer"));
-            string? product = ReadTrimmed(Path.Combine(entry, "product"));
-            string description = string.Join(" ", new[] { manufacturer, product }.Where(s => !string.IsNullOrWhiteSpace(s)));
-            if (string.IsNullOrWhiteSpace(description))
-            {
-                description = $"USB Device {vidHex.ToLowerInvariant()}:{pidHex.ToLowerInvariant()}";
-            }
-
-            var interfaceClassesRes = ReadInterfaceClasses(entry, busId);
-            if (!interfaceClassesRes.IsSuccess)
-            {
-                if (_logger is not null)
-                {
-                    EtherBusLog.SysfsInterfaceClassError(_logger, busId, interfaceClassesRes.ErrorMessage);
-                }
-
-                continue;
-            }
-            var interfaceClasses = interfaceClassesRes.Value!;
-            if (devClass == 0x00 && interfaceClasses.Count == 0)
-            {
-                if (_logger is not null)
-                {
-                    EtherBusLog.SysfsMissingInterfaceClasses(_logger, busId);
-                }
-
-                continue;
-            }
-
-            string controllerPath = string.Empty;
-            string portChain = string.Empty;
-            if (!canonicalPath.Contains("/vhci_hcd.", StringComparison.Ordinal) &&
-                !HubSysfsTopology.IsRootHubBusId(busId))
-            {
-                var topology = HubSysfsTopology.ExtractControllerAndPortChain(canonicalPath, busId);
-                if (topology.IsSuccess)
-                {
-                    controllerPath = topology.Value.ControllerPath;
-                    portChain = topology.Value.PortChain;
-                }
-                else if (_logger is not null)
-                {
-                    EtherBusLog.SysfsTopologySkipped(_logger, busId, canonicalPath, topology.ErrorMessage);
-                }
-            }
-
-            devices.Add(new PhysicalUsbDevice(
-                BusId: busId,
-                CanonicalSysfsPath: canonicalPath,
-                ControllerPath: controllerPath,
-                PortChain: portChain,
-                VendorId: vidHex.ToLowerInvariant(),
-                ProductId: pidHex.ToLowerInvariant(),
-                SerialNumber: string.IsNullOrWhiteSpace(serial) ? null : serial,
-                DeviceClass: devClass,
-                InterfaceClasses: interfaceClasses,
-                Description: description));
         }
 
         return devices;
+    }
+
+    public PhysicalUsbDevice? EnumerateSingle(string busId)
+    {
+        if (string.IsNullOrWhiteSpace(busId) || busId.Contains(':') || busId.Contains('/') || busId.Contains('\\'))
+        {
+            return null;
+        }
+
+        string entry = Path.Combine(_sysfsUsbDevicesRoot, busId);
+        return Directory.Exists(entry) ? ReadDeviceEntry(entry, busId) : null;
+    }
+
+    private PhysicalUsbDevice? ReadDeviceEntry(string entry, string busId)
+    {
+        // Resolve symlink FIRST without opening any sysfs attribute files: Linux serial_show() /
+        // manufacturer_show() / product_show() acquire usb_lock_device(), which deadlocks if a
+        // same-host vhci_hcd loopback device is mid-enumeration waiting for usbip_sockfd handoff.
+        string? canonicalPath = _resolveCanonicalPath(entry);
+        if (canonicalPath is null)
+        {
+            if (_logger is not null)
+            {
+                EtherBusLog.SysfsPathUnresolved(_logger, busId);
+            }
+
+            return null;
+        }
+
+        if (canonicalPath.Contains("/vhci_hcd.", StringComparison.Ordinal))
+        {
+            bool isRootHub = HubSysfsTopology.IsRootHubBusId(busId);
+            return new PhysicalUsbDevice(
+                BusId: busId,
+                CanonicalSysfsPath: canonicalPath,
+                ControllerPath: string.Empty,
+                PortChain: string.Empty,
+                VendorId: isRootHub ? "1d6b" : "0000",
+                ProductId: isRootHub ? "0002" : "0000",
+                SerialNumber: null,
+                DeviceClass: isRootHub ? PhysicalUsbDevice.UsbClassHub : (byte)0x00,
+                InterfaceClasses: [],
+                Description: isRootHub ? "vhci_hcd USB/IP Virtual Host Controller" : "vhci_hcd Imported Virtual USB Device");
+        }
+
+        string? vidHex = ReadTrimmed(Path.Combine(entry, "idVendor"));
+        string? pidHex = ReadTrimmed(Path.Combine(entry, "idProduct"));
+        if (string.IsNullOrEmpty(vidHex) || string.IsNullOrEmpty(pidHex))
+        {
+            return null;
+        }
+
+        string? devClassRaw = ReadTrimmed(Path.Combine(entry, "bDeviceClass"));
+        if (string.IsNullOrEmpty(devClassRaw) ||
+            !byte.TryParse(devClassRaw, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte devClass))
+        {
+            if (_logger is not null)
+            {
+                EtherBusLog.SysfsInvalidDeviceClass(_logger, busId);
+            }
+
+            return null;
+        }
+
+        string? serial = ReadTrimmed(Path.Combine(entry, "serial"));
+        string? manufacturer = ReadTrimmed(Path.Combine(entry, "manufacturer"));
+        string? product = ReadTrimmed(Path.Combine(entry, "product"));
+        string description = string.Join(" ", new[] { manufacturer, product }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        if (string.IsNullOrWhiteSpace(description))
+        {
+            description = $"USB Device {vidHex.ToLowerInvariant()}:{pidHex.ToLowerInvariant()}";
+        }
+
+        var interfaceClassesRes = ReadInterfaceClasses(entry, busId);
+        if (!interfaceClassesRes.IsSuccess)
+        {
+            if (_logger is not null)
+            {
+                EtherBusLog.SysfsInterfaceClassError(_logger, busId, interfaceClassesRes.ErrorMessage);
+            }
+
+            return null;
+        }
+        var interfaceClasses = interfaceClassesRes.Value!;
+        if (devClass == 0x00 && interfaceClasses.Count == 0)
+        {
+            if (_logger is not null)
+            {
+                EtherBusLog.SysfsMissingInterfaceClasses(_logger, busId);
+            }
+
+            return null;
+        }
+
+        string controllerPath = string.Empty;
+        string portChain = string.Empty;
+        if (!HubSysfsTopology.IsRootHubBusId(busId))
+        {
+            var topology = HubSysfsTopology.ExtractControllerAndPortChain(canonicalPath, busId);
+            if (topology.IsSuccess)
+            {
+                controllerPath = topology.Value.ControllerPath;
+                portChain = topology.Value.PortChain;
+            }
+            else if (_logger is not null)
+            {
+                EtherBusLog.SysfsTopologySkipped(_logger, busId, canonicalPath, topology.ErrorMessage);
+            }
+        }
+
+        return new PhysicalUsbDevice(
+            BusId: busId,
+            CanonicalSysfsPath: canonicalPath,
+            ControllerPath: controllerPath,
+            PortChain: portChain,
+            VendorId: vidHex.ToLowerInvariant(),
+            ProductId: pidHex.ToLowerInvariant(),
+            SerialNumber: string.IsNullOrWhiteSpace(serial) ? null : serial,
+            DeviceClass: devClass,
+            InterfaceClasses: interfaceClasses,
+            Description: description);
     }
 
     public Result<UsbIpDeviceWireDescriptor> ReadWireDescriptor(string busId)
@@ -138,7 +180,7 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
 
         try
         {
-            string? canonical = ResolveCanonicalPath(devDir);
+            string? canonical = _resolveCanonicalPath(devDir);
             if (canonical is null)
             {
                 return Result<UsbIpDeviceWireDescriptor>.Fail("SYSFS_CANONICAL_ERROR", $"Could not resolve canonical sysfs path for '{validated.Value}'.");
@@ -281,7 +323,7 @@ public sealed class LinuxSysfsUsbEnumerator(ILogger? logger = null, string sysfs
     /// Reads a Linux `/sys/` virtual binary attribute until EOF without trusting `st_size`
     /// (`sysfs` reports 65553 for `descriptors`, which causes `File.ReadAllBytes` to throw `EndOfStreamException`).
     /// </summary>
-    private static byte[] ReadVirtualFileBytes(string filePath, int maxBytes)
+    internal static byte[] ReadVirtualFileBytes(string filePath, int maxBytes)
     {
         using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var ms = new MemoryStream(256);
