@@ -216,4 +216,49 @@ public static class UsbDescriptorParser
 
         return Result<IReadOnlyList<byte>>.Ok(classes);
     }
+
+    /// <summary>
+    /// Extracts the first non-zero `bConfigurationValue` from raw USB ch9 sysfs descriptors
+    /// (offset 5 of the first Configuration descriptor, type 0x02), or null if absent/malformed.
+    /// </summary>
+    public static byte? TryExtractFirstConfigurationValue(ReadOnlySpan<byte> rawDescriptors)
+    {
+        if (rawDescriptors.Length < DeviceDescriptorLength ||
+            rawDescriptors[0] < DeviceDescriptorLength ||
+            rawDescriptors[1] != DescriptorTypeDevice)
+        {
+            return null;
+        }
+
+        int offset = 0;
+        while (offset < rawDescriptors.Length)
+        {
+            byte length = rawDescriptors[offset];
+            if (length < 2 || offset + length > rawDescriptors.Length)
+            {
+                return null;
+            }
+
+            if (rawDescriptors[offset + 1] == DescriptorTypeConfiguration)
+            {
+                if (length < MinConfigDescriptorLength)
+                {
+                    return null;
+                }
+
+                ushort totalLength = (ushort)(rawDescriptors[offset + 2] | (rawDescriptors[offset + 3] << 8));
+                if (totalLength < length || offset + totalLength > rawDescriptors.Length)
+                {
+                    return null;
+                }
+
+                byte configValue = rawDescriptors[offset + 5];
+                return configValue > 0 ? configValue : null;
+            }
+
+            offset += length;
+        }
+
+        return null;
+    }
 }

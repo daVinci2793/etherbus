@@ -90,11 +90,14 @@
                   DllEntry="RollbackServiceConfiguration" Execute="rollback" Impersonate="no"
                   Return="check" HideTarget="yes" />
     <Property Id="eb_svc_sha256" Value="$(var.ServiceHash)" />
-    <Property Id="eb_ude_inf_sha256" Value="$(var.UdeInfHash)" />
-    <Property Id="eb_ude_sys_sha256" Value="$(var.UdeSysHash)" />
-    <Property Id="eb_ude_cat_sha256" Value="$(var.UdeCatHash)" />
+    <Property Id="eb_ui" Value="$(var.UdeInfHash)" />
+    <Property Id="eb_us" Value="$(var.UdeSysHash)" />
+    <Property Id="eb_uc" Value="$(var.UdeCatHash)" />
+    <Property Id="eb_fi" Value="$(var.FilterInfHash)" />
+    <Property Id="eb_fs" Value="$(var.FilterSysHash)" />
+    <Property Id="eb_fc" Value="$(var.FilterCatHash)" />
     <SetProperty Id="InstallUsbIpDriver"
-                 Value="ProductCode=[ProductCode];ExpectedHash=[eb_svc_sha256];UdeInfHash=[eb_ude_inf_sha256];UdeSysHash=[eb_ude_sys_sha256];UdeCatHash=[eb_ude_cat_sha256]"
+                 Value="ProductCode=[ProductCode];ExpectedHash=[eb_svc_sha256];UdeInfHash=[eb_ui];UdeSysHash=[eb_us];UdeCatHash=[eb_uc];FilterInfHash=[eb_fi];FilterSysHash=[eb_fs];FilterCatHash=[eb_fc]"
                  Before="InstallUsbIpDriver" Sequence="execute" />
     <CustomAction Id="InstallUsbIpDriver"
                   BinaryRef="InstallationActions"

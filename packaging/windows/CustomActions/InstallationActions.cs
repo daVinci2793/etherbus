@@ -197,7 +197,10 @@ public static class InstallationActions
             {
                 new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.inf"), session.CustomActionData["UdeInfHash"], "drivers\\usbip2_ude.inf"),
                 new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.sys"), session.CustomActionData["UdeSysHash"], "drivers\\usbip2_ude.sys"),
-                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.cat"), session.CustomActionData["UdeCatHash"], "drivers\\usbip2_ude.cat")
+                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_ude.cat"), session.CustomActionData["UdeCatHash"], "drivers\\usbip2_ude.cat"),
+                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_filter.inf"), session.CustomActionData["FilterInfHash"], "drivers\\usbip2_filter.inf"),
+                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_filter.sys"), session.CustomActionData["FilterSysHash"], "drivers\\usbip2_filter.sys"),
+                new PinnedArtifact(Path.Combine(driversDirectory, "usbip2_filter.cat"), session.CustomActionData["FilterCatHash"], "drivers\\usbip2_filter.cat")
             };
 
             int exitCode = RunInstalledHelper(session, "--install-driver", pinnedArtifacts);

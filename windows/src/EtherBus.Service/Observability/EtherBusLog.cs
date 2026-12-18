@@ -259,6 +259,12 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 4036, Level = LogLevel.Debug, Message = "Best-effort sysfs write to {Path} failed.")]
     public static partial void ExporterBestEffortSysfsWriteFailed(ILogger logger, Exception ex, string path);
 
+    [LoggerMessage(EventId = 4037, Level = LogLevel.Information, Message = "Restored USB configuration {ConfigValue} for usbip-host device {BusId}.")]
+    public static partial void ExporterConfigRestored(ILogger logger, string busId, string configValue);
+
+    [LoggerMessage(EventId = 4038, Level = LogLevel.Warning, Message = "Could not restore USB configuration {ConfigValue} for usbip-host device {BusId}; client must issue SET_CONFIGURATION.")]
+    public static partial void ExporterConfigRestoreFailed(ILogger logger, Exception ex, string busId, string configValue);
+
     [LoggerMessage(EventId = 4040, Level = LogLevel.Warning, Message = "Skipping USB device {BusId}: could not resolve canonical sysfs path (fail-closed).")]
     public static partial void SysfsPathUnresolved(ILogger logger, string busId);
 

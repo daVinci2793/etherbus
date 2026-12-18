@@ -1,21 +1,60 @@
 using System.IO.Pipes;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.Json;
 using EtherBus.Core;
 
 namespace EtherBus.Service;
 
+internal sealed record CliVersionInfo(
+    string Product,
+    string Version,
+    string InformationalVersion,
+    string Runtime,
+    string RuntimeIdentifier,
+    string ProcessArchitecture);
+
 internal static class ControlCommandLine
 {
-    private static readonly string[] Commands = ["--pair", "--unpair", "--forget-local", "--list-paired", "--hub-cli"];
+    private static readonly string[] Commands = ["--pair", "--unpair", "--forget-local", "--list-paired", "--hub-cli", "--version", "-V", "version"];
 
     internal static bool IsRequested(string[] args) => args.Any(a => Commands.Contains(a, StringComparer.Ordinal));
+
+    internal static CliVersionInfo GetVersionInfo()
+    {
+        var asm = typeof(ControlCommandLine).Assembly;
+        string infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? asm.GetName().Version?.ToString()
+            ?? "0.0.0";
+        string version = infoVer.Split('+')[0];
+        return new CliVersionInfo(
+            Product: "EtherBus.Service",
+            Version: version,
+            InformationalVersion: infoVer,
+            Runtime: RuntimeInformation.FrameworkDescription,
+            RuntimeIdentifier: RuntimeInformation.RuntimeIdentifier,
+            ProcessArchitecture: RuntimeInformation.ProcessArchitecture.ToString());
+    }
+
+    internal static string FormatVersionOutput(CliVersionInfo info, bool asJson) =>
+        asJson
+            ? JsonSerializer.Serialize(info, IpcFraming.JsonOptions)
+            : $"{info.Product} {info.InformationalVersion}\nRuntime: {info.Runtime} ({info.RuntimeIdentifier} / {info.ProcessArchitecture})";
 
     internal static async Task<int> RunAsync(string[] args)
     {
         if (args.Length > 0 && string.Equals(args[0], "--hub-cli", StringComparison.Ordinal))
         {
             return await RunHubCliAsync(args[1..]).ConfigureAwait(false);
+        }
+
+        if (args.Any(a => a is "--version" or "-V" or "version") &&
+            args.All(a => a is "--version" or "-V" or "version" || string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase)))
+        {
+            bool asJson = args.Any(a => string.Equals(a, "--json", StringComparison.OrdinalIgnoreCase));
+            Console.WriteLine(FormatVersionOutput(GetVersionInfo(), asJson));
+            return 0;
         }
 
         if (args.Length == 1 && args[0] == "--list-paired")
@@ -163,7 +202,18 @@ internal static class ControlCommandLine
 
         if (positional.Length == 0 || positional[0] is "--help" or "-h" or "help")
         {
-            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | metrics | remote-metrics <host> | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>]>");
+            Console.WriteLine("Usage: etherbus-cli [--json] <status | devices | metrics | remote-metrics <host> | pair [--ttl <sec>] | peers list | peers revoke <clientId> | detach <busId> | config validate [--file <path>] | --version>");
+            return 0;
+        }
+
+        if (positional[0] is "--version" or "-V" or "version")
+        {
+            if (positional.Length != 1)
+            {
+                return ReportError("Usage: etherbus-cli [--json] --version");
+            }
+
+            Console.WriteLine(FormatVersionOutput(GetVersionInfo(), asJson));
             return 0;
         }
 

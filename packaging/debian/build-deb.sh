@@ -3,11 +3,11 @@
 # Usage: ./packaging/debian/build-deb.sh <version> <amd64|arm64> <publish-dir> <output-dir>
 set -euo pipefail
 
-VERSION="${1:?Version required (e.g. 1.1.1)}"
+VERSION="${1:?Version required (e.g. 1.1.1 or 1.1.2~dev.1)}"
 DEB_ARCH="${2:?Debian arch required (amd64 or arm64)}"
 PUBLISH_DIR="${3:?Published EtherBus.Service directory required}"
 OUT_DIR="${4:?Output directory required}"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version" >&2; exit 1; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(~[a-z0-9.]+)?$ ]] || { echo "Invalid release version" >&2; exit 1; }
 case "$DEB_ARCH" in amd64|arm64) ;; *) echo "Unsupported architecture" >&2; exit 1 ;; esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

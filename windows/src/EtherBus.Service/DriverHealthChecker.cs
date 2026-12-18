@@ -56,12 +56,22 @@ public sealed class DriverHealthChecker(TimeProvider? timeProvider = null, Func<
             }
 
             bool ready = WindowsInstallation.HubExists(requireStarted: true);
+            string summary = !ready
+                ? "USB/IP tools are present, but no healthy started root hub was found. Install or repair the MSI, then check Device Manager."
+                : WindowsInstallation.GetFilterDriverState() switch
+                {
+                    WindowsInstallation.FilterDriverState.Running =>
+                        "USB/IP root hub and upper filter driver (usbip2_filter) are active.",
+                    WindowsInstallation.FilterDriverState.RebootPending =>
+                        "USB/IP root hub is started; reboot Windows to activate usbip2_filter for full SET_CONFIGURATION/multi-config USB support.",
+                    _ =>
+                        "USB/IP root hub is started, but usbip2_filter is not installed; repair the MSI and reboot for full SET_CONFIGURATION/multi-config USB support."
+                };
             return new DriverStatus(
                 IsReady: ready,
                 Platform: "Windows",
                 BinaryPath: exe,
-                Summary: ready ? "USB/IP root hub is started with no device problem reported."
-                    : "USB/IP tools are present, but no healthy started root hub was found. Install or repair the MSI, then check Device Manager.");
+                Summary: summary);
         }
 
         string? unixExe = UnixUsbIpPaths.FirstOrDefault(File.Exists);

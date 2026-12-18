@@ -28,6 +28,8 @@ public interface IUsbHostExporter
 {
     bool IsHostDriverAvailable(out string diagnosticMessage);
     IReadOnlyList<PhysicalUsbDevice> EnumeratePhysicalDevices();
+    PhysicalUsbDevice? EnumeratePhysicalDevice(string busId) =>
+        EnumeratePhysicalDevices().FirstOrDefault(d => string.Equals(d.BusId, busId, StringComparison.Ordinal));
     IReadOnlyList<string> ReadKernelMatchBusIds();
     Result<LinuxUsbIpKernelStatus> ReadKernelDeviceStatus(string busId);
     Result<UsbIpDeviceWireDescriptor> ReadWireDescriptor(string busId);
@@ -36,4 +38,5 @@ public interface IUsbHostExporter
     Result<bool> RemoveMatchBusId(string busId);
     Result<bool> HandoffSocketToKernel(string busId, Socket acceptedSocket);
     Result<bool> RequestKernelDisconnect(string busId);
+    void EnsureDeviceConfigured(string busId) { }
 }
