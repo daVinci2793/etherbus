@@ -56,7 +56,7 @@ printf 'usbip-host\n' | sudo tee /etc/modules-load.d/etherbus-host.conf >/dev/nu
 sudo systemctl restart etherbus.service
 ```
 
-Add your user to the `etherbus` group (`sudo usermod -aG etherbus "$USER"` and log back in) to run non-root `etherbus-cli` and `etherbus-service` commands without `sudo`.
+Add your user to the `etherbus` group (`sudo usermod -aG etherbus "$USER"` and log back in) to run read-only `etherbus-cli` queries (`status`, `devices`, `metrics`, `peers list`, `config validate`) and client-side `etherbus-service` commands without `sudo` (hub administration commands `pair`, `peers revoke`, and `detach` require `sudo`).
 
 ### 2. Install the Client (your PC)
 

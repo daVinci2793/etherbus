@@ -131,7 +131,7 @@ etherbus-cli config validate
 sudo systemctl restart etherbus.service
 ```
 
-### Allowlist rules and kernel boundaries
+### Allowlist rules and full `hub.json` schema
 
 Every physical USB device stays local and unbound until it matches an explicit
 entry in `allowlistRules`. Two safety invariants apply unconditionally:
@@ -142,18 +142,45 @@ entry in `allowlistRules`. Two safety invariants apply unconditionally:
 - Devices or composite interfaces advertising Mass Storage (`0x08`) stay local
   unless the matching rule sets `"allowMassStorage": true`.
 
-Rules can match by hardware identity (`hardwareId` with optional `serialNumber`)
-or by physical topology (`controllerPath` paired with `portChain`). Run
-`etherbus-cli devices` (or `etherbus-cli devices --json`) to read the exact
-`controllerPath` and `portChain` values for plugged-in peripherals. Pinning by
-`controllerPath` and `portChain` keeps identical serial adapters mapped to the
-same rule across reboots even when USB bus numbers shift. When multiple rules
-match one device, or two devices collide on one port-pinned rule, EtherBus
-refuses export for the ambiguous device.
+#### Top-level `hub.json` fields
 
-Mainline Linux `usbip-host` supports at most `16` bound bus IDs at once
-(`MAX_BUSID` in `drivers/usb/usbip/stub_main.c`), so `maxBoundDevices` accepts
-values from `1` through `16`.
+| Field | Type | Default | Constraints |
+| --- | --- | --- | --- |
+| `schemaVersion` | `int` | `1` | Must equal `1` |
+| `role` | `string` | `"client"` | `"client"`, `"host"`, or `"both"` |
+| `bindAddresses` | `string[]` | `[]` | Required (non-empty) for `"host"` or `"both"`. Explicit non-wildcard IPv4 addresses only (`0.0.0.0` and IPv6 rejected) |
+| `tcpKeepAliveIdleSeconds` | `int` | `10` | `5..60` |
+| `tcpKeepAliveIntervalSeconds` | `int` | `3` | `1..15` |
+| `tcpKeepAliveRetryCount` | `int` | `3` | `2..10` |
+| `reclaimTimeoutSeconds` | `int` | `15` | `5..120` |
+| `maxBoundDevices` | `int` | `16` | `1..16` (mainline Linux `MAX_BUSID` limit in `drivers/usb/usbip/stub_main.c`) |
+| `staticPeers` | `object[]` | `[]` | `{ "name": "1..64 chars", "host": "<IPv4 or hostname>" }` (IPv6 rejected) |
+| `allowlistRules` | `object[]` | `[]` | Array of rule objects (see below) |
+
+#### `allowlistRules[]` fields
+
+| Field | Required | Constraints |
+| --- | --- | --- |
+| `id` | Yes | Unique across rules; matches `^[a-zA-Z0-9._-]{1,64}$` |
+| `controllerPath` + `portChain` | Paired | Must specify both together or neither. `controllerPath`: `^[a-zA-Z0-9._:/-]+$` (rejects `..` and `vhci_hcd`); `portChain`: `^[0-9]+(\.[0-9]+)*$` |
+| `hardwareId` | Optional | `VID:PID` matching `^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$` |
+| `serialNumber` | Optional | Max 128 characters; requires `hardwareId` to also be set |
+| `allowMassStorage` | Optional (`false`) | Must be `true` to export any device or composite interface advertising USB Mass Storage (`0x08`) |
+| `label` | Optional | Human-readable display label shown in `etherbus-cli devices` and remote `LIST` |
+
+Every rule must specify at least `controllerPath` + `portChain`, or `hardwareId`,
+and **both selectors can be combined** on a single rule (all specified fields are
+ANDed together):
+
+- **Port only** (`controllerPath` + `portChain`): allows any non-storage peripheral plugged into that physical port across reboots.
+- **Model only** (`hardwareId`): allows that `VID:PID` to roam across any physical USB port.
+- **Model + serial** (`hardwareId` + `serialNumber`): allows one specific physical device on any port.
+- **Combined port + model (+ optional serial)**: allows only that specific model (and serial) when plugged into that exact physical port.
+
+Run `etherbus-cli devices` (or `etherbus-cli devices --json`) to read the exact
+`controllerPath` and `portChain` values for plugged-in peripherals. When multiple
+rules match one device, or two devices collide on one port-pinned rule, EtherBus
+fails closed with `DeniedAmbiguous`.
 
 ### Network security boundary and recovery
 
@@ -198,6 +225,7 @@ command accepts `--json` for scripting.
 | `etherbus-cli remote-metrics <host>` | `etherbus` group or `root` | Fetch sanitized runtime counters from a paired Linux or Android host over TLS `3246` |
 | `etherbus-cli peers list` | `etherbus` group or `root` | List paired `TCP 3246` control clients |
 | `etherbus-cli config validate` | `etherbus` group or `root` | Validate `/etc/etherbus/hub.json` through the daemon |
+| `etherbus-cli --version` | Any user (offline) | Print binary version, git commit metadata, and .NET runtime/architecture |
 | `sudo etherbus-cli pair` | `root` (`uid == 0`) | Display the 64-hex TLS fingerprint and issue a single-use 6-digit code |
 | `sudo etherbus-cli peers revoke <id>` | `root` (`uid == 0`) | Revoke a paired client's `TCP 3246` token |
 | `sudo etherbus-cli detach <busId>` | `root` (`uid == 0`) | Write `-1` to `usbip_sockfd` and reclaim a bound device |
