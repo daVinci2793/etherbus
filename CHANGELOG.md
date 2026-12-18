@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.3.3](https://github.com/daVinci2793/etherbus/compare/v2.3.2...v2.3.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* install usbip2_filter on Windows and harden Linux Hub binding/config restore ([#25](https://github.com/daVinci2793/etherbus/issues/25)) ([3868a7f](https://github.com/daVinci2793/etherbus/commit/3868a7fea6877c26d096bee4cf7027d78fe3357e))
+
 ## [2.3.2](https://github.com/daVinci2793/etherbus/compare/v2.3.1...v2.3.2) (2026-12-17)
 
 
