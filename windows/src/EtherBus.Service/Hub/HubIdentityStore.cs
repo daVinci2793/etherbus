@@ -227,6 +227,20 @@ public sealed class HubIdentityStore : IDisposable
 
     public bool RevokeClient(string clientId) => TryRevokeClient(clientId).IsSuccess;
 
+    public bool IsClientAuthorized(string clientId)
+    {
+        if (string.IsNullOrWhiteSpace(clientId))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            return _peersLoadError is null &&
+                _clients.Any(c => string.Equals(c.ClientId, clientId, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
     public HashSet<string> LoadOwnedBusIds()
     {
         lock (_gate)

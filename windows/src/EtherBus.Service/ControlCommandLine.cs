@@ -326,6 +326,45 @@ internal static class ControlCommandLine
                         Console.WriteLine($"TLS Cert SHA-256: {string.Join(" ", fp.Chunk(8).Select(c => new string(c)))}");
                     }
 
+                    if (v.TryGetProperty("detectedGamepads", out var gpArr) && gpArr.ValueKind == JsonValueKind.Array)
+                    {
+                        int gpCount = gpArr.GetArrayLength();
+                        string leaseSummary = "Idle";
+                        if (v.TryGetProperty("gamepadLease", out var leaseEl) && leaseEl.ValueKind == JsonValueKind.Object)
+                        {
+                            string leaseStatus = leaseEl.TryGetProperty("status", out var stEl) ? stEl.GetString() ?? "Idle" : "Idle";
+                            if (string.Equals(leaseStatus, "Synced", StringComparison.OrdinalIgnoreCase))
+                            {
+                                string dest = leaseEl.TryGetProperty("destinationIp", out var ipEl) ? ipEl.GetString() ?? "?" : "?";
+                                int port = leaseEl.TryGetProperty("udpPort", out var pEl) ? pEl.GetInt32() : GamepadUdpCodec.DefaultUdpPort;
+                                int slotTotal = leaseEl.TryGetProperty("slots", out var slEl) && slEl.ValueKind == JsonValueKind.Array ? slEl.GetArrayLength() : 0;
+                                int streaming = 0;
+                                if (leaseEl.TryGetProperty("slots", out var slEl2) && slEl2.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var s in slEl2.EnumerateArray())
+                                    {
+                                        if (s.TryGetProperty("state", out var ss) &&
+                                            ss.ValueKind == JsonValueKind.String &&
+                                            string.Equals(ss.GetString(), "Streaming", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            streaming++;
+                                        }
+                                    }
+                                }
+                                leaseSummary = $"Synced ({streaming}/{slotTotal} streaming -> {dest}:{port})";
+                            }
+                            else
+                            {
+                                leaseSummary = leaseStatus;
+                            }
+                        }
+
+                        if (gpCount > 0 || !string.Equals(leaseSummary, "Idle", StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.WriteLine($"Gamepads: {gpCount} detected | Lease: {leaseSummary}");
+                        }
+                    }
+
                     return 0;
                 }
 

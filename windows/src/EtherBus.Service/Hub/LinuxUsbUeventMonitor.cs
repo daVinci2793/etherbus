@@ -36,7 +36,7 @@ internal sealed partial class LinuxUsbUeventMonitor(
 
     public bool IsActive => _isActive;
 
-    public Task RunAsync(Action onPhysicalUsbChange, CancellationToken ct)
+    public Task RunAsync(Action onPhysicalUsbChange, CancellationToken ct, Action? onPhysicalInputChange = null)
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -48,7 +48,7 @@ internal sealed partial class LinuxUsbUeventMonitor(
             {
                 if (OperatingSystem.IsLinux())
                 {
-                    RunLinuxLoop(onPhysicalUsbChange, ct);
+                    RunLinuxLoop(onPhysicalUsbChange, onPhysicalInputChange, ct);
                 }
             },
             ct,
@@ -57,7 +57,7 @@ internal sealed partial class LinuxUsbUeventMonitor(
     }
 
     [SupportedOSPlatform("linux")]
-    private void RunLinuxLoop(Action onPhysicalUsbChange, CancellationToken ct)
+    private void RunLinuxLoop(Action onPhysicalUsbChange, Action? onPhysicalInputChange, CancellationToken ct)
     {
         int rawFd = NativeSocket(AfNetlink, SockDgram | SockCloexec, NetlinkKobjectUevent);
         if (rawFd < 0)
@@ -160,9 +160,17 @@ internal sealed partial class LinuxUsbUeventMonitor(
                     break;
                 }
 
-                if (received > 0 && LinuxUeventParser.IsRelevantPhysicalUsbEvent(buffer.AsSpan(0, (int)received)))
+                if (received > 0)
                 {
-                    onPhysicalUsbChange();
+                    var datagram = buffer.AsSpan(0, (int)received);
+                    if (LinuxUeventParser.IsRelevantPhysicalUsbEvent(datagram))
+                    {
+                        onPhysicalUsbChange();
+                    }
+                    else if (onPhysicalInputChange is not null && LinuxUeventParser.IsRelevantPhysicalInputEvent(datagram))
+                    {
+                        onPhysicalInputChange();
+                    }
                 }
             }
         }
