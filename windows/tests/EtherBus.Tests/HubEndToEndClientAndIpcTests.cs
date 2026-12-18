@@ -453,6 +453,83 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
     }
 
     [Fact]
+    public async Task HubHostWorker_ReconcileStartupAsync_DoesNotAdoptExternalDeviceBound_AndRejectsHotSwap()
+    {
+        string stateDir = Path.Combine(_tempDir, "bind-race-safety");
+        Directory.CreateDirectory(stateDir);
+        using var identity = new HubIdentityStore(stateDir);
+
+        string hubConfigPath = Path.Combine(_tempDir, "hub-bind-race.json");
+        File.WriteAllText(hubConfigPath, """
+            {
+              "schemaVersion": 1,
+              "role": "host",
+              "bindAddresses": ["127.0.0.1"],
+              "allowlistRules": [
+                {
+                  "id": "r1",
+                  "label": "Port 1.3",
+                  "controllerPath": "pci0000:00/0000:00:14.0",
+                  "portChain": "1.3",
+                  "allowMassStorage": false
+                }
+              ]
+            }
+            """);
+
+        var allowed = new PhysicalUsbDevice(
+            BusId: "1-1.3",
+            CanonicalSysfsPath: "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-1/1-1.3",
+            ControllerPath: "pci0000:00/0000:00:14.0",
+            PortChain: "1.3",
+            VendorId: "0403",
+            ProductId: "6001",
+            SerialNumber: null,
+            DeviceClass: 0x00,
+            InterfaceClasses: [0xFF],
+            Description: "FTDI Adapter");
+
+        var swappedMassStorage = allowed with
+        {
+            VendorId = "058f",
+            ProductId = "6387",
+            InterfaceClasses = [PhysicalUsbDevice.UsbClassMassStorage],
+            Description = "Swapped Mass Storage"
+        };
+
+        var loader = new HubConfigurationLoader(NullLogger<HubConfigurationLoader>.Instance, hubConfigPath);
+        var loaded = loader.Load();
+        Assert.True(loaded.IsSuccess, loaded.ErrorMessage);
+
+        // Case 1: External tool binds busId during the unlocked gap -> EXTERNAL_DEVICE_BOUND must NOT adopt ownership.
+        var extExporter = new BindRaceExporter(
+            initialDevice: allowed,
+            preBindDevice: allowed,
+            postBindDevice: allowed,
+            bindResult: Result<bool>.Fail("EXTERNAL_DEVICE_BOUND", "externally bound"),
+            externalMatchAfterBind: true);
+        var extWorker = new HubHostWorker(NullLogger<HubHostWorker>.Instance, NullLoggerFactory.Instance, loader, extExporter, identity);
+        typeof(HubHostWorker).GetField("_config", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(extWorker, loaded.Value!);
+        await extWorker.ReconcileStartupAsync(CancellationToken.None);
+        Assert.Empty(identity.LoadOwnedBusIds());
+
+        // Case 2: Device hot-swaps to denied Mass Storage before bind -> BindDevice must never be invoked.
+        var swapExporter = new BindRaceExporter(
+            initialDevice: allowed,
+            preBindDevice: swappedMassStorage,
+            postBindDevice: swappedMassStorage,
+            bindResult: Result<bool>.Ok(true),
+            externalMatchAfterBind: false);
+        var swapWorker = new HubHostWorker(NullLogger<HubHostWorker>.Instance, NullLoggerFactory.Instance, loader, swapExporter, identity);
+        typeof(HubHostWorker).GetField("_config", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(swapWorker, loaded.Value!);
+        await swapWorker.ReconcileStartupAsync(CancellationToken.None);
+        Assert.Equal(0, swapExporter.BindCalls);
+        Assert.Empty(identity.LoadOwnedBusIds());
+        var summary = Assert.Single(swapWorker.GetDeviceSummaries());
+        Assert.Equal(nameof(HubPolicyOutcome.DeniedMassStorage), summary.PolicyOutcome);
+    }
+
+    [Fact]
     public async Task NamedPipeIpcServer_DetachAll_AttemptsRemainingPortsAfterFirstFailure()
     {
         string stateDir = Path.Combine(_tempDir, "detach-all-state");
@@ -565,6 +642,59 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
         await reconciler.ReconcileOnceAsync(CancellationToken.None);
 
         Assert.Equal(["0"], detachedPorts);
+    }
+
+    [Fact]
+    public void ControlCommandLine_VersionOutput_SupportsTextAndJsonOffline()
+    {
+        Assert.True(ControlCommandLine.IsRequested(["--version"]));
+        Assert.True(ControlCommandLine.IsRequested(["-V"]));
+        Assert.True(ControlCommandLine.IsRequested(["--hub-cli", "--version"]));
+
+        var info = ControlCommandLine.GetVersionInfo();
+        Assert.Equal("EtherBus.Service", info.Product);
+        Assert.False(string.IsNullOrWhiteSpace(info.Version));
+        Assert.False(string.IsNullOrWhiteSpace(info.InformationalVersion));
+
+        string text = ControlCommandLine.FormatVersionOutput(info, asJson: false);
+        Assert.Contains("EtherBus.Service", text, StringComparison.Ordinal);
+        Assert.Contains("Runtime:", text, StringComparison.Ordinal);
+
+        string json = ControlCommandLine.FormatVersionOutput(info, asJson: true);
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal(info.Version, doc.RootElement.GetProperty("version").GetString());
+        Assert.Equal(info.InformationalVersion, doc.RootElement.GetProperty("informationalVersion").GetString());
+    }
+
+    private sealed class BindRaceExporter(
+        PhysicalUsbDevice initialDevice,
+        PhysicalUsbDevice preBindDevice,
+        PhysicalUsbDevice postBindDevice,
+        Result<bool> bindResult,
+        bool externalMatchAfterBind) : IUsbHostExporter
+    {
+        private bool _externalMatchVisible;
+        public int BindCalls { get; private set; }
+        public int UnbindCalls { get; private set; }
+        public bool IsHostDriverAvailable(out string diagnosticMessage) { diagnosticMessage = "ok"; return true; }
+        public IReadOnlyList<PhysicalUsbDevice> EnumeratePhysicalDevices() => [initialDevice];
+        public PhysicalUsbDevice? EnumeratePhysicalDevice(string busId) => BindCalls == 0 ? preBindDevice : postBindDevice;
+        public IReadOnlyList<string> ReadKernelMatchBusIds() => _externalMatchVisible ? [initialDevice.BusId] : [];
+        public Result<LinuxUsbIpKernelStatus> ReadKernelDeviceStatus(string busId) => Result<LinuxUsbIpKernelStatus>.Ok(LinuxUsbIpKernelStatus.Available);
+        public Result<UsbIpDeviceWireDescriptor> ReadWireDescriptor(string busId) => Result<UsbIpDeviceWireDescriptor>.Fail("NONE", "none");
+        public Result<bool> BindDevice(string busId)
+        {
+            BindCalls++;
+            if (externalMatchAfterBind)
+            {
+                _externalMatchVisible = true;
+            }
+            return bindResult;
+        }
+        public Result<bool> UnbindDevice(string busId) { UnbindCalls++; return Result<bool>.Ok(true); }
+        public Result<bool> RemoveMatchBusId(string busId) => Result<bool>.Ok(true);
+        public Result<bool> HandoffSocketToKernel(string busId, Socket acceptedSocket) => Result<bool>.Ok(true);
+        public Result<bool> RequestKernelDisconnect(string busId) => Result<bool>.Ok(true);
     }
 
     private sealed class CountingOrphanExporter : IUsbHostExporter
