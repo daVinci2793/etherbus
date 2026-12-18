@@ -23,7 +23,9 @@ public sealed record ControllerPickerOption(
     string Display,
     string? DeviceName,
     string HardwareId,
-    string? HostIp);
+    string? HostIp,
+    string? Serial = null,
+    string? Transport = null);
 
 /// <summary>
 /// Pure functional operations for managing the ordered list of persistent virtual gamepad slots
@@ -70,7 +72,8 @@ public static partial class GamepadSlotEditor
         string? defaultHostIp = null,
         string? boundHardwareId = null,
         string? label = null,
-        string? boundDeviceName = null)
+        string? boundDeviceName = null,
+        string? boundSerial = null)
     {
         ArgumentNullException.ThrowIfNull(current);
         if (current.Count >= MaxSlots)
@@ -83,13 +86,17 @@ public static partial class GamepadSlotEditor
         string? normalizedHw = string.IsNullOrWhiteSpace(boundHardwareId)
             ? null
             : boundHardwareId.Trim().ToLowerInvariant();
+        string? normalizedSerial = string.IsNullOrWhiteSpace(boundSerial) ? null : boundSerial.Trim();
         if (normalizedHw is not null)
         {
             var existing = current.FirstOrDefault(s =>
                 string.Equals(s.BoundHardwareId, normalizedHw, StringComparison.OrdinalIgnoreCase) &&
                 (string.IsNullOrWhiteSpace(defaultHostIp) ||
                  string.IsNullOrWhiteSpace(s.BoundHostIp) ||
-                 string.Equals(s.BoundHostIp, defaultHostIp.Trim(), StringComparison.OrdinalIgnoreCase)));
+                 string.Equals(s.BoundHostIp, defaultHostIp.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                (normalizedSerial is null ||
+                 string.IsNullOrWhiteSpace(s.BoundSerial) ||
+                 string.Equals(s.BoundSerial.Trim(), normalizedSerial, StringComparison.OrdinalIgnoreCase)));
             if (existing is not null)
             {
                 return Result<IReadOnlyList<GamepadSlotConfig>>.Fail(
@@ -111,6 +118,7 @@ public static partial class GamepadSlotEditor
             Profile: VirtualGamepadProfile.Xbox360,
             BoundHostIp: nextHost,
             BoundHardwareId: normalizedHw,
+            BoundSerial: normalizedSerial,
             BoundDeviceName: nextDeviceName));
         return Result<IReadOnlyList<GamepadSlotConfig>>.Ok(Renumber(next));
     }
@@ -186,18 +194,39 @@ public static partial class GamepadSlotEditor
     public static GamepadSlotConfig? FindSlotForDevice(
         IReadOnlyList<GamepadSlotConfig>? slots,
         string serverIp,
-        string? hardwareId)
+        string? hardwareId,
+        string? serialNumber = null)
     {
         if (slots is null || slots.Count == 0 || string.IsNullOrWhiteSpace(hardwareId))
         {
             return null;
         }
 
+        string cleanHw = hardwareId.Trim();
+        string cleanHost = serverIp.Trim();
+        string? cleanSerial = string.IsNullOrWhiteSpace(serialNumber) ? null : serialNumber.Trim();
+
+        if (cleanSerial is not null)
+        {
+            var exactSerial = slots.FirstOrDefault(s =>
+                !string.IsNullOrWhiteSpace(s.BoundHardwareId) &&
+                string.Equals(s.BoundHardwareId, cleanHw, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(s.BoundSerial) &&
+                string.Equals(s.BoundSerial.Trim(), cleanSerial, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrWhiteSpace(s.BoundHostIp) ||
+                 string.Equals(s.BoundHostIp, cleanHost, StringComparison.OrdinalIgnoreCase)));
+            if (exactSerial is not null)
+            {
+                return exactSerial;
+            }
+        }
+
         return slots.FirstOrDefault(s =>
             !string.IsNullOrWhiteSpace(s.BoundHardwareId) &&
-            string.Equals(s.BoundHardwareId, hardwareId.Trim(), StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(s.BoundHardwareId, cleanHw, StringComparison.OrdinalIgnoreCase) &&
+            (cleanSerial is null || string.IsNullOrWhiteSpace(s.BoundSerial)) &&
             (string.IsNullOrWhiteSpace(s.BoundHostIp) ||
-             string.Equals(s.BoundHostIp, serverIp.Trim(), StringComparison.OrdinalIgnoreCase)));
+             string.Equals(s.BoundHostIp, cleanHost, StringComparison.OrdinalIgnoreCase)));
     }
 
     public static VirtualGamepadProfileInfo DescribeProfile(
@@ -307,10 +336,11 @@ public static partial class GamepadSlotEditor
         IReadOnlyList<SavedFavorite>? favorites,
         IReadOnlyList<GamepadSlotConfig>? slots)
     {
-        var raw = new List<(string? DeviceName, string HardwareId, string? HostIp)>();
-        var seen = new HashSet<(string Host, string Hw)>();
+        var raw = new List<(string? DeviceName, string HardwareId, string? HostIp, string? Serial, string? Transport)>();
+        var seenExact = new HashSet<(string Host, string Hw, string Serial)>();
+        var seenHostHw = new HashSet<(string Host, string Hw)>();
 
-        void TryAdd(string? hostIp, string? hardwareId, string? deviceName)
+        void TryAdd(string? hostIp, string? hardwareId, string? deviceName, string? serial = null, string? transport = null, bool allowMultipleSerials = false)
         {
             if (string.IsNullOrWhiteSpace(hardwareId))
             {
@@ -319,20 +349,37 @@ public static partial class GamepadSlotEditor
 
             string normalizedHw = hardwareId.Trim().ToLowerInvariant();
             string? normalizedHost = string.IsNullOrWhiteSpace(hostIp) ? null : hostIp.Trim();
-            var key = (normalizedHost?.ToLowerInvariant() ?? string.Empty, normalizedHw);
-            if (!seen.Add(key))
+            string hostKey = normalizedHost?.ToLowerInvariant() ?? string.Empty;
+            string? normalizedSerial = string.IsNullOrWhiteSpace(serial) ? null : serial.Trim();
+            string serialKey = normalizedSerial?.ToLowerInvariant() ?? string.Empty;
+
+            if (!allowMultipleSerials && seenHostHw.Contains((hostKey, normalizedHw)))
             {
                 return;
             }
 
+            if (!seenExact.Add((hostKey, normalizedHw, serialKey)))
+            {
+                return;
+            }
+
+            seenHostHw.Add((hostKey, normalizedHw));
             string? normalizedName = GamepadValidation.NormalizeDeviceName(deviceName, normalizedHw);
-            raw.Add((normalizedName, normalizedHw, normalizedHost));
+            raw.Add((normalizedName, normalizedHw, normalizedHost, normalizedSerial, transport));
         }
 
         if (hosts is not null)
         {
             foreach (var h in hosts)
             {
+                if (h.Gamepads is not null)
+                {
+                    foreach (var g in h.Gamepads)
+                    {
+                        TryAdd(h.ServerIp, g.HardwareId, g.Name, g.SerialNumber, g.Transport, allowMultipleSerials: true);
+                    }
+                }
+
                 foreach (var d in h.Devices)
                 {
                     TryAdd(h.ServerIp, d.HardwareId, d.Description);
@@ -352,7 +399,11 @@ public static partial class GamepadSlotEditor
         {
             foreach (var s in slots)
             {
-                TryAdd(s.BoundHostIp, s.BoundHardwareId, s.BoundDeviceName);
+                string hk = string.IsNullOrWhiteSpace(s.BoundHostIp) ? string.Empty : s.BoundHostIp.Trim().ToLowerInvariant();
+                string hwk = string.IsNullOrWhiteSpace(s.BoundHardwareId) ? string.Empty : s.BoundHardwareId.Trim().ToLowerInvariant();
+                // Allow distinct serial-pinned offline slots while avoiding duplicating an already-listed unserialed USB device row.
+                bool allowDistinctSerial = !string.IsNullOrWhiteSpace(s.BoundSerial) && !seenExact.Contains((hk, hwk, string.Empty));
+                TryAdd(s.BoundHostIp, s.BoundHardwareId, s.BoundDeviceName, s.BoundSerial, allowMultipleSerials: allowDistinctSerial);
             }
         }
 
@@ -361,13 +412,23 @@ public static partial class GamepadSlotEditor
             .ToDictionary(static g => g.Key, static g => g.Count(), StringComparer.OrdinalIgnoreCase);
 
         var options = new List<ControllerPickerOption>(raw.Count);
-        foreach (var (deviceName, hw, hostIp) in raw)
+        foreach (var (deviceName, hw, hostIp, serial, transport) in raw)
         {
             string baseLabel = deviceName is not null ? $"{deviceName} ({hw})" : hw;
+            if (!string.IsNullOrEmpty(transport) && string.Equals(transport, "bluetooth", StringComparison.OrdinalIgnoreCase))
+            {
+                baseLabel += " [BT]";
+            }
+
+            if (!string.IsNullOrEmpty(serial) && hwCounts[hw] > 1)
+            {
+                baseLabel += $" #{serial}";
+            }
+
             string display = hwCounts[hw] > 1 && !string.IsNullOrEmpty(hostIp)
                 ? $"{baseLabel} @ {hostIp}"
                 : baseLabel;
-            options.Add(new ControllerPickerOption(display, deviceName, hw, hostIp));
+            options.Add(new ControllerPickerOption(display, deviceName, hw, hostIp, serial, transport));
         }
 
         return options;
@@ -383,12 +444,39 @@ public static partial class GamepadSlotEditor
         }
 
         string targetHw = slot.BoundHardwareId.Trim();
-        if (!string.IsNullOrWhiteSpace(slot.BoundHostIp))
+        string? targetHost = string.IsNullOrWhiteSpace(slot.BoundHostIp) ? null : slot.BoundHostIp.Trim();
+        string? targetSerial = string.IsNullOrWhiteSpace(slot.BoundSerial) ? null : slot.BoundSerial.Trim();
+
+        if (targetSerial is not null)
         {
-            string targetHost = slot.BoundHostIp.Trim();
+            if (targetHost is not null)
+            {
+                var exactSerial = options.FirstOrDefault(o =>
+                    string.Equals(o.HardwareId, targetHw, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(o.HostIp, targetHost, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(o.Serial, targetSerial, StringComparison.OrdinalIgnoreCase));
+                if (exactSerial is not null)
+                {
+                    return exactSerial;
+                }
+            }
+
+            var serialOnly = options.FirstOrDefault(o =>
+                string.Equals(o.HardwareId, targetHw, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(o.Serial, targetSerial, StringComparison.OrdinalIgnoreCase));
+            if (serialOnly is not null)
+            {
+                return serialOnly;
+            }
+        }
+
+        // Only fall back to unserialed entries (never cross-match a different controller's serial).
+        if (targetHost is not null)
+        {
             var exact = options.FirstOrDefault(o =>
                 string.Equals(o.HardwareId, targetHw, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(o.HostIp, targetHost, StringComparison.OrdinalIgnoreCase));
+                string.Equals(o.HostIp, targetHost, StringComparison.OrdinalIgnoreCase) &&
+                string.IsNullOrWhiteSpace(o.Serial));
             if (exact is not null)
             {
                 return exact;
@@ -396,7 +484,8 @@ public static partial class GamepadSlotEditor
         }
 
         return options.FirstOrDefault(o =>
-            string.Equals(o.HardwareId, targetHw, StringComparison.OrdinalIgnoreCase));
+            string.Equals(o.HardwareId, targetHw, StringComparison.OrdinalIgnoreCase) &&
+            string.IsNullOrWhiteSpace(o.Serial));
     }
 
     public static GamepadSlotConfig ApplyControllerSelection(
@@ -422,12 +511,15 @@ public static partial class GamepadSlotEditor
             string? resolvedHost = selectedOption.HostIp ?? current.BoundHostIp ?? fallbackHostIp;
             bool sameHost = string.Equals(current.BoundHostIp ?? "", resolvedHost ?? "", StringComparison.OrdinalIgnoreCase);
             string? resolvedName = selectedOption.DeviceName ?? (sameHw ? current.BoundDeviceName : null);
+            string? resolvedSerial = !string.IsNullOrWhiteSpace(selectedOption.Serial)
+                ? selectedOption.Serial
+                : (sameHw && sameHost ? current.BoundSerial : null);
             return current with
             {
                 BoundHardwareId = selectedOption.HardwareId,
                 BoundHostIp = resolvedHost,
                 BoundDeviceName = resolvedName,
-                BoundSerial = sameHw && sameHost ? current.BoundSerial : null
+                BoundSerial = resolvedSerial
             };
         }
 

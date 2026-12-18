@@ -21,5 +21,7 @@ public static class SnapshotContent
         left.DiscoveredHosts.Zip(right.DiscoveredHosts).All(pair =>
             pair.First.ServerIp == pair.Second.ServerIp &&
             pair.First.Devices.OrderBy(d => d.BusId, StringComparer.Ordinal)
-                .SequenceEqual(pair.Second.Devices.OrderBy(d => d.BusId, StringComparer.Ordinal)));
+                .SequenceEqual(pair.Second.Devices.OrderBy(d => d.BusId, StringComparer.Ordinal)) &&
+            (pair.First.Gamepads ?? []).OrderBy(g => g.DeviceKey, StringComparer.Ordinal)
+                .SequenceEqual((pair.Second.Gamepads ?? []).OrderBy(g => g.DeviceKey, StringComparer.Ordinal)));
 }

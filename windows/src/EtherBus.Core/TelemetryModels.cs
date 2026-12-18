@@ -70,7 +70,9 @@ public sealed record RemoteHostMetricsSummary(
     [property: JsonPropertyName("rumblePacketsHandled")] long RumblePacketsHandled = 0,
     [property: JsonPropertyName("authRejections")] long AuthRejections = 0,
     [property: JsonPropertyName("usbUrbErrors")] long? UsbUrbErrors = null,
-    [property: JsonPropertyName("kernelReclaimErrors")] long? KernelReclaimErrors = null);
+    [property: JsonPropertyName("kernelReclaimErrors")] long? KernelReclaimErrors = null,
+    [property: JsonPropertyName("detectedGamepads")] int? DetectedGamepads = null,
+    [property: JsonPropertyName("activeGamepadStreams")] int? ActiveGamepadStreams = null);
 
 public static class TelemetryConstants
 {
