@@ -10,7 +10,7 @@
     <Authors>EtherBus Contributors</Authors>
     <Company>EtherBus</Company>
     <Product>EtherBus</Product>
-    <Version>2.3.2</Version><!-- x-release-please-version -->
+    <Version>2.3.3</Version><!-- x-release-please-version -->
     <Copyright>Copyright © 2025-2026 EtherBus Contributors - GNU GPL v3.0</Copyright>
     <NeutralLanguage>en</NeutralLanguage>
   </PropertyGroup>
