@@ -47,9 +47,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run portable .NET tests on Linux
-        run: docker build --target tests -f docker/Dockerfile.service .
+        run: docker build --target tests --build-arg ETHERBUS_TEST_RUN_ID=${{ github.run_id }}-${{ github.run_attempt }} --output type=cacheonly -f docker/Dockerfile.service .
       - name: Validate Debian package, shell scripts and systemd unit
-        run: docker build --target package-checks -f docker/Dockerfile.service .
+        run: docker build --target package-checks --build-arg ETHERBUS_TEST_RUN_ID=${{ github.run_id }}-${{ github.run_attempt }} --output type=cacheonly -f docker/Dockerfile.service .
       - name: Exercise live Unix IPC authorization
         shell: pwsh
         run: |

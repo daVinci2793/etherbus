@@ -5,9 +5,11 @@ Uses the portable toolchain under .tools/ so nothing pollutes global PATH.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "win-bundle", "android-test", "android-build", "android-publish", "test-all", "style-check", "style-fix", "adb-deploy", "shield-mirror", "linux-docker-test", "doctor")]
+    [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "win-bundle", "android-test", "android-build", "android-publish", "test-all", "style-check", "style-fix", "adb-deploy", "shield-mirror", "linux-docker-test", "linux-docker-clean", "hil-pi", "doctor")]
     [string]$Task = "test-all",
-    [string]$ShieldIp = ""
+    [string]$ShieldIp = "",
+    [switch]$KeepImage,
+    [switch]$PruneBuildCache
 )
 
 $ErrorActionPreference = "Stop"
@@ -205,16 +207,72 @@ function Invoke-ShieldMirror {
 }
 
 function Invoke-LinuxDockerTest {
-    Write-Host "=== [Docker] Building Linux EtherBus.Service image (.NET 10 LTS) ===" -ForegroundColor Cyan
-    docker build -f (Join-Path $Root "docker\Dockerfile.service") --target tests $Root
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    docker build -f (Join-Path $Root "docker\Dockerfile.service") --target package-checks $Root
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    docker build -f (Join-Path $Root "docker\Dockerfile.service") -t etherbus-service:dev $Root
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $prevBuildKit = $env:DOCKER_BUILDKIT
+    $env:DOCKER_BUILDKIT = "1"
+    $dockerfile = Join-Path $Root "docker\Dockerfile.service"
+    $runId = [Guid]::NewGuid().ToString("N").Substring(0, 12)
+    $smokeTag = "etherbus-service:smoke-$runId"
+    $builtSmokeImage = $false
 
-    Write-Host "=== [Docker] Running live Linux Unix Domain Socket IPC smoke test ===" -ForegroundColor Cyan
-    & (Join-Path $Root "docker\smoke-test.ps1") -Image etherbus-service:dev
+    try {
+        Write-Host "=== [Docker] Running Linux .NET 10 unit tests (cacheonly, run=$runId) ===" -ForegroundColor Cyan
+        docker build --progress=plain -f $dockerfile --target tests `
+            --build-arg "ETHERBUS_TEST_RUN_ID=$runId" `
+            --output type=cacheonly $Root
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Write-Host "=== [Docker] Running Debian package, shellcheck, lintian & systemd checks (cacheonly, run=$runId) ===" -ForegroundColor Cyan
+        docker build --progress=plain -f $dockerfile --target package-checks `
+            --build-arg "ETHERBUS_TEST_RUN_ID=$runId" `
+            --output type=cacheonly $Root
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        Write-Host "=== [Docker] Building ephemeral runtime smoke image ($smokeTag) ===" -ForegroundColor Cyan
+        docker build -f $dockerfile --target runtime `
+            --build-arg "ETHERBUS_EPHEMERAL=true" `
+            -t $smokeTag $Root
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $builtSmokeImage = $true
+
+        Write-Host "=== [Docker] Running live Linux Unix Domain Socket IPC smoke test ===" -ForegroundColor Cyan
+        & (Join-Path $Root "docker\smoke-test.ps1") -Image $smokeTag
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        if ($builtSmokeImage -and -not $KeepImage) {
+            docker image rm -f $smokeTag 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Failed to remove ephemeral Docker image '$smokeTag'; run '.\dev.ps1 linux-docker-clean'."
+            }
+        }
+        # Clean only dangling ephemeral EtherBus images left by interrupted runs; never touch unrelated images.
+        docker image prune --force --filter "label=com.etherbus.ephemeral=true" 2>$null | Out-Null
+        $env:DOCKER_BUILDKIT = $prevBuildKit
+    }
+}
+
+function Invoke-LinuxDockerClean {
+    Write-Host "=== [Docker] Cleaning ephemeral EtherBus test containers and images ===" -ForegroundColor Cyan
+    $containers = @(docker ps -aq --filter "label=com.etherbus.ephemeral=true" 2>$null | Where-Object { $_ })
+    if ($containers.Count -gt 0) {
+        docker rm -f @containers | Out-Null
+    }
+    $images = @(docker images -q --filter "label=com.etherbus.ephemeral=true" 2>$null | Select-Object -Unique | Where-Object { $_ })
+    if ($images.Count -gt 0) {
+        docker image rm -f @images | Out-Null
+    }
+    # Also remove legacy dev/smoke etherbus-service tags created before labels existed.
+    $legacyRefs = @(docker images --format "{{.Repository}}:{{.Tag}}" "etherbus-service" 2>$null | Where-Object { $_ -and ($_ -eq "etherbus-service:dev" -or $_ -like "etherbus-service:smoke-*") })
+    if ($legacyRefs.Count -gt 0) {
+        docker image rm -f @legacyRefs | Out-Null
+    }
+    if ($PruneBuildCache) {
+        Write-Host "=== [Docker] Pruning stale BuildKit cache (>24h, keeping up to 4GB) ===" -ForegroundColor Cyan
+        docker builder prune --force --filter "until=24h" --keep-storage=4GB
+    } else {
+        Write-Host "Tip: pass -PruneBuildCache to explicitly trim shared BuildKit cache (not pruned by default to preserve other projects)." -ForegroundColor DarkGray
+    }
+    Write-Host "=== [Docker] Disk usage after cleanup ===" -ForegroundColor Cyan
+    docker system df
 }
 
 function Invoke-Doctor {
@@ -284,8 +342,10 @@ switch ($Task) {
     "style-fix"        { Invoke-Style -Fix }
     "adb-deploy"        { Invoke-AdbDeploy }
     "shield-mirror"     { Invoke-ShieldMirror }
-    "linux-docker-test" { Invoke-LinuxDockerTest }
-    "doctor"            { Invoke-Doctor }
+    "linux-docker-test"  { Invoke-LinuxDockerTest }
+    "linux-docker-clean" { Invoke-LinuxDockerClean }
+    "hil-pi"             { & (Join-Path $Root "scripts\hil-pi-suite.ps1"); if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+    "doctor"             { Invoke-Doctor }
 }
 } finally {
     Pop-Location
