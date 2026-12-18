@@ -235,6 +235,33 @@ not traverse, add the host under `staticPeers` in `hub.json` (or save its IP in
 `EtherBus.UI`), pair once using the fingerprint and code from `sudo etherbus-cli
 pair`, and attach normally.
 
+### Headless Linux gamepad streaming (`evdev` -> UDP `3245`)
+
+Linux hubs (`role: "host"` or `role: "both"`) automatically discover physical USB
+and Bluetooth gamepads exposed under `/dev/input/event*` and advertise them in
+authenticated `TCP 3246` `LIST` responses (`gamepads[]`) with zero `hub.json`
+edits required:
+
+- **Authoritative PC leases**: Paired Windows or Linux gaming machines push
+  slot assignments via `SET_GAMEPAD_SLOTS` over pinned TLS `3246`. Leases and
+  32-byte HMAC keys stay strictly in memory under a monotonic lease TTL
+  (`35s` default), expiring cleanly if the gaming machine disconnects and
+  revoking immediately on `UNPAIR` or `sudo etherbus-cli peers revoke <id>`.
+- **Multi-PC & anti-loopback safety**: Only one paired client holds an active
+  gamepad lease at a time (conflicting clients receive `LEASE_BUSY`). Locally
+  created `/dev/uinput` virtual pads (`/sys/devices/virtual/input/`), imported
+  `/vhci_hcd.` virtual devices, `BUS_VIRTUAL`, and unverified userspace `uhid`
+  nodes are strictly excluded from gamepad discovery.
+- **Bidirectional `EV_FF` rumble**: Reverse authenticated 36-byte `EBRB` rumble
+  frames actuate physical vibration motors via `EVIOCSFF` + `EV_FF` (with a
+  15-second hardware fail-safe ceiling and immediate zeroing + `EVIOCRMFF` on
+  disconnect, lease expiry, or revocation).
+- **`usbip-host` mutual exclusion**: When a USB gamepad is also matched by a
+  `hub.json` raw USB export rule, an active gamepad lease automatically yields
+  the idle controller back to Linux's native input driver (`xpad`,
+  `hid-playstation`, `hid-generic`) without disrupting active raw USB/IP
+  sessions.
+
 ## Observability and diagnostics
 
 `EtherBus.Service` emits local-first metrics, traces, and structured logs with
