@@ -22,6 +22,7 @@ ECHO_PID=""
 cleanup() {
   set +e
   if [ -n "$ECHO_PID" ]; then
+    pkill -P "$ECHO_PID" 2>/dev/null || true
     kill "$ECHO_PID" 2>/dev/null || true
   fi
   if [ -d "$GADGET_ROOT" ]; then
@@ -83,10 +84,19 @@ create_acm_gadget
 sleep 2
 
 if [ -e /dev/ttyGS0 ]; then
-  stty -F /dev/ttyGS0 raw -echo 2>/dev/null || true
-  cat /dev/ttyGS0 > /dev/ttyGS0 &
+  # Keep the gadget echo responder alive across USB resets (e.g. usbip-host bind/attach re-enumeration)
+  # where /dev/ttyGS0 delivers HUP/EOF before the host re-opens /dev/ttyACM0.
+  (
+    while :; do
+      if [ -e /dev/ttyGS0 ]; then
+        stty -F /dev/ttyGS0 raw -echo 2>/dev/null || true
+        cat /dev/ttyGS0 > /dev/ttyGS0 2>/dev/null || true
+      fi
+      sleep 0.2
+    done
+  ) &
   ECHO_PID=$!
-  echo "Gadget echo responder active on /dev/ttyGS0 (PID $ECHO_PID)."
+  echo "Gadget echo responder loop active on /dev/ttyGS0 (PID $ECHO_PID)."
 fi
 
 echo "=== 3. Checking etherbus-cli status, devices, and etherbus-group non-root IPC gate ==="
