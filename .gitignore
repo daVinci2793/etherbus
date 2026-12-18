@@ -19,3 +19,9 @@ local.properties
 
 # Local browser inspection artifacts
 .playwright-mcp/
+
+# Local HIL / VM test harness state and profiles (never commit personal LAN IPs, serials, or VM disks)
+.hil-profile.local.json
+.vm-harness/
+artifacts/
+

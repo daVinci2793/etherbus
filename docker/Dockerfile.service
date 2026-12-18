@@ -16,21 +16,37 @@ RUN dotnet publish windows/src/EtherBus.Service/EtherBus.Service.csproj \
 
 FROM build AS tests
 COPY windows/tests/EtherBus.Tests/ ./windows/tests/EtherBus.Tests/
-RUN dotnet test windows/tests/EtherBus.Tests/EtherBus.Tests.csproj \
-    -c Release --filter "Platform!=Windows" --nologo --verbosity minimal
+RUN dotnet build windows/tests/EtherBus.Tests/EtherBus.Tests.csproj \
+    -c Release --nologo --verbosity quiet
+ARG ETHERBUS_TEST_RUN_ID=default
+RUN test -n "$ETHERBUS_TEST_RUN_ID" && \
+    dotnet test windows/tests/EtherBus.Tests/EtherBus.Tests.csproj \
+        -c Release --no-build --filter "Platform!=Windows" --nologo --verbosity minimal
 
 FROM build AS package-checks
 RUN apt-get update -qq && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        lintian shellcheck systemd > /tmp/etherbus-build-tools.log && apt-get clean
+        lintian shellcheck systemd > /tmp/etherbus-build-tools.log && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* /tmp/etherbus-build-tools.log
 COPY packaging/debian/ ./packaging/debian/
-RUN shellcheck packaging/debian/build-deb.sh packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm && \
+ARG ETHERBUS_TEST_RUN_ID=default
+RUN test -n "$ETHERBUS_TEST_RUN_ID" && \
+    shellcheck packaging/debian/build-deb.sh packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm && \
     bash packaging/debian/build-deb.sh 0.0.0 amd64 /app/publish /tmp/package && \
     lintian --fail-on error /tmp/package/*.deb && \
     dpkg-deb --extract /tmp/package/etherbus-service_0.0.0-1_amd64.deb / && \
-    systemd-analyze verify /usr/lib/systemd/system/etherbus.service
+    systemd-analyze verify /usr/lib/systemd/system/etherbus.service && \
+    rm -rf /tmp/package
+
+FROM scratch AS publish-export
+COPY --from=build /app/publish/ /
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0@sha256:fd9f0ef6eebba5a6b277dc9bdc035f0e026b01cd76b7f31ebb589fae2ed552b6 AS runtime
+ARG ETHERBUS_EPHEMERAL=false
+LABEL org.opencontainers.image.source="https://github.com/daVinci2793/etherbus" \
+      com.etherbus.project="etherbus" \
+      com.etherbus.ephemeral="${ETHERBUS_EPHEMERAL}"
 RUN groupadd --system etherbus
 WORKDIR /app
 COPY --from=build /app/publish/ ./
