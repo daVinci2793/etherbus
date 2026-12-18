@@ -29,8 +29,17 @@
     <GetFileHash Files="$(PublishDir)\drivers\usbip2_ude.cat" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="UdeCatHash" />
     </GetFileHash>
+    <GetFileHash Files="$(PublishDir)\drivers\usbip2_filter.inf" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="FilterInfHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(PublishDir)\drivers\usbip2_filter.sys" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="FilterSysHash" />
+    </GetFileHash>
+    <GetFileHash Files="$(PublishDir)\drivers\usbip2_filter.cat" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="FilterCatHash" />
+    </GetFileHash>
     <PropertyGroup>
-      <DefineConstants>$(DefineConstants);ServiceHash=$(ServiceHash);UdeInfHash=$(UdeInfHash);UdeSysHash=$(UdeSysHash);UdeCatHash=$(UdeCatHash)</DefineConstants>
+      <DefineConstants>$(DefineConstants);ServiceHash=$(ServiceHash);UdeInfHash=$(UdeInfHash);UdeSysHash=$(UdeSysHash);UdeCatHash=$(UdeCatHash);FilterInfHash=$(FilterInfHash);FilterSysHash=$(FilterSysHash);FilterCatHash=$(FilterCatHash)</DefineConstants>
     </PropertyGroup>
   </Target>
 </Project>

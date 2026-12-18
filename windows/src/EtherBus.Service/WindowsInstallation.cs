@@ -267,14 +267,21 @@ internal static class WindowsInstallation
         string infPath = Path.Combine(driversDirectory, "usbip2_ude.inf");
         string sysPath = Path.Combine(driversDirectory, "usbip2_ude.sys");
         string catPath = Path.Combine(driversDirectory, "usbip2_ude.cat");
+        string filterInfPath = Path.Combine(driversDirectory, "usbip2_filter.inf");
+        string filterSysPath = Path.Combine(driversDirectory, "usbip2_filter.sys");
+        string filterCatPath = Path.Combine(driversDirectory, "usbip2_filter.cat");
 
         // Hold read-only handles across hash verification and installation to close TOCTOU.
         using var infHandle = OpenVerifiedArtifact(infPath, "usbip2_ude.inf", expectedHashes);
         using var sysHandle = OpenVerifiedArtifact(sysPath, "usbip2_ude.sys", expectedHashes);
         using var catHandle = OpenVerifiedArtifact(catPath, "usbip2_ude.cat", expectedHashes);
+        using var filterInfHandle = OpenVerifiedArtifact(filterInfPath, "usbip2_filter.inf", expectedHashes);
+        using var filterSysHandle = OpenVerifiedArtifact(filterSysPath, "usbip2_filter.sys", expectedHashes);
+        using var filterCatHandle = OpenVerifiedArtifact(filterCatPath, "usbip2_filter.cat", expectedHashes);
 
+        string pnpUtilExe = Path.Combine(Environment.SystemDirectory, "pnputil.exe");
         var staged = await RunDriverToolAsync(DriverSetupTool.PnpUtil,
-            Path.Combine(Environment.SystemDirectory, "pnputil.exe"), ["/add-driver", infPath, "/install"], directory, ct).ConfigureAwait(false);
+            pnpUtilExe, ["/add-driver", infPath, "/install"], directory, ct).ConfigureAwait(false);
         if (!staged.IsSuccess)
         {
             throw new InvalidOperationException(staged.ErrorMessage);
@@ -289,6 +296,17 @@ internal static class WindowsInstallation
                 throw new InvalidOperationException("The USB/IP root device was not created.");
             }
         }
+
+        // Install the companion usbip2_filter Extension INF on USB\ROOT_HUB30 so Windows UDECX forwards
+        // SET_CONFIGURATION, SET_INTERFACE, and CLEAR_HALT control transfers to remote USB/IP hosts.
+        var filterStaged = await RunDriverToolAsync(DriverSetupTool.PnpUtil,
+            pnpUtilExe, ["/add-driver", filterInfPath, "/install"], directory, ct).ConfigureAwait(false);
+        if (!filterStaged.IsSuccess)
+        {
+            throw new InvalidOperationException(filterStaged.ErrorMessage);
+        }
+
+        reboot |= filterStaged.Value;
         return reboot ? 3010 : 0;
     }
 
@@ -447,6 +465,34 @@ internal static class WindowsInstallation
 
         var output = result.Value!;
         return WindowsInstallationPolicy.InterpretDriverResult(tool, output.ExitCode, output.StandardOutput, output.StandardError);
+    }
+
+    internal enum FilterDriverState
+    {
+        Missing = 0,
+        RebootPending = 1,
+        Running = 2
+    }
+
+    internal static FilterDriverState GetFilterDriverState()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\usbip2_filter");
+            if (key is null)
+            {
+                return FilterDriverState.Missing;
+            }
+
+            using var sc = new ServiceController("usbip2_filter");
+            return sc.Status == ServiceControllerStatus.Running
+                ? FilterDriverState.Running
+                : FilterDriverState.RebootPending;
+        }
+        catch
+        {
+            return FilterDriverState.Missing;
+        }
     }
 
     internal static unsafe bool HubExists(bool requireStarted = false)
