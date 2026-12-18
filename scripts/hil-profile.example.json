@@ -1,0 +1,42 @@
+{
+  "host": "192.0.2.50",
+  "sshUser": "admin",
+  "sshKeyPath": "~/.ssh/id_ed25519",
+  "sudoDpapiSecretPath": "%LOCALAPPDATA%\\EtherBus\\secrets\\etherbus-pi-sudo.dpapi",
+  "requireAllFixtures": false,
+  "fixtures": [
+    {
+      "name": "usb3-gbe-adapter",
+      "kind": "ethernet",
+      "hardwareId": "0b95:1790",
+      "cycles": 2,
+      "pingTargets": [
+        "192.0.2.1",
+        "1.1.1.1"
+      ]
+    },
+    {
+      "name": "usb2-mass-storage",
+      "kind": "massStorage",
+      "hardwareId": "058f:6387",
+      "serialNumber": "EB-TEST-0001",
+      "expectedVolumeLabel": "HIL_SCRATCH",
+      "allowDestructiveWriteTest": true,
+      "writeSizeMiB": 4,
+      "cycles": 2
+    },
+    {
+      "name": "usb2-ftdi-uart",
+      "kind": "serial",
+      "hardwareId": "0403:6001",
+      "serialLoopback": false,
+      "cycles": 1
+    },
+    {
+      "name": "usb2-hid-gamepad",
+      "kind": "hid",
+      "hardwareId": "2dc8:3106",
+      "cycles": 1
+    }
+  ]
+}
