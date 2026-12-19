@@ -38,6 +38,26 @@ public sealed record GamepadSlotStatus(
     double PacketsPerSecond = 0,
     bool SupportsRumble = false);
 
+public sealed record GamepadSlotLiveSnapshot(
+    int SlotIndex,
+    GamepadSlotState State,
+    GamepadInputState StateSnapshot,
+    double PacketsPerSecond,
+    long DroppedFrames,
+    DateTimeOffset? LastPacketUtc,
+    bool SupportsRumble,
+    bool HasActiveSender);
+
+public sealed record GamepadLiveStatesResponse(
+    IReadOnlyList<GamepadSlotLiveSnapshot> Slots,
+    DateTimeOffset CapturedAtUtc);
+
+public sealed record TestGamepadRumblePayload(
+    int SlotIndex,
+    byte LargeMotor,
+    byte SmallMotor,
+    int DurationMs = 400);
+
 public sealed record GamepadInputState(
     uint Buttons,
     byte LeftTrigger,

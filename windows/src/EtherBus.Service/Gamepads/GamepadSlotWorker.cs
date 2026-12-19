@@ -92,6 +92,55 @@ public sealed class GamepadSlotWorker : BackgroundService
             Hosts: [.. _hostStatuses.Values.OrderBy(s => s.Host, StringComparer.OrdinalIgnoreCase)]);
     }
 
+    public GamepadLiveStatesResponse GetLiveStatesResponse() =>
+        new(_router.GetLiveSnapshots(slotIndex => _slotOwners.ContainsKey(slotIndex)), _clock.GetUtcNow());
+
+    /// <summary>
+    /// Fires a bounded (100..450 ms) test rumble pulse to an actively streaming slot without
+    /// ever allowing an expiring test timer to cancel newer real game rumble or a newer test pulse.
+    /// </summary>
+    public Result<bool> TriggerTestRumble(int slotIndex, byte largeMotor, byte smallMotor, int durationMs)
+    {
+        if (slotIndex is < 1 or > 4)
+        {
+            return Result<bool>.Fail("INVALID_SLOT", "SlotIndex must be between 1 and 4.");
+        }
+
+        if (!_slotOwners.ContainsKey(slotIndex))
+        {
+            return Result<bool>.Fail("SLOT_NOT_STREAMING", $"Player {slotIndex} is not currently streaming from a remote controller.");
+        }
+
+        int clampedDurationMs = Math.Clamp(durationMs, 100, 450);
+        long myGeneration = _rumbleDispatcher.SubmitAndAdvanceGeneration(slotIndex, largeMotor, smallMotor);
+
+        if (myGeneration > 0 && (largeMotor > 0 || smallMotor > 0))
+        {
+            var stopCt = _serviceStoppingToken;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(clampedDurationMs), _clock, stopCt).ConfigureAwait(false);
+                    if (!_rumbleDispatcher.SubmitIfGenerationMatches(slotIndex, myGeneration, 0, 0))
+                    {
+                        return;
+                    }
+
+                    // Send one redundant zero-stop frame 40 ms later for UDP reliability on Linux FF_RUMBLE.
+                    await Task.Delay(TimeSpan.FromMilliseconds(40), _clock, stopCt).ConfigureAwait(false);
+                    _rumbleDispatcher.SubmitIfGenerationMatches(slotIndex, myGeneration, 0, 0);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Service stopping; disposal handles motor cleanup.
+                }
+            }, CancellationToken.None);
+        }
+
+        return Result<bool>.Ok(true);
+    }
+
     public async Task<Result<GamepadSlotsResponse>> ConfigureSlotsAsync(IReadOnlyList<GamepadSlotConfig> slots, CancellationToken ct)
     {
         var validated = GamepadSlotRouter.ValidateSlotSet(slots);

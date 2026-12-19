@@ -28,6 +28,8 @@ public static class IpcCommands
     public const string GetGamepadSlots = "GetGamepadSlots";
     public const string ConfigureGamepadSlots = "ConfigureGamepadSlots";
     public const string NeutralizeSlot = "NeutralizeSlot";
+    public const string GetGamepadLiveStates = "GetGamepadLiveStates";
+    public const string TestGamepadRumble = "TestGamepadRumble";
     public const string InspectControlIdentity = "InspectControlIdentity";
     public const string PairHost = "PairHost";
     public const string ForgetHost = "ForgetHost";
@@ -61,6 +63,8 @@ public static class IpcCommands
         GetGamepadSlots,
         ConfigureGamepadSlots,
         NeutralizeSlot,
+        GetGamepadLiveStates,
+        TestGamepadRumble,
         InspectControlIdentity,
         PairHost,
         ForgetHost,

@@ -554,6 +554,21 @@ public sealed class NamedPipeIpcServer
                         return res.IsSuccess ? Ok(req.RequestId, new { ok = true }) : Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
                     }
 
+                case IpcCommands.GetGamepadLiveStates:
+                    return Ok(req.RequestId, _gamepadWorker.GetLiveStatesResponse());
+
+                case IpcCommands.TestGamepadRumble:
+                    {
+                        var payload = Deserialize<TestGamepadRumblePayload>(req.PayloadJson);
+                        if (payload is null)
+                        {
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "TestGamepadRumble payload is required.");
+                        }
+
+                        var res = _gamepadWorker.TriggerTestRumble(payload.SlotIndex, payload.LargeMotor, payload.SmallMotor, payload.DurationMs);
+                        return res.IsSuccess ? Ok(req.RequestId, new { ok = true }) : Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
+                    }
+
                 case IpcCommands.GetHubStatus:
                     {
                         if (_hubWorker is null)

@@ -242,6 +242,9 @@ public partial class MainWindow
     {
         panelGamepadSlots.Children.Clear();
         _slotStatusPills.Clear();
+        _slotTesterPanels.Clear();
+        var validIndices = _editableSlots.Select(static s => s.SlotIndex).ToHashSet();
+        _expandedTesterSlots.RemoveWhere(i => !validIndices.Contains(i));
         var bgPanel = (Brush)FindResource("BgPanel");
         var border = (Brush)FindResource("BorderSubtle");
         var fgPrimary = (Brush)FindResource("FgPrimary");
@@ -280,6 +283,7 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = emptyStack
             });
+            UpdateGamepadTesterPolling();
             return;
         }
 
@@ -352,6 +356,50 @@ public partial class MainWindow
             hdr.Children.Add(hdrLeft);
 
             var hdrRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            bool isExpanded = _expandedTesterSlots.Contains(slotNumber);
+            var testerPanel = new GamepadTesterPanel(slotNumber, cfg.Profile, TriggerTestRumbleFromUiAsync)
+            {
+                Visibility = isExpanded ? Visibility.Visible : Visibility.Collapsed
+            };
+            _slotTesterPanels[slotNumber] = testerPanel;
+
+            var btnTest = new Wpf.Ui.Controls.Button
+            {
+                Icon = new SymbolIcon(isExpanded ? SymbolRegular.ChevronUp20 : SymbolRegular.ChevronDown20),
+                Content = "Test",
+                Appearance = isExpanded ? ControlAppearance.Secondary : ControlAppearance.Transparent,
+                Foreground = isExpanded ? fgPrimary : fgSecondary,
+                Height = 28,
+                Padding = new Thickness(8, 0, 8, 0),
+                Margin = new Thickness(0, 0, 6, 0),
+                FontSize = 11.5,
+                IsEnabled = _gamepadBackendReady,
+                ToolTip = $"Show or hide live input tester and rumble bench for Player {slotNumber}"
+            };
+            btnTest.Click += (_, _) =>
+            {
+                if (_expandedTesterSlots.Contains(slotNumber))
+                {
+                    _expandedTesterSlots.Remove(slotNumber);
+                    testerPanel.Visibility = Visibility.Collapsed;
+                    btnTest.Icon = new SymbolIcon(SymbolRegular.ChevronDown20);
+                    btnTest.Appearance = ControlAppearance.Transparent;
+                    btnTest.Foreground = fgSecondary;
+                }
+                else
+                {
+                    _expandedTesterSlots.Add(slotNumber);
+                    testerPanel.Visibility = Visibility.Visible;
+                    btnTest.Icon = new SymbolIcon(SymbolRegular.ChevronUp20);
+                    btnTest.Appearance = ControlAppearance.Secondary;
+                    btnTest.Foreground = fgPrimary;
+                    _ = PollGamepadTesterTickAsync();
+                }
+
+                UpdateGamepadTesterPolling();
+            };
+            hdrRight.Children.Add(btnTest);
+
             var btnUp = new Wpf.Ui.Controls.Button
             {
                 Icon = new SymbolIcon(SymbolRegular.ArrowUp20),
@@ -401,7 +449,7 @@ public partial class MainWindow
 
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(240) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.25, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(175) });
 
             var nameCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
@@ -511,6 +559,7 @@ public partial class MainWindow
                     _editableSlots[idx] = _editableSlots[idx] with { Profile = p };
                     var selectedInfo = GamepadSlotEditor.DescribeProfile(p, _gamepadBackendSupportsRumble);
                     profBox.ToolTip = selectedInfo.CapabilitySummary;
+                    testerPanel.ApplyProfileGlyphs(p);
                     UpdateSlotHeaderNote(selectedInfo);
                     UpdateGamepadEditorButtons();
                 }
@@ -522,6 +571,7 @@ public partial class MainWindow
             var stack = new StackPanel();
             stack.Children.Add(hdr);
             stack.Children.Add(grid);
+            stack.Children.Add(testerPanel);
 
             panelGamepadSlots.Children.Add(new Border
             {
@@ -533,6 +583,87 @@ public partial class MainWindow
                 Margin = new Thickness(0, 0, 0, 8),
                 Child = stack
             });
+        }
+
+        UpdateGamepadTesterPolling();
+    }
+
+    private void UpdateGamepadTesterPolling()
+    {
+        bool shouldPoll = !_closing &&
+            WindowState != WindowState.Minimized &&
+            viewGamepads.Visibility == Visibility.Visible &&
+            _expandedTesterSlots.Count > 0;
+        if (shouldPoll && !_gamepadTesterTimer.IsEnabled)
+        {
+            _gamepadTesterTimer.Start();
+        }
+        else if (!shouldPoll && _gamepadTesterTimer.IsEnabled)
+        {
+            _gamepadTesterTimer.Stop();
+        }
+    }
+
+    private async Task PollGamepadTesterTickAsync()
+    {
+        if (_isTesterPolling || _closing || WindowState == WindowState.Minimized ||
+            viewGamepads.Visibility != Visibility.Visible || _expandedTesterSlots.Count == 0)
+        {
+            return;
+        }
+
+        _isTesterPolling = true;
+        try
+        {
+            var res = await _ipc.GetGamepadLiveStatesAsync(_windowLifetime.Token);
+            if (_closing)
+            {
+                return;
+            }
+
+            if (!res.IsSuccess)
+            {
+                foreach (int slotIndex in _expandedTesterSlots)
+                {
+                    if (_slotTesterPanels.TryGetValue(slotIndex, out var panel))
+                    {
+                        panel.UpdateOffline(res.ErrorMessage);
+                    }
+                }
+                return;
+            }
+
+            var bySlot = res.Value!.Slots.ToDictionary(static s => s.SlotIndex);
+            var nowUtc = res.Value.CapturedAtUtc;
+            foreach (int slotIndex in _expandedTesterSlots)
+            {
+                if (_slotTesterPanels.TryGetValue(slotIndex, out var panel))
+                {
+                    bySlot.TryGetValue(slotIndex, out var snap);
+                    panel.Update(snap, nowUtc);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closing
+        }
+        finally
+        {
+            _isTesterPolling = false;
+        }
+    }
+
+    private async Task TriggerTestRumbleFromUiAsync(int slotIndex, byte largeMotor, byte smallMotor)
+    {
+        var res = await _ipc.TestGamepadRumbleAsync(slotIndex, largeMotor, smallMotor, 400, _windowLifetime.Token);
+        if (res.IsSuccess)
+        {
+            SetStatus($"Sent 400 ms rumble test pulse to Player {slotIndex}.");
+        }
+        else
+        {
+            SetStatus($"Rumble test unavailable for Player {slotIndex}: {res.ErrorMessage}");
         }
     }
 

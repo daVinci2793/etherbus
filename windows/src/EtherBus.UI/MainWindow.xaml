@@ -82,35 +82,49 @@
 
                         <TextBlock Grid.Row="0" Text="Devices" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,12"/>
 
-                        <Border Grid.Row="1" Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="12,10" Margin="0,0,0,12">
+                        <Grid Grid.Row="1" Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MaxWidth="1040"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="12,10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Host IP" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource FgSecondary}"/>
+                                    <TextBox Grid.Column="1" x:Name="txtHostIp" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
+                                             ToolTip="IP address or hostname of a remote EtherBus / USB/IP server"/>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal">
+                                        <ui:Button x:Name="btnScanLan" Appearance="Primary" Icon="{ui:SymbolIcon Search24}" Content="Scan LAN" Height="34" Margin="0,0,8,0" Click="BtnScanLan_Click"
+                                                   ToolTip="Broadcast UDP 3241 and probe local /24 subnets for USB/IP hosts"/>
+                                        <ui:Button x:Name="btnQueryHost" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowSync24}" Content="Query Host" Height="34" Margin="0,0,8,0" Click="BtnQueryHost_Click"
+                                                   ToolTip="Query exported USB devices on the specified host"/>
+                                        <ui:Button x:Name="btnRefresh" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise24}" Content="Refresh" Height="34" Click="BtnRefresh_Click"
+                                                   ToolTip="Refresh live attached ports and daemon snapshot"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </Grid>
+
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" BorderThickness="0" Focusable="False" Background="Transparent">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*" MaxWidth="1040"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Host IP" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource FgSecondary}"/>
-                                <TextBox Grid.Column="1" x:Name="txtHostIp" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
-                                         ToolTip="IP address or hostname of a remote EtherBus / USB/IP server"/>
-                                <StackPanel Grid.Column="2" Orientation="Horizontal">
-                                    <ui:Button x:Name="btnScanLan" Appearance="Primary" Icon="{ui:SymbolIcon Search24}" Content="Scan LAN" Height="34" Margin="0,0,8,0" Click="BtnScanLan_Click"
-                                               ToolTip="Broadcast UDP 3241 and probe local /24 subnets for USB/IP hosts"/>
-                                    <ui:Button x:Name="btnQueryHost" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowSync24}" Content="Query Host" Height="34" Margin="0,0,8,0" Click="BtnQueryHost_Click"
-                                               ToolTip="Query exported USB devices on the specified host"/>
-                                    <ui:Button x:Name="btnRefresh" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise24}" Content="Refresh" Height="34" Click="BtnRefresh_Click"
-                                               ToolTip="Refresh live attached ports and daemon snapshot"/>
-                                </StackPanel>
+                                <StackPanel Grid.Column="0" x:Name="panelCards" Margin="0,0,14,12"/>
                             </Grid>
-                        </Border>
-
-                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-                            <StackPanel x:Name="panelCards" Margin="0,0,14,12"/>
                         </ScrollViewer>
                     </Grid>
 
                     <!-- VIEW 2: PERSISTENT GAMEPAD SLOTS -->
-                    <ScrollViewer x:Name="viewGamepads" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                        <StackPanel Margin="0,0,14,16">
+                    <ScrollViewer x:Name="viewGamepads" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" BorderThickness="0" Focusable="False" Background="Transparent">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MaxWidth="1040"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,14,16">
                             <TextBlock Text="Persistent Gamepad Slots" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,12"/>
 
                             <Border x:Name="bannerGamepadElevation" Visibility="Collapsed" Background="#2A1F0D" BorderBrush="#92400E" BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,12">
@@ -150,12 +164,17 @@
                             </ui:CardControl>
 
                             <StackPanel x:Name="panelGamepadSlots"/>
-                        </StackPanel>
+                            </StackPanel>
+                        </Grid>
                     </ScrollViewer>
 
                     <!-- VIEW 3: SETTINGS -->
-                    <ScrollViewer x:Name="viewSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                        <StackPanel Margin="0,0,14,16">
+                    <ScrollViewer x:Name="viewSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" BorderThickness="0" Focusable="False" Background="Transparent">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MaxWidth="1040"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,14,16">
                             <TextBlock Text="Settings" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" Margin="0,0,0,14"/>
 
                             <TextBlock Text="AUTOMATION" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
@@ -266,7 +285,8 @@
                                     </StackPanel>
                                 </ui:CardControl.Header>
                             </ui:CardControl>
-                        </StackPanel>
+                            </StackPanel>
+                        </Grid>
                     </ScrollViewer>
                 </Grid>
             </Border>

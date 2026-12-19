@@ -26,6 +26,8 @@ public sealed class GamepadSlotRouter
     private readonly Dictionary<int, HashSet<ulong>> _retiredEpochs = new();
     private readonly Dictionary<int, PpsWindow> _ppsWindows = new();
     private readonly Dictionary<int, TimeSpan> _lastReceived = new();
+    private readonly Dictionary<int, GamepadInputState> _latestStates = new();
+    private readonly Dictionary<int, long> _droppedFrames = new();
 
     public static Result<IReadOnlyList<GamepadSlotConfig>> ValidateSlotSet(IReadOnlyList<GamepadSlotConfig>? slots)
     {
@@ -104,6 +106,31 @@ public sealed class GamepadSlotRouter
             _retiredEpochs.Clear();
             _ppsWindows.Clear();
             _lastReceived.Clear();
+            _latestStates.Clear();
+            _droppedFrames.Clear();
+        }
+    }
+
+    public IReadOnlyList<GamepadSlotLiveSnapshot> GetLiveSnapshots(Func<int, bool> hasActiveSender)
+    {
+        lock (_gate)
+        {
+            return
+            [
+                .. _slots.Values
+                    .OrderBy(s => s.Config.SlotIndex)
+                    .Select(s => new GamepadSlotLiveSnapshot(
+                        SlotIndex: s.Config.SlotIndex,
+                        State: s.State,
+                        StateSnapshot: s.State == GamepadSlotState.Active
+                            ? _latestStates.GetValueOrDefault(s.Config.SlotIndex, GamepadInputState.Neutral)
+                            : GamepadInputState.Neutral,
+                        PacketsPerSecond: s.PacketsPerSecond,
+                        DroppedFrames: _droppedFrames.GetValueOrDefault(s.Config.SlotIndex, 0L),
+                        LastPacketUtc: s.LastPacketUtc,
+                        SupportsRumble: s.SupportsRumble,
+                        HasActiveSender: hasActiveSender(s.Config.SlotIndex)))
+            ];
         }
     }
 
@@ -168,7 +195,12 @@ public sealed class GamepadSlotRouter
                     return new SlotFrameDecision(false, current, null, false, "REPLAY_OR_OUT_OF_ORDER");
                 }
 
-                if (frame.SessionEpoch != cursor.Epoch)
+                if (frame.SessionEpoch == cursor.Epoch && frame.SequenceNumber > cursor.LastSeq + 1)
+                {
+                    long gap = frame.SequenceNumber - cursor.LastSeq - 1;
+                    _droppedFrames[frame.SlotIndex] = _droppedFrames.GetValueOrDefault(frame.SlotIndex, 0L) + gap;
+                }
+                else if (frame.SessionEpoch != cursor.Epoch)
                 {
                     retired.Add(cursor.Epoch);
                 }
@@ -181,6 +213,7 @@ public sealed class GamepadSlotRouter
                 retired.Add(frame.SessionEpoch);
                 _ppsWindows.Remove(frame.SlotIndex);
                 _lastReceived.Remove(frame.SlotIndex);
+                _latestStates[frame.SlotIndex] = GamepadInputState.Neutral;
                 var disconnected = current with { State = GamepadSlotState.Disconnected, LastPacketUtc = nowUtc, PacketsPerSecond = 0 };
                 _slots[frame.SlotIndex] = disconnected;
                 return new SlotFrameDecision(true, disconnected, GamepadInputState.Neutral, ZeroRumble: true);
@@ -203,6 +236,8 @@ public sealed class GamepadSlotRouter
                 win.Count = 0;
                 win.WindowStart = elapsed;
             }
+
+            _latestStates[frame.SlotIndex] = frame.State;
 
             var nextState = current.State == GamepadSlotState.Conflict ? GamepadSlotState.Conflict : GamepadSlotState.Active;
             var updated = current with { State = nextState, LastPacketUtc = nowUtc, PacketsPerSecond = win.LastPps };
@@ -228,6 +263,7 @@ public sealed class GamepadSlotRouter
                 if (elapsedMs > status.Config.DeadManTimeoutMs)
                 {
                     _slots[slotIndex] = status with { State = GamepadSlotState.Disconnected, PacketsPerSecond = 0 };
+                    _latestStates[slotIndex] = GamepadInputState.Neutral;
                     timedOutSlots.Add(slotIndex);
                 }
             }
