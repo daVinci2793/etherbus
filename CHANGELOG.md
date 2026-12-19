@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.5.0](https://github.com/daVinci2793/etherbus/compare/v2.4.1...v2.5.0) (2026-12-19)
+
+
+### Features
+
+* **ui:** Diagnostics tab, Host Nicknames, and verified Peer IP Migration ([#36](https://github.com/daVinci2793/etherbus/issues/36)) ([7d03832](https://github.com/daVinci2793/etherbus/commit/7d03832abc6517e587de37f89d78fa71543b6832))
+* **ui:** inline Live Input Tester, Rumble Bench, and responsive Fluent layout ([#35](https://github.com/daVinci2793/etherbus/issues/35)) ([2536972](https://github.com/daVinci2793/etherbus/commit/253697246d68a77eb657f4a7dfb5f2233cb2bdda))
+
+
+### Bug Fixes
+
+* **linux:** use POSIX realpath(3) for sysfs evdev and USB canonicalization ([#33](https://github.com/daVinci2793/etherbus/issues/33)) ([cc71e53](https://github.com/daVinci2793/etherbus/commit/cc71e53c2c35b1797226eb0f9593d02b9ec5e931))
+
 ## [2.4.1](https://github.com/daVinci2793/etherbus/compare/v2.4.0...v2.4.1) (2026-12-19)
 
 
