@@ -8,6 +8,7 @@ param(
     [ValidateSet("win-test", "win-build", "win-publish", "win-msi", "win-bundle", "android-test", "android-build", "android-publish", "test-all", "style-check", "style-fix", "adb-deploy", "shield-mirror", "linux-docker-test", "linux-docker-clean", "hil-pi", "doctor")]
     [string]$Task = "test-all",
     [string]$ShieldIp = "",
+    [string]$Version = "",
     [switch]$KeepImage,
     [switch]$PruneBuildCache
 )
@@ -66,24 +67,43 @@ function Invoke-Style {
     }
 }
 
+function Resolve-WindowsVersion {
+    param([switch]$RequireMsiNumeric)
+
+    $ver = if (-not [string]::IsNullOrWhiteSpace($Version)) {
+        $Version.Trim()
+    } else {
+        $propsXml = [xml](Get-Content (Join-Path $Root "windows\Directory.Build.props"))
+        ($propsXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
+    }
+    if (-not $ver) { throw "Missing release version in windows\Directory.Build.props" }
+    if ($RequireMsiNumeric -and $ver -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Windows MSI version '$ver' must be numeric Major.Minor.Build (e.g. 2.4.92) for WiX ICE24 compliance."
+    }
+    return $ver
+}
+
 function Invoke-WinPublish {
+    $ver = Resolve-WindowsVersion
     $distDir = Join-Path $Root "dist\EtherBus-win-x64"
     $zipPath = Join-Path $Root "dist\EtherBus-win-x64-portable.zip"
     Remove-Item $distDir, $zipPath -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $distDir, (Join-Path $distDir "drivers") | Out-Null
 
-    Write-Host "=== [Windows] Publishing optimized ReadyToRun EtherBus.Service (no PDBs) ===" -ForegroundColor Cyan
+    Write-Host "=== [Windows] Publishing optimized ReadyToRun EtherBus.Service v$ver (no PDBs) ===" -ForegroundColor Cyan
     dotnet publish (Join-Path $Root "windows\src\EtherBus.Service\EtherBus.Service.csproj") `
         -c Release -r win-x64 --self-contained true `
         -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false `
+        "-p:Version=$ver" `
         -o $distDir --nologo --verbosity minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    Write-Host "=== [Windows] Publishing optimized ReadyToRun EtherBus.UI (no PDBs) ===" -ForegroundColor Cyan
+    Write-Host "=== [Windows] Publishing optimized ReadyToRun EtherBus.UI v$ver (no PDBs) ===" -ForegroundColor Cyan
     dotnet publish (Join-Path $Root "windows\src\EtherBus.UI\EtherBus.UI.csproj") `
         -c Release -r win-x64 --self-contained true `
         -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:IncludeNativeLibrariesForSelfExtract=true `
         -p:DebugType=none -p:DebugSymbols=false `
+        "-p:Version=$ver" `
         -o $distDir --nologo --verbosity minimal
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -285,15 +305,16 @@ function Invoke-Doctor {
 }
 
 function Invoke-WinMsi {
-    $propsXml = [xml](Get-Content (Join-Path $Root "windows\Directory.Build.props"))
-    $ver = ($propsXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
-    if (-not $ver) { throw "Missing release version in windows\Directory.Build.props" }
+    $ver = Resolve-WindowsVersion -RequireMsiNumeric
     $pubDir = Join-Path $Root "dist\EtherBus-win-x64"
-    if (-not (Test-Path (Join-Path $pubDir "EtherBus.Service.exe"))) { Invoke-WinPublish }
+    if (-not [string]::IsNullOrWhiteSpace($Version) -or -not (Test-Path (Join-Path $pubDir "EtherBus.Service.exe"))) {
+        Invoke-WinPublish
+    }
 
     Write-Host "=== [Windows] Building WiX v5 MSI Installer (v$ver) ===" -ForegroundColor Cyan
+    Remove-Item (Join-Path $Root "packaging\windows\obj") -Recurse -Force -ErrorAction SilentlyContinue
     $wixProj = Join-Path $Root "packaging\windows\EtherBus.Installer.wixproj"
-    dotnet build $wixProj -c Release "-p:EtherBusVersion=$ver" "-p:PublishDir=$pubDir" --nologo
+    dotnet build $wixProj -c Release --no-incremental "-p:EtherBusVersion=$ver" "-p:PublishDir=$pubDir" --nologo
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $msiSrc = Join-Path $Root "packaging\windows\bin\Release\EtherBus-v$ver-win-x64.msi"
@@ -304,9 +325,7 @@ function Invoke-WinMsi {
 }
 
 function Invoke-WinBundle {
-    $propsXml = [xml](Get-Content (Join-Path $Root "windows\Directory.Build.props"))
-    $ver = ($propsXml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
-    if (-not $ver) { throw "Missing release version in windows\Directory.Build.props" }
+    $ver = Resolve-WindowsVersion -RequireMsiNumeric
     Invoke-WinMsi
     $msiPath = Join-Path $Root "dist\EtherBus-v$ver-win-x64.msi"
 
