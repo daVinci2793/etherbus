@@ -495,7 +495,9 @@ public sealed class LinuxEvdevGamepadSenderWorker(
 
     private void RunSlotStreamLoop(ActiveSlotStream stream)
     {
-        var mapper = new LinuxEvdevGamepadMapper(stream.Descriptor.AxisCalibrations);
+        var mapper = new LinuxEvdevGamepadMapper(
+            stream.Descriptor.AxisCalibrations,
+            stream.Descriptor.ButtonConvention);
         ushort[] axisCodes = [.. stream.Descriptor.AxisCalibrations.Keys];
         var ct = stream.Cts.Token;
 

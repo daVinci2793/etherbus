@@ -146,13 +146,36 @@ public static partial class EvdevCapabilityClassifier
         BusBluetooth => PhysicalGamepadTransport.Bluetooth,
         _ => PhysicalGamepadTransport.Unknown
     };
+
+    /// <summary>
+    /// Resolves whether a Linux kernel driver reports Xbox X/Y using legacy BTN_X (0x133) / BTN_Y (0x134)
+    /// (verified in mainline drivers/input/joystick/xpad.c and xpadneo) or Documentation/input/gamepad.rst
+    /// positional BTN_WEST (0x134) / BTN_NORTH (0x133) (hid-playstation, hid-nintendo).
+    /// </summary>
+    public static EvdevButtonConvention ResolveButtonConvention(string? kernelDriver)
+    {
+        if (string.IsNullOrWhiteSpace(kernelDriver))
+        {
+            return EvdevButtonConvention.LinuxGamepadSpec;
+        }
+
+        return kernelDriver.Trim().ToLowerInvariant() switch
+        {
+            "xpad" or "xpad-noone" or "xpadneo" or "hid-xpadneo" or
+            "microsoft" or "hid-microsoft" or "xone-gip-gamepad" or "hid-steam"
+                => EvdevButtonConvention.XpadLegacyXY,
+            _ => EvdevButtonConvention.LinuxGamepadSpec
+        };
+    }
 }
 
 /// <summary>
 /// Pure, deterministic mapper from Linux evdev events (EV_KEY, EV_ABS, EV_SYN) and axis
 /// calibrations to canonical EtherBus GamepadInputState.
 /// </summary>
-public sealed class LinuxEvdevGamepadMapper(IReadOnlyDictionary<ushort, EvdevAxisCalibration> calibrations)
+public sealed class LinuxEvdevGamepadMapper(
+    IReadOnlyDictionary<ushort, EvdevAxisCalibration> calibrations,
+    EvdevButtonConvention buttonConvention = EvdevButtonConvention.LinuxGamepadSpec)
 {
     private const uint MaskA = 0x0001;
     private const uint MaskB = 0x0002;
@@ -171,6 +194,7 @@ public sealed class LinuxEvdevGamepadMapper(IReadOnlyDictionary<ushort, EvdevAxi
     private const uint MaskDpadRight = 0x8000;
 
     private readonly IReadOnlyDictionary<ushort, EvdevAxisCalibration> _calibrations = calibrations;
+    private readonly EvdevButtonConvention _buttonConvention = buttonConvention;
     // Prefer standard Linux ABS_Z / ABS_RZ triggers, falling back to ABS_BRAKE/ABS_GAS or ABS_HAT2Y/ABS_HAT2X.
     private readonly ushort? _leftTriggerAxis = ResolveAxis(calibrations, EvdevCapabilityClassifier.AbsZ, EvdevCapabilityClassifier.AbsBrake, EvdevCapabilityClassifier.AbsHat2Y);
     private readonly ushort? _rightTriggerAxis = ResolveAxis(calibrations, EvdevCapabilityClassifier.AbsRz, EvdevCapabilityClassifier.AbsGas, EvdevCapabilityClassifier.AbsHat2X);
@@ -306,8 +330,10 @@ public sealed class LinuxEvdevGamepadMapper(IReadOnlyDictionary<ushort, EvdevAxi
         {
             case EvdevCapabilityClassifier.BtnSouth: return SetBit(ref _nonDpadButtons, MaskA, pressed);
             case EvdevCapabilityClassifier.BtnEast: return SetBit(ref _nonDpadButtons, MaskB, pressed);
-            case EvdevCapabilityClassifier.BtnWest: return SetBit(ref _nonDpadButtons, MaskX, pressed);
-            case EvdevCapabilityClassifier.BtnNorth: return SetBit(ref _nonDpadButtons, MaskY, pressed);
+            case EvdevCapabilityClassifier.BtnNorth:
+                return SetBit(ref _nonDpadButtons, _buttonConvention == EvdevButtonConvention.XpadLegacyXY ? MaskX : MaskY, pressed);
+            case EvdevCapabilityClassifier.BtnWest:
+                return SetBit(ref _nonDpadButtons, _buttonConvention == EvdevButtonConvention.XpadLegacyXY ? MaskY : MaskX, pressed);
             case EvdevCapabilityClassifier.BtnTl: return SetBit(ref _nonDpadButtons, MaskLb, pressed);
             case EvdevCapabilityClassifier.BtnTr: return SetBit(ref _nonDpadButtons, MaskRb, pressed);
             case EvdevCapabilityClassifier.BtnSelect: return SetBit(ref _nonDpadButtons, MaskBack, pressed);
