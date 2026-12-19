@@ -125,39 +125,86 @@ internal sealed class RumbleDispatcher(
     private readonly Action? _onCoalesced = onCoalesced;
     private readonly Lock _gate = new();
     private readonly Dictionary<int, CancellationTokenSource> _flushCts = new();
+    private readonly Dictionary<int, long> _generations = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private bool _disposed;
 
-    public void Submit(int slotIndex, byte largeMotor, byte smallMotor)
+    public void Submit(int slotIndex, byte largeMotor, byte smallMotor) =>
+        _ = SubmitAndAdvanceGeneration(slotIndex, largeMotor, smallMotor);
+
+    public long SubmitAndAdvanceGeneration(int slotIndex, byte largeMotor, byte smallMotor)
     {
-        TimeSpan? flushAfter = null;
-        CancellationTokenSource? flushCts = null;
-        bool coalesced = false;
+        TimeSpan? flushAfter;
+        CancellationTokenSource? flushCts;
+        bool coalesced;
+        long generation;
 
         lock (_gate)
         {
             if (_disposed)
             {
-                return;
+                return 0;
             }
 
-            var elapsed = _clock.GetElapsedTime(_startedAt);
-            var submission = _limiter.Submit(slotIndex, largeMotor, smallMotor, elapsed);
-            if (submission.SendNow)
-            {
-                CancelFlushLocked(slotIndex);
-                _sendLocked(slotIndex, largeMotor, smallMotor);
-                return;
-            }
-
-            coalesced = true;
-            if (submission.FlushAfter is { } delay)
-            {
-                flushAfter = delay;
-                flushCts = CreateFlushCtsLocked(slotIndex);
-            }
+            generation = AdvanceGenerationLocked(slotIndex);
+            SubmitCoreLocked(slotIndex, largeMotor, smallMotor, out coalesced, out flushAfter, out flushCts);
         }
 
+        CompletePostSubmit(slotIndex, coalesced, flushAfter, flushCts);
+        return generation;
+    }
+
+    public bool SubmitIfGenerationMatches(int slotIndex, long expectedGeneration, byte largeMotor, byte smallMotor)
+    {
+        TimeSpan? flushAfter;
+        CancellationTokenSource? flushCts;
+        bool coalesced;
+
+        lock (_gate)
+        {
+            if (_disposed || !_generations.TryGetValue(slotIndex, out long current) || current != expectedGeneration)
+            {
+                return false;
+            }
+
+            SubmitCoreLocked(slotIndex, largeMotor, smallMotor, out coalesced, out flushAfter, out flushCts);
+        }
+
+        CompletePostSubmit(slotIndex, coalesced, flushAfter, flushCts);
+        return true;
+    }
+
+    private void SubmitCoreLocked(
+        int slotIndex,
+        byte largeMotor,
+        byte smallMotor,
+        out bool coalesced,
+        out TimeSpan? flushAfter,
+        out CancellationTokenSource? flushCts)
+    {
+        coalesced = false;
+        flushAfter = null;
+        flushCts = null;
+
+        var elapsed = _clock.GetElapsedTime(_startedAt);
+        var submission = _limiter.Submit(slotIndex, largeMotor, smallMotor, elapsed);
+        if (submission.SendNow)
+        {
+            CancelFlushLocked(slotIndex);
+            _sendLocked(slotIndex, largeMotor, smallMotor);
+            return;
+        }
+
+        coalesced = true;
+        if (submission.FlushAfter is { } delay)
+        {
+            flushAfter = delay;
+            flushCts = CreateFlushCtsLocked(slotIndex);
+        }
+    }
+
+    private void CompletePostSubmit(int slotIndex, bool coalesced, TimeSpan? flushAfter, CancellationTokenSource? flushCts)
+    {
         if (coalesced)
         {
             _onCoalesced?.Invoke();
@@ -169,6 +216,13 @@ internal sealed class RumbleDispatcher(
         }
     }
 
+    private long AdvanceGenerationLocked(int slotIndex)
+    {
+        long next = _generations.TryGetValue(slotIndex, out long prev) ? prev + 1 : 1;
+        _generations[slotIndex] = next;
+        return next;
+    }
+
     public void StopAndRunLocked(int slotIndex, Action? afterStopLocked = null)
     {
         lock (_gate)
@@ -178,6 +232,7 @@ internal sealed class RumbleDispatcher(
                 return;
             }
 
+            AdvanceGenerationLocked(slotIndex);
             CancelFlushLocked(slotIndex);
             _limiter.Cancel(slotIndex);
             _sendLocked(slotIndex, 0, 0);

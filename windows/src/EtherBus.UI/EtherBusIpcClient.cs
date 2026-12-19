@@ -69,6 +69,12 @@ public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
     public Task<Result<JsonElement>> NeutralizeSlotAsync(int slotIndex, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.NeutralizeSlot, new NeutralizeSlotPayload(slotIndex), ct);
 
+    public Task<Result<GamepadLiveStatesResponse>> GetGamepadLiveStatesAsync(CancellationToken ct = default) =>
+        SendAsync<GamepadLiveStatesResponse>(IpcCommands.GetGamepadLiveStates, null, ct);
+
+    public Task<Result<JsonElement>> TestGamepadRumbleAsync(int slotIndex, byte largeMotor, byte smallMotor, int durationMs = 400, CancellationToken ct = default) =>
+        SendAsync<JsonElement>(IpcCommands.TestGamepadRumble, new TestGamepadRumblePayload(slotIndex, largeMotor, smallMotor, durationMs), ct);
+
     private async Task<Result<T>> SendAsync<T>(string command, object? payload, CancellationToken ct)
     {
         try

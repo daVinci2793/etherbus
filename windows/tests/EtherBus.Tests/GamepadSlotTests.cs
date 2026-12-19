@@ -934,6 +934,71 @@ public class GamepadSlotTests
         Assert.Equal(1, captured[3].Value);
     }
 
+    [Fact]
+    public void GamepadSlotRouter_TracksDroppedFramesLiveSnapshotsAndDeadManNeutralization()
+    {
+        var router = new GamepadSlotRouter();
+        var cfg = new GamepadSlotConfig(1, "P1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "2dc8:3106");
+        router.RegisterMountedSlot(cfg, observedOsSlotIndex: 0, supportsRumble: true);
+
+        var t0 = DateTimeOffset.UtcNow;
+        var frame1 = new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 1, new GamepadInputState(0x0001, 0, 0, 1234, -5678, 0, 0));
+        var d1 = router.ApplyFrame(frame1, t0, TimeSpan.FromMilliseconds(100));
+        Assert.True(d1.Accepted);
+        Assert.Equal(0x0001u, d1.StateToEmit!.Buttons);
+
+        // Sequence jump 1 -> 5 records 3 dropped frames.
+        var frame5 = new GamepadUdpInputFrame(GamepadUdpMessageType.State, 1, 100UL, 5, new GamepadInputState(0x0001, 50, 0, 1234, -5678, 0, 0));
+        var d5 = router.ApplyFrame(frame5, t0.AddMilliseconds(20), TimeSpan.FromMilliseconds(120));
+        Assert.True(d5.Accepted);
+
+        var live = router.GetLiveSnapshots(_ => true);
+        Assert.Single(live);
+        Assert.Equal(3L, live[0].DroppedFrames);
+        Assert.Equal(0x0001u, live[0].StateSnapshot.Buttons);
+        Assert.True(live[0].HasActiveSender);
+
+        // Dead-man timeout neutralizes live snapshot so tester never freezes on stale held buttons.
+        var timedOut = router.EvaluateDeadManTimeouts(TimeSpan.FromMilliseconds(800));
+        Assert.Equal([1], timedOut);
+        var liveAfterTimeout = router.GetLiveSnapshots(_ => false);
+        Assert.Equal(GamepadSlotState.Disconnected, liveAfterTimeout[0].State);
+        Assert.Equal(GamepadInputState.Neutral, liveAfterTimeout[0].StateSnapshot);
+    }
+
+    [Fact]
+    public void RumbleDispatcher_GenerationArbitration_PreventsExpiredTestStopFromCancelingNewerGameRumble()
+    {
+        var sent = new List<(int Slot, byte Large, byte Small)>();
+        var clock = new ManualTimerClock();
+        using var dispatcher = new RumbleDispatcher(
+            clock,
+            clock.GetTimestamp(),
+            (slot, l, s) => sent.Add((slot, l, s)),
+            maxHz: 30);
+
+        // Test pulse starts at generation 1.
+        long testGen = dispatcher.SubmitAndAdvanceGeneration(1, 220, 0);
+        Assert.Equal(1L, testGen);
+        Assert.Single(sent);
+        Assert.Equal((1, (byte)220, (byte)0), sent[0]);
+
+        // Real game rumble arrives 100 ms later -> advances generation to 2.
+        clock.AdvanceMs(100);
+        dispatcher.Submit(1, 180, 120);
+        Assert.Equal(2, sent.Count);
+        Assert.Equal((1, (byte)180, (byte)120), sent[1]);
+
+        // Expired test stop timer checks generation 1 -> rejected atomically; game rumble stays intact.
+        Assert.False(dispatcher.SubmitIfGenerationMatches(1, testGen, 0, 0));
+        Assert.Equal(2, sent.Count);
+
+        // Matching generation stop succeeds cleanly.
+        long testGen2 = dispatcher.SubmitAndAdvanceGeneration(1, 0, 200);
+        Assert.True(dispatcher.SubmitIfGenerationMatches(1, testGen2, 0, 0));
+        Assert.Equal((1, (byte)0, (byte)0), sent[^1]);
+    }
+
     private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider
     {
         private long _timestampMs;

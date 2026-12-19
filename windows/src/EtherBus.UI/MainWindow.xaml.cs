@@ -31,6 +31,10 @@ public partial class MainWindow : FluentWindow
     private bool _suppressSettingEvents;
     private bool _isAutoPolling;
     private readonly System.Windows.Threading.DispatcherTimer _autoRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    private readonly System.Windows.Threading.DispatcherTimer _gamepadTesterTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private bool _isTesterPolling;
+    private readonly HashSet<int> _expandedTesterSlots = [];
+    private readonly Dictionary<int, GamepadTesterPanel> _slotTesterPanels = new();
     private int _autoRefreshTickCount;
     private readonly Dictionary<int, (Border Pill, System.Windows.Controls.TextBlock Label)> _slotStatusPills = new();
 
@@ -46,6 +50,8 @@ public partial class MainWindow : FluentWindow
             ApplicationTheme.Dark);
 
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTickAsync();
+        _gamepadTesterTimer.Tick += async (_, _) => await PollGamepadTesterTickAsync();
+        StateChanged += (_, _) => UpdateGamepadTesterPolling();
         Closing += async (_, e) =>
         {
             if (_readyToClose)
@@ -61,6 +67,7 @@ public partial class MainWindow : FluentWindow
 
             _closing = true;
             _autoRefreshTimer.Stop();
+            _gamepadTesterTimer.Stop();
             await _windowLifetime.CancelAsync();
             await _sidecar.StopAsync();
             _readyToClose = true;
@@ -330,6 +337,7 @@ public partial class MainWindow : FluentWindow
         navDevices.Appearance = ControlAppearance.Secondary;
         navGamepads.Appearance = ControlAppearance.Transparent;
         navSettings.Appearance = ControlAppearance.Transparent;
+        UpdateGamepadTesterPolling();
     }
 
     private async void NavGamepads_Click(object sender, RoutedEventArgs e)
@@ -341,6 +349,7 @@ public partial class MainWindow : FluentWindow
         navGamepads.Appearance = ControlAppearance.Secondary;
         navSettings.Appearance = ControlAppearance.Transparent;
         await RefreshGamepadSlotsAsync();
+        UpdateGamepadTesterPolling();
     }
 
     private async void NavSettings_Click(object sender, RoutedEventArgs e)
@@ -351,6 +360,7 @@ public partial class MainWindow : FluentWindow
         navDevices.Appearance = ControlAppearance.Transparent;
         navGamepads.Appearance = ControlAppearance.Transparent;
         navSettings.Appearance = ControlAppearance.Secondary;
+        UpdateGamepadTesterPolling();
         await RefreshSnapshotAsync(preserveEditingFocus: true, verifyPairedHosts: true);
     }
 }
