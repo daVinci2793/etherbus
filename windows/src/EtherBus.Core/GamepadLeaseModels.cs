@@ -59,7 +59,8 @@ public sealed record PhysicalGamepadDescriptor(
     bool SupportsRumble,
     string? UsbBusId,
     IReadOnlyDictionary<ushort, EvdevAxisCalibration> AxisCalibrations,
-    EvdevButtonConvention ButtonConvention = EvdevButtonConvention.LinuxGamepadSpec);
+    EvdevButtonConvention ButtonConvention = EvdevButtonConvention.LinuxGamepadSpec,
+    string? KernelDriver = null);
 
 public sealed record PhysicalGamepadSummary(
     string DeviceKey,

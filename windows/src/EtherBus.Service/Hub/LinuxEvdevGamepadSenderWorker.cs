@@ -392,7 +392,16 @@ public sealed class LinuxEvdevGamepadSenderWorker(
                 if (_logger.IsEnabled(LogLevel.Information))
                 {
                     string destText = targetEndpoint.ToString();
-                    EtherBusLog.GamepadSenderStreamStarted(_logger, slot, desc.DeviceKey, desc.Name, destText);
+                    string driverText = desc.KernelDriver ?? "unknown";
+                    string layoutText = desc.ButtonConvention.ToString();
+                    EtherBusLog.GamepadSenderStreamStarted(
+                        _logger,
+                        slot,
+                        desc.DeviceKey,
+                        desc.Name,
+                        driverText,
+                        layoutText,
+                        destText);
                 }
             }
         }

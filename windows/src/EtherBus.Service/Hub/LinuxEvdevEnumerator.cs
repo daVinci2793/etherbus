@@ -249,7 +249,8 @@ public sealed partial class LinuxEvdevEnumerator(
             SupportsRumble: supportsRumble,
             UsbBusId: usbBusId,
             AxisCalibrations: calibrations,
-            ButtonConvention: buttonConvention);
+            ButtonConvention: buttonConvention,
+            KernelDriver: kernelDriver);
     }
 
     internal static string? TryResolveKernelDriver(string canonicalSysfsPath)
@@ -262,16 +263,20 @@ public sealed partial class LinuxEvdevEnumerator(
         try
         {
             string? dir = canonicalSysfsPath;
-            for (int depth = 0; depth < 4 && !string.IsNullOrEmpty(dir); depth++)
+            for (int depth = 0; depth < 12 && !string.IsNullOrEmpty(dir); depth++)
             {
                 string driverLink = Path.Combine(dir, "driver");
                 var info = new DirectoryInfo(driverLink);
                 if (info.LinkTarget is not null)
                 {
-                    var resolved = info.ResolveLinkTarget(returnFinalTarget: true);
-                    if (resolved is not null && !string.IsNullOrWhiteSpace(resolved.Name))
+                    string? resolved = LinuxSysfsPath.TryResolveRealPath(driverLink);
+                    if (!string.IsNullOrWhiteSpace(resolved))
                     {
-                        return resolved.Name;
+                        string name = Path.GetFileName(resolved.TrimEnd('/', '\\'));
+                        if (!string.IsNullOrWhiteSpace(name))
+                        {
+                            return name;
+                        }
                     }
                 }
 
@@ -292,22 +297,10 @@ public sealed partial class LinuxEvdevEnumerator(
         return null;
     }
 
-    private string? ResolveSysfsDevicePath(string eventKey)
+    internal string? ResolveSysfsDevicePath(string eventKey)
     {
         string linkPath = Path.Combine(_sysClassInputRoot, eventKey, "device");
-        try
-        {
-            var resolved = new DirectoryInfo(linkPath).ResolveLinkTarget(returnFinalTarget: true);
-            if (resolved is not null)
-            {
-                return resolved.FullName;
-            }
-            return Directory.Exists(linkPath) ? Path.GetFullPath(linkPath) : null;
-        }
-        catch
-        {
-            return null;
-        }
+        return LinuxSysfsPath.TryResolveRealPath(linkPath);
     }
 
     internal static string? ExtractUsbBusId(string canonicalSysfsPath)
