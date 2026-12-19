@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.4.1](https://github.com/daVinci2793/etherbus/compare/v2.4.0...v2.4.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **linux:** resolve xpad vs gamepad.rst X/Y button codes by kernel driver ([#31](https://github.com/daVinci2793/etherbus/issues/31)) ([52a121b](https://github.com/daVinci2793/etherbus/commit/52a121b905d0959483d4b4f6d954b365c82ae05f))
+
 ## [2.4.0](https://github.com/daVinci2793/etherbus/compare/v2.3.3...v2.4.0) (2026-12-18)
 
 
