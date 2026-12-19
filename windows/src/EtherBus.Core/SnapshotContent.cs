@@ -4,8 +4,9 @@ public static class SnapshotContent
 {
     public static bool SettingsEqual(ServiceConfig? left, ServiceConfig? right) =>
         left is null || right is null ? left == right
-            : left with { GamepadSlots = null } == right with { GamepadSlots = null }
-                && (left.GamepadSlots ?? []).SequenceEqual(right.GamepadSlots ?? []);
+            : left with { GamepadSlots = null, HostNicknames = null } == right with { GamepadSlots = null, HostNicknames = null }
+                && (left.GamepadSlots ?? []).SequenceEqual(right.GamepadSlots ?? [])
+                && HostNicknamePolicy.AreEqual(left.HostNicknames, right.HostNicknames);
 
     public static bool Equal(ServiceSnapshot left, ServiceSnapshot right) =>
         left.ServicePid == right.ServicePid &&

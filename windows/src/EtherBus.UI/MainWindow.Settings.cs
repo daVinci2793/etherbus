@@ -72,16 +72,32 @@ public partial class MainWindow
             string hostsLabel = hostEntry.Hosts.Count > 0
                 ? string.Join(", ", hostEntry.Hosts)
                 : PairingDisplay.ShortFingerprint(hostEntry.Fingerprint);
-            left.Children.Add(new System.Windows.Controls.TextBlock
+            string? nickname = HostNicknamePolicy.LookupByFingerprint(hostEntry.Fingerprint, _currentConfig.HostNicknames);
+
+            var titleRow = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new System.Windows.Controls.TextBlock
             {
-                Text = hostsLabel,
+                Text = nickname ?? hostsLabel,
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = fgPrimary,
-                TextWrapping = TextWrapping.Wrap
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 8, 0)
             });
+            if (nickname is not null)
+            {
+                titleRow.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = hostsLabel,
+                    FontSize = 12,
+                    Foreground = fgSecondary,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            left.Children.Add(titleRow);
 
-            var meta = new StackPanel
+            var meta = new WrapPanel
             {
                 Orientation = Orientation.Horizontal,
                 Margin = new Thickness(0, 4, 0, 0)
@@ -90,7 +106,7 @@ public partial class MainWindow
                 PairingDisplay.ShortFingerprint(hostEntry.Fingerprint),
                 statusOk,
                 "#142B22");
-            fpPill.Margin = new Thickness(0, 0, 8, 0);
+            fpPill.Margin = new Thickness(0, 0, 8, 2);
             fpPill.ToolTip = string.Join("\n", PairingDisplay.FormatFingerprintRows(hostEntry.Fingerprint));
             meta.Children.Add(fpPill);
 
@@ -108,18 +124,55 @@ public partial class MainWindow
 
             string targetHost = hostEntry.Hosts.Count > 0 ? hostEntry.Hosts[0] : hostEntry.Fingerprint;
             string expectedFp = hostEntry.Fingerprint;
+            string? currentNick = nickname;
+
+            var actions = new WrapPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var btnRename = new Wpf.Ui.Controls.Button
+            {
+                Content = "Rename",
+                Icon = new SymbolIcon(SymbolRegular.Edit24),
+                Appearance = ControlAppearance.Secondary,
+                Height = 30,
+                Margin = new Thickness(0, 2, 6, 2),
+                ToolTip = $"Set or clear a friendly nickname for {hostsLabel}"
+            };
+            btnRename.Click += async (_, _) => await RenamePairedHostAsync(expectedFp, hostsLabel, currentNick);
+            actions.Children.Add(btnRename);
+
+            if (hostEntry.Hosts.Count > 0)
+            {
+                var btnMigrate = new Wpf.Ui.Controls.Button
+                {
+                    Content = "Change IP",
+                    Icon = new SymbolIcon(SymbolRegular.ArrowSwap24),
+                    Appearance = ControlAppearance.Secondary,
+                    Height = 30,
+                    Margin = new Thickness(0, 2, 6, 2),
+                    ToolTip = $"Verify TLS fingerprint and migrate {targetHost} pairings, favorites, and gamepad slots to a new IP"
+                };
+                btnMigrate.Click += async (_, _) => await MigratePairedHostAsync(expectedFp, targetHost);
+                actions.Children.Add(btnMigrate);
+            }
+
             var btnUnpair = new Wpf.Ui.Controls.Button
             {
                 Content = "Unpair",
                 Icon = new SymbolIcon(SymbolRegular.LockOpen24),
                 Appearance = ControlAppearance.Secondary,
                 Height = 30,
-                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 2, 0, 2),
                 ToolTip = $"Revoke this PC on {targetHost} and remove local credentials"
             };
             btnUnpair.Click += async (_, _) => await UnpairHostAsync(targetHost, expectedFp);
-            Grid.SetColumn(btnUnpair, 1);
-            row.Children.Add(btnUnpair);
+            actions.Children.Add(btnUnpair);
+
+            Grid.SetColumn(actions, 1);
+            row.Children.Add(actions);
 
             panelPairedHosts.Children.Add(new Border
             {
@@ -131,6 +184,88 @@ public partial class MainWindow
                 Margin = i == 0 ? new Thickness(0) : new Thickness(0, 6, 0, 0),
                 Child = row
             });
+        }
+    }
+
+    private async Task RenamePairedHostAsync(string fingerprint, string hostSummary, string? currentNickname)
+    {
+        var (confirmed, newNick) = TextInputDialog.PromptNickname(
+            this,
+            hostSummary,
+            PairingDisplay.ShortFingerprint(fingerprint),
+            currentNickname);
+        if (!confirmed)
+        {
+            return;
+        }
+
+        var res = await _ipc.SetHostNicknameAsync(fingerprint, string.IsNullOrWhiteSpace(newNick) ? null : newNick);
+        if (!res.IsSuccess)
+        {
+            SetStatus($"Could not update host nickname: {res.ErrorMessage}");
+            return;
+        }
+
+        _currentConfig = res.Value!;
+        SetStatus(string.IsNullOrWhiteSpace(newNick)
+            ? $"Cleared nickname for {hostSummary}."
+            : $"Renamed {hostSummary} to '{newNick}'.");
+        RenderPairedHostsSettings();
+        await RefreshSnapshotAsync(preserveEditingFocus: true);
+    }
+
+    private async Task MigratePairedHostAsync(string fingerprint, string currentHost)
+    {
+        var (confirmed, newHost, keepOldAlias) = TextInputDialog.PromptMigrateHost(
+            this,
+            currentHost,
+            PairingDisplay.ShortFingerprint(fingerprint));
+        if (!confirmed || string.IsNullOrWhiteSpace(newHost))
+        {
+            return;
+        }
+
+        SetStatus($"Verifying peer fingerprint at {newHost}...");
+        var res = await _ipc.MigrateHostAddressAsync(fingerprint, currentHost, newHost, keepOldAlias);
+        if (!res.IsSuccess)
+        {
+            SetStatus($"Migration failed: {res.ErrorMessage}");
+            return;
+        }
+
+        var m = res.Value!;
+        var parts = new List<string>();
+        if (m.UpdatedGamepadSlots > 0)
+        {
+            parts.Add($"{m.UpdatedGamepadSlots} gamepad slot(s)");
+        }
+        if (m.UpdatedFavorites > 0)
+        {
+            parts.Add($"{m.UpdatedFavorites} favorite(s)");
+        }
+        if (m.UpdatedDefaultHost)
+        {
+            parts.Add("default host");
+        }
+
+        string details = parts.Count > 0 ? $" ({string.Join(", ", parts)} updated)" : string.Empty;
+        string warning = m.ActiveAttachmentsOnOldHost > 0
+            ? $" Note: {m.ActiveAttachmentsOnOldHost} active USB/IP port(s) remain attached on {currentHost} until detached."
+            : string.Empty;
+        await RefreshSnapshotAsync(preserveEditingFocus: false, verifyPairedHosts: false);
+        SetStatus($"Migrated {currentHost} -> {newHost}{details}.{warning}");
+    }
+
+    private void BtnCopyVersion_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText(txtAboutDetails.Text);
+            SetStatus("Copied EtherBus version info to clipboard.");
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Could not copy version info: {ex.Message}");
         }
     }
 

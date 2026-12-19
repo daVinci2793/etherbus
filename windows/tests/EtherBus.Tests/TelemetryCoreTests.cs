@@ -130,4 +130,133 @@ public sealed class TelemetryCoreTests
         Assert.False(HidMaestroRumbleDecoder.IsKnownNonRumbleOutput(
             VirtualGamepadProfile.DualSense, HidMaestroRumbleDecoder.XInputOutputSource, 0x00, ledOnly));
     }
+
+    [Fact]
+    public void DiagnosticsReportFormatter_EnforcesStrictValueAllowlist_AndNeverLeaksSentinels()
+    {
+        const string sentinelIp = "198.51.100.42";
+        const string sentinelNick = "SecretLivingRoomPi";
+        const string sentinelFp = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string sentinelSerial = "SN-SECRET-9999";
+        const string sentinelErr = "RAW-EXCEPTION-TOKEN-XYZ";
+        const string sentinelAccount = "CONTOSO\\secretuser";
+        const string sentinelPlatform = "custom-host-198.51.100.42";
+        const string sentinelMetric = "etherbus.secret.custom_metric";
+        const string sentinelTagVal = "secret-tag-leak";
+
+        var now = new DateTimeOffset(2026, 12, 19, 18, 0, 0, TimeSpan.Zero);
+        var health = new ServiceHealth(
+            Pid: 1234,
+            ServiceAccount: sentinelAccount,
+            Version: "2.5.0",
+            IsElevated: true,
+            AttachedPortCount: 1,
+            StartedAtUtc: now.AddHours(-2),
+            IsWindowsService: true,
+            ConfigurationError: sentinelErr);
+
+        var driver = new DriverStatus(
+            IsReady: true,
+            Platform: "windows",
+            BinaryPath: @"C:\Users\secret\usbip.exe",
+            Summary: sentinelErr);
+
+        var cfg = new ServiceConfig(
+            DefaultHostIp: sentinelIp,
+            HostNicknames: new Dictionary<string, string> { [sentinelFp] = sentinelNick });
+
+        var snap = new ServiceSnapshot(
+            Version: 7,
+            ServicePid: 1234,
+            ServiceAccount: sentinelAccount,
+            IsStreamActive: true,
+            IsPowerSuspended: false,
+            AttachedDevices: [new AttachedUsbDevice(1, sentinelIp, "1-1.1", "Personal Controller", "dead:beef", now)],
+            DiscoveredHosts: [new DiscoveredHost(sentinelIp, 1.4, [], now)],
+            Favorites: [new SavedFavorite(sentinelIp, "1-1.1", "Personal Controller", "dead:beef", FavoriteAttachPolicy.Always, CustomSerial: sentinelSerial)],
+            CapturedAtUtc: now,
+            Config: cfg,
+            GamepadSlotStatuses: [new GamepadSlotStatus(new GamepadSlotConfig(1, sentinelNick, BoundHostIp: sentinelIp, BoundHardwareId: "dead:beef", BoundSerial: sentinelSerial), GamepadSlotState.Active)],
+            PortEnumerationError: sentinelErr);
+
+        var localMetrics = new LocalMetricsSnapshot(
+            CapturedAtUtc: now,
+            UptimeSeconds: 7200,
+            OtlpExportActive: true,
+            Truncated: false,
+            Counters:
+            [
+                new MetricCounterEntry("etherbus.gamepad.packets", "{packet}", new Dictionary<string, string> { ["outcome"] = "accepted", ["host"] = sentinelIp }, 4200),
+                new MetricCounterEntry("etherbus.gamepad.packets", "{packet}", new Dictionary<string, string> { ["outcome"] = "invalid_hmac" }, 1),
+                new MetricCounterEntry("etherbus.control.tls.requests", "{request}", new Dictionary<string, string> { ["direction"] = "outbound", ["outcome"] = sentinelTagVal }, 3),
+                new MetricCounterEntry(sentinelMetric, "{x}", new Dictionary<string, string> { ["outcome"] = "ok" }, 99)
+            ],
+            Gauges:
+            [
+                new MetricGaugeEntry("etherbus.gamepad.slots_mounted", "{slot}", new Dictionary<string, string>(), 2)
+            ],
+            Histograms:
+            [
+                new MetricHistogramEntry(
+                    "etherbus.ipc.request.duration",
+                    "ms",
+                    new Dictionary<string, string> { ["command"] = IpcCommands.GetMetrics },
+                    Count: 10,
+                    Sum: 15.0,
+                    Min: 0.5,
+                    Max: 4.0,
+                    BucketBoundsMs: [0.5, 1.0, 2.0, 5.0],
+                    BucketCounts: [1, 4, 4, 1])
+            ]);
+
+        var remoteHosts = new List<RemoteHostDiagnosticsEntry>
+        {
+            new(Paired: true, Reachable: true, ControlRpcRttMs: 1.25, Summary: new RemoteHostMetricsSummary(
+                Status: "OK",
+                Platform: "linux",
+                UptimeSeconds: 3600,
+                ActiveSessions: 0,
+                ExportedDevices: 2,
+                GamepadPacketsSent: 9001,
+                GamepadPacketsReceived: null,
+                RumblePacketsHandled: 12,
+                AuthRejections: 0,
+                UsbUrbErrors: 0,
+                KernelReclaimErrors: null,
+                DetectedGamepads: 2,
+                ActiveGamepadStreams: 1)),
+            new(Paired: true, Reachable: true, ControlRpcRttMs: 2.5, Summary: new RemoteHostMetricsSummary(
+                Status: sentinelErr,
+                Platform: sentinelPlatform,
+                UptimeSeconds: 100,
+                ActiveSessions: 0,
+                ExportedDevices: 0))
+        };
+
+        string report = DiagnosticsReportFormatter.Format(new DiagnosticsReportInput(
+            UiVersion: $"2.5.0-{sentinelIp}",
+            Health: health,
+            DriverStatus: driver,
+            Snapshot: snap,
+            LocalMetrics: localMetrics,
+            RemoteHosts: remoteHosts,
+            GeneratedAtUtc: now));
+
+        // Zero sentinel secrets or personal metadata may appear anywhere in the formatted output.
+        foreach (string sentinel in new[] { sentinelIp, sentinelNick, sentinelFp, sentinelSerial, sentinelErr, sentinelAccount, sentinelPlatform, sentinelMetric, sentinelTagVal, "Personal Controller", "dead:beef", @"C:\Users\secret" })
+        {
+            Assert.DoesNotContain(sentinel, report, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Allowlisted structural telemetry and honest N/A values render accurately.
+        Assert.Contains("ServiceVersion: 2.5.0", report, StringComparison.Ordinal);
+        Assert.Contains("Counter etherbus.gamepad.packets[outcome=accepted]: 4200", report, StringComparison.Ordinal);
+        Assert.Contains("Counter etherbus.gamepad.packets[outcome=invalid_hmac]: 1", report, StringComparison.Ordinal);
+        Assert.Contains("Counter etherbus.control.tls.requests[direction=outbound,outcome=other]: 3", report, StringComparison.Ordinal);
+        Assert.Contains("Histogram etherbus.ipc.request.duration[command=GetMetrics]:", report, StringComparison.Ordinal);
+        Assert.Contains("Host #1: paired=true reachable=true status=OK platform=Linux", report, StringComparison.Ordinal);
+        Assert.Contains("gpSent=9001 gpRecv=N/A", report, StringComparison.Ordinal);
+        Assert.Contains("reclaimErr=N/A detectedGp=2 activeGpStreams=1", report, StringComparison.Ordinal);
+        Assert.Contains("status=Other platform=Unknown", report, StringComparison.Ordinal);
+    }
 }

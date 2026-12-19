@@ -60,14 +60,25 @@
             </Grid.ColumnDefinitions>
 
             <Border Grid.Column="0" Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="0,1,1,0" Padding="10,14">
-                <StackPanel>
-                    <ui:Button x:Name="navDevices" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
-                               Appearance="Secondary" Icon="{ui:SymbolIcon UsbStick24}" Content="Devices" Click="NavDevices_Click"/>
-                    <ui:Button x:Name="navGamepads" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
-                               Appearance="Transparent" Icon="{ui:SymbolIcon Games24}" Content="Gamepads" Click="NavGamepads_Click"/>
-                    <ui:Button x:Name="navSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
-                               Appearance="Transparent" Icon="{ui:SymbolIcon Settings24}" Content="Settings" Click="NavSettings_Click"/>
-                </StackPanel>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Grid.Row="0">
+                        <ui:Button x:Name="navDevices" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
+                                   Appearance="Secondary" Icon="{ui:SymbolIcon UsbStick24}" Content="Devices" Click="NavDevices_Click"/>
+                        <ui:Button x:Name="navGamepads" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
+                                   Appearance="Transparent" Icon="{ui:SymbolIcon Games24}" Content="Gamepads" Click="NavGamepads_Click"/>
+                        <ui:Button x:Name="navDiagnostics" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38" Margin="0,0,0,4"
+                                   Appearance="Transparent" Icon="{ui:SymbolIcon Pulse24}" Content="Diagnostics" Click="NavDiagnostics_Click"/>
+                    </StackPanel>
+                    <StackPanel Grid.Row="1">
+                        <Border Height="1" Background="{DynamicResource BorderSubtle}" Margin="4,8,4,10"/>
+                        <ui:Button x:Name="navSettings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Height="38"
+                                   Appearance="Transparent" Icon="{ui:SymbolIcon Settings24}" Content="Settings" Click="NavSettings_Click"/>
+                    </StackPanel>
+                </Grid>
             </Border>
 
             <Border Grid.Column="1" Background="{DynamicResource BgCanvas}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="0,1,0,0" Padding="20,16">
@@ -168,7 +179,50 @@
                         </Grid>
                     </ScrollViewer>
 
-                    <!-- VIEW 3: SETTINGS -->
+                    <!-- VIEW 3: DIAGNOSTICS -->
+                    <ScrollViewer x:Name="viewDiagnostics" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" BorderThickness="0" Focusable="False" Background="Transparent">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MaxWidth="1040"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Margin="0,0,14,16">
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="Diagnostics" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center" Margin="0,0,16,0"/>
+                                    <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,12,4">
+                                            <TextBlock Text="Auto-refresh (3s)" FontSize="12" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <ui:ToggleSwitch x:Name="tglDiagnosticsAutoRefresh" Click="TglDiagnosticsAutoRefresh_Click"
+                                                             ToolTip="Poll local and paired host telemetry every 3 seconds while this tab is visible"/>
+                                        </StackPanel>
+                                        <ui:Button x:Name="btnRefreshDiagnostics" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise24}" Content="Refresh" Height="34" Margin="0,2,8,2" Click="BtnRefreshDiagnostics_Click"/>
+                                        <ui:Button x:Name="btnCopyRedactedDiagnostics" Appearance="Primary" Icon="{ui:SymbolIcon Copy24}" Content="Copy Redacted Diagnostics" Height="34" Margin="0,2,0,2" Click="BtnCopyRedactedDiagnostics_Click"
+                                                   ToolTip="Copy a support-safe telemetry snapshot with all IPs, nicknames, fingerprints, and serial numbers stripped"/>
+                                    </WrapPanel>
+                                </Grid>
+
+                                <Grid Margin="2,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="LOCAL SERVICE &amp; TELEMETRY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="txtDiagnosticsCapturedAt" Text="" FontSize="11" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center"/>
+                                </Grid>
+                                <Border Background="{DynamicResource BgPanel}" BorderBrush="{DynamicResource BorderSubtle}" BorderThickness="1" CornerRadius="8" Padding="14,12,6,4" Margin="0,0,0,16">
+                                    <WrapPanel x:Name="panelLocalMetricsGrid" Orientation="Horizontal"/>
+                                </Border>
+
+                                <TextBlock Text="REMOTE HOSTS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                                <StackPanel x:Name="panelDiagnosticsHosts"/>
+                            </StackPanel>
+                        </Grid>
+                    </ScrollViewer>
+
+                    <!-- VIEW 4: SETTINGS -->
                     <ScrollViewer x:Name="viewSettings" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" BorderThickness="0" Focusable="False" Background="Transparent">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -277,7 +331,7 @@
                                 </ui:CardControl.Header>
                             </ui:CardControl>
 
-                            <ui:CardControl Icon="{ui:SymbolIcon Games24}">
+                            <ui:CardControl Icon="{ui:SymbolIcon Games24}" Margin="0,0,0,16">
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock x:Name="txtGamepadDriverTitle" Text="Virtual Gamepad Driver" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
@@ -285,6 +339,22 @@
                                     </StackPanel>
                                 </ui:CardControl.Header>
                             </ui:CardControl>
+
+                            <TextBlock Text="ABOUT" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
+                            <ui:CardExpander Icon="{ui:SymbolIcon Info24}" IsExpanded="False">
+                                <ui:CardExpander.Header>
+                                    <StackPanel>
+                                        <TextBlock Text="About EtherBus" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}"/>
+                                        <TextBlock x:Name="txtAboutSubtitle" Text="Zero-overhead USB/IP and persistent virtual gamepad host" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
+                                    </StackPanel>
+                                </ui:CardExpander.Header>
+                                <StackPanel>
+                                    <TextBlock x:Name="txtAboutDetails" Text="" FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                                    <StackPanel Orientation="Horizontal">
+                                        <ui:Button x:Name="btnCopyVersion" Appearance="Secondary" Icon="{ui:SymbolIcon Copy24}" Content="Copy Version Info" Height="32" Click="BtnCopyVersion_Click"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ui:CardExpander>
                             </StackPanel>
                         </Grid>
                     </ScrollViewer>

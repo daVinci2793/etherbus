@@ -100,9 +100,12 @@ public partial class MainWindow
                 _ => ("Error", statusErr, "#3B1A1E")
             };
 
-            var pill = UiElementFactory.MakePill($"● {h.Host} · {shortState}", fg, bgHex);
+            var (hostNickname, _) = HostNicknamePolicy.ResolveForHost(h.Host, _pairedHosts, _currentConfig.HostNicknames);
+            string hostDisplay = hostNickname ?? h.Host;
+            var pill = UiElementFactory.MakePill($"● {hostDisplay} · {shortState}", fg, bgHex);
             pill.Margin = new Thickness(0, 0, 6, 4);
-            pill.ToolTip = string.IsNullOrWhiteSpace(h.Message) ? $"{h.Host}: {shortState}" : $"{h.Host}: {h.Message}";
+            string hostWithIp = hostNickname is not null ? $"{hostNickname} ({h.Host})" : h.Host;
+            pill.ToolTip = string.IsNullOrWhiteSpace(h.Message) ? $"{hostWithIp}: {shortState}" : $"{hostWithIp}: {h.Message}";
             panelGamepadLeasePills.Children.Add(pill);
         }
 
