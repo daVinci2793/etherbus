@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.4.0](https://github.com/daVinci2793/etherbus/compare/v2.3.3...v2.4.0) (2026-12-18)
+
+
+### Features
+
+* **linux-hub:** add headless evdev gamepad sender, EV_FF rumble, and Fluent UI polish ([#29](https://github.com/daVinci2793/etherbus/issues/29)) ([8a20c79](https://github.com/daVinci2793/etherbus/commit/8a20c794f63629b6e8df2ac869cc6cd44534f463))
+
 ## [2.3.3](https://github.com/daVinci2793/etherbus/compare/v2.3.2...v2.3.3) (2026-12-18)
 
 
