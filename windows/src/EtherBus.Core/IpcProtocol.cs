@@ -35,6 +35,8 @@ public static class IpcCommands
     public const string ForgetHost = "ForgetHost";
     public const string ListPairedHosts = "ListPairedHosts";
     public const string VerifyPairedHosts = "VerifyPairedHosts";
+    public const string SetHostNickname = "SetHostNickname";
+    public const string MigrateHostAddress = "MigrateHostAddress";
     public const string GetHubStatus = "GetHubStatus";
     public const string ListHubDevices = "ListHubDevices";
     public const string ListHubPeers = "ListHubPeers";
@@ -70,6 +72,8 @@ public static class IpcCommands
         ForgetHost,
         ListPairedHosts,
         VerifyPairedHosts,
+        SetHostNickname,
+        MigrateHostAddress,
         GetHubStatus,
         ListHubDevices,
         ListHubPeers,

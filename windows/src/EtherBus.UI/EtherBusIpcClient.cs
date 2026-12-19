@@ -45,6 +45,27 @@ public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
     public Task<Result<JsonElement>> ForgetHostAsync(ForgetHostPayload payload, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.ForgetHost, payload, ct);
 
+    public Task<Result<ServiceConfig>> SetHostNicknameAsync(string fingerprint, string? nickname, CancellationToken ct = default) =>
+        SendAsync<ServiceConfig>(IpcCommands.SetHostNickname, new SetHostNicknamePayload(fingerprint, nickname), ct);
+
+    public Task<Result<MigrateHostAddressResult>> MigrateHostAddressAsync(
+        string fingerprint,
+        string oldHost,
+        string newHost,
+        bool keepOldAlias = false,
+        CancellationToken ct = default) =>
+        SendAsync<MigrateHostAddressResult>(
+            IpcCommands.MigrateHostAddress,
+            new MigrateHostAddressPayload(fingerprint, oldHost, newHost, keepOldAlias),
+            ct,
+            commandTimeout: TimeSpan.FromSeconds(25));
+
+    public Task<Result<LocalMetricsSnapshot>> GetMetricsAsync(CancellationToken ct = default) =>
+        SendAsync<LocalMetricsSnapshot>(IpcCommands.GetMetrics, null, ct);
+
+    public Task<Result<RemoteHostMetricsSummary>> QueryRemoteMetricsAsync(string serverIp, CancellationToken ct = default) =>
+        SendAsync<RemoteHostMetricsSummary>(IpcCommands.QueryRemoteMetrics, new QueryHostPayload(serverIp), ct);
+
     public Task<Result<JsonElement>> RemoveFavoriteAsync(string serverIp, string busId, string? hardwareId = null, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.RemoveFavorite, new RemoveFavoritePayload(serverIp, busId, hardwareId), ct);
 
@@ -75,7 +96,7 @@ public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
     public Task<Result<JsonElement>> TestGamepadRumbleAsync(int slotIndex, byte largeMotor, byte smallMotor, int durationMs = 400, CancellationToken ct = default) =>
         SendAsync<JsonElement>(IpcCommands.TestGamepadRumble, new TestGamepadRumblePayload(slotIndex, largeMotor, smallMotor, durationMs), ct);
 
-    private async Task<Result<T>> SendAsync<T>(string command, object? payload, CancellationToken ct)
+    private async Task<Result<T>> SendAsync<T>(string command, object? payload, CancellationToken ct, TimeSpan? commandTimeout = null)
     {
         try
         {
@@ -100,7 +121,7 @@ public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
             }
 
             using var cmdCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cmdCts.CancelAfter(TimeSpan.FromSeconds(10));
+            cmdCts.CancelAfter(commandTimeout ?? TimeSpan.FromSeconds(10));
 
             string requestId = Guid.NewGuid().ToString("N");
             string? payloadJson = payload is null ? null : JsonSerializer.Serialize(payload, IpcFraming.JsonOptions);

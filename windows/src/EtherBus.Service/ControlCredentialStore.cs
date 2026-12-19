@@ -50,6 +50,7 @@ public sealed partial class ControlCredentialStore(ServiceStateStore stateStore)
 
     internal Result<PairedHost?> FindByHost(string host)
     {
+        string needle = HostNicknamePolicy.CanonicalizeHostAddress(host) is { IsSuccess: true } c ? c.Value! : host.Trim();
         lock (_gate)
         {
             var loaded = Load();
@@ -58,8 +59,225 @@ public sealed partial class ControlCredentialStore(ServiceStateStore stateStore)
                 return Result<PairedHost?>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
             }
 
-            var match = loaded.Value!.FirstOrDefault(c => c.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase));
+            var match = loaded.Value!.FirstOrDefault(c => c.Hosts.Any(h =>
+                string.Equals(
+                    HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } ch ? ch.Value! : h.Trim(),
+                    needle,
+                    StringComparison.OrdinalIgnoreCase)));
             return Result<PairedHost?>.Ok(match?.Public);
+        }
+    }
+
+    internal Result<ControlCredential?> FindByFingerprint(string fingerprint)
+    {
+        var fpRes = HostNicknamePolicy.NormalizeFingerprint(fingerprint);
+        if (!fpRes.IsSuccess)
+        {
+            return Result<ControlCredential?>.Fail(fpRes.ErrorCode, fpRes.ErrorMessage);
+        }
+
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess)
+            {
+                return Result<ControlCredential?>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            }
+
+            var match = loaded.Value!.FirstOrDefault(c =>
+                string.Equals(c.Fingerprint, fpRes.Value!, StringComparison.OrdinalIgnoreCase));
+            return Result<ControlCredential?>.Ok(match);
+        }
+    }
+
+    internal Result<(PairedHost Updated, string[] PreviousHosts)> MigrateHost(
+        string fingerprint,
+        string expectedToken,
+        string oldHost,
+        string newHost,
+        bool keepOldAlias)
+    {
+        var fpRes = HostNicknamePolicy.NormalizeFingerprint(fingerprint);
+        if (!fpRes.IsSuccess)
+        {
+            return Result<(PairedHost, string[])>.Fail(fpRes.ErrorCode, fpRes.ErrorMessage);
+        }
+
+        var oldRes = HostNicknamePolicy.CanonicalizeHostAddress(oldHost);
+        if (!oldRes.IsSuccess)
+        {
+            return Result<(PairedHost, string[])>.Fail(oldRes.ErrorCode, oldRes.ErrorMessage);
+        }
+
+        var newRes = HostNicknamePolicy.CanonicalizeHostAddress(newHost);
+        if (!newRes.IsSuccess)
+        {
+            return Result<(PairedHost, string[])>.Fail(newRes.ErrorCode, newRes.ErrorMessage);
+        }
+
+        string fp = fpRes.Value!;
+        string oldCanon = oldRes.Value!;
+        string newCanon = newRes.Value!;
+        if (string.Equals(oldCanon, newCanon, StringComparison.OrdinalIgnoreCase))
+        {
+            return Result<(PairedHost, string[])>.Fail("MIGRATION_NOOP", "New host address must differ from the current host address.");
+        }
+
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess)
+            {
+                return Result<(PairedHost, string[])>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            }
+
+            var list = loaded.Value!;
+            int index = list.FindIndex(c => string.Equals(c.Fingerprint, fp, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                return Result<(PairedHost, string[])>.Fail("NOT_PAIRED", "Paired host entry no longer exists.");
+            }
+
+            var existing = list[index];
+            if (!string.Equals(existing.Token, expectedToken, StringComparison.Ordinal))
+            {
+                return Result<(PairedHost, string[])>.Fail("CREDENTIAL_CHANGED", "Host pairing changed while migrating. Retry the migration.");
+            }
+
+            bool ownsOld = existing.Hosts.Any(h =>
+                string.Equals(
+                    HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } ch ? ch.Value! : h.Trim(),
+                    oldCanon,
+                    StringComparison.OrdinalIgnoreCase));
+            if (!ownsOld)
+            {
+                return Result<(PairedHost, string[])>.Fail("HOST_NOT_OWNED", $"Host '{oldCanon}' is not associated with the selected paired peer.");
+            }
+
+            bool conflict = list.Any(c =>
+                !string.Equals(c.Fingerprint, fp, StringComparison.OrdinalIgnoreCase) &&
+                c.Hosts.Any(h =>
+                    string.Equals(
+                        HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } ch ? ch.Value! : h.Trim(),
+                        newCanon,
+                        StringComparison.OrdinalIgnoreCase)));
+            if (conflict)
+            {
+                return Result<(PairedHost, string[])>.Fail("HOST_CONFLICT", $"Host '{newCanon}' is already paired with a different device fingerprint.");
+            }
+
+            string[] previousHosts = [.. existing.Hosts];
+            var nextHosts = new List<string> { newCanon };
+            foreach (string h in existing.Hosts)
+            {
+                string canon = HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } ch ? ch.Value! : h.Trim();
+                if (string.Equals(canon, newCanon, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!keepOldAlias && string.Equals(canon, oldCanon, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!nextHosts.Contains(canon, StringComparer.OrdinalIgnoreCase))
+                {
+                    nextHosts.Add(canon);
+                }
+            }
+
+            if (nextHosts.Count > 16)
+            {
+                return Result<(PairedHost, string[])>.Fail(
+                    "HOST_ALIAS_LIMIT",
+                    "This peer already has the maximum of 16 host aliases. Uncheck 'Keep previous IP' to replace it.");
+            }
+
+            var updated = existing with { Hosts = [.. nextHosts] };
+            list[index] = updated;
+            var saved = Write(list);
+            return saved.IsSuccess
+                ? Result<(PairedHost, string[])>.Ok((updated.Public, previousHosts))
+                : Result<(PairedHost, string[])>.Fail(saved.ErrorCode, saved.ErrorMessage);
+        }
+    }
+
+    internal Result<PairedHost> RemoveHostAlias(string fingerprint, string expectedToken, string aliasToRemove)
+    {
+        var fpRes = HostNicknamePolicy.NormalizeFingerprint(fingerprint);
+        if (!fpRes.IsSuccess)
+        {
+            return Result<PairedHost>.Fail(fpRes.ErrorCode, fpRes.ErrorMessage);
+        }
+
+        var aliasRes = HostNicknamePolicy.CanonicalizeHostAddress(aliasToRemove);
+        if (!aliasRes.IsSuccess)
+        {
+            return Result<PairedHost>.Fail(aliasRes.ErrorCode, aliasRes.ErrorMessage);
+        }
+
+        string fp = fpRes.Value!;
+        string target = aliasRes.Value!;
+
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess)
+            {
+                return Result<PairedHost>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            }
+
+            var list = loaded.Value!;
+            int index = list.FindIndex(c =>
+                string.Equals(c.Fingerprint, fp, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(c.Token, expectedToken, StringComparison.Ordinal));
+            if (index < 0)
+            {
+                return Result<PairedHost>.Fail("CREDENTIAL_CHANGED", "Host pairing changed during migration cleanup.");
+            }
+
+            var existing = list[index];
+            string[] nextHosts = [.. existing.Hosts.Where(h =>
+            {
+                string canon = HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } ch ? ch.Value! : h.Trim();
+                return !string.Equals(canon, target, StringComparison.OrdinalIgnoreCase);
+            })];
+            if (nextHosts.Length == 0)
+            {
+                return Result<PairedHost>.Ok(existing.Public);
+            }
+
+            var updated = existing with { Hosts = nextHosts };
+            list[index] = updated;
+            var saved = Write(list);
+            return saved.IsSuccess
+                ? Result<PairedHost>.Ok(updated.Public)
+                : Result<PairedHost>.Fail(saved.ErrorCode, saved.ErrorMessage);
+        }
+    }
+
+    internal Result<bool> RestoreHosts(string fingerprint, string expectedToken, string[] previousHosts)
+    {
+        lock (_gate)
+        {
+            var loaded = Load();
+            if (!loaded.IsSuccess)
+            {
+                return Result<bool>.Fail(loaded.ErrorCode, loaded.ErrorMessage);
+            }
+
+            var list = loaded.Value!;
+            int index = list.FindIndex(c =>
+                string.Equals(c.Fingerprint, fingerprint, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(c.Token, expectedToken, StringComparison.Ordinal));
+            if (index < 0)
+            {
+                return Result<bool>.Ok(false);
+            }
+
+            list[index] = list[index] with { Hosts = [.. previousHosts] };
+            return Write(list);
         }
     }
 

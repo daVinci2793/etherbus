@@ -250,6 +250,110 @@ public sealed class RemoteControlTests
         Assert.Empty(afterRevoke.Value!);
     }
 
+    [Fact]
+    public void HostNicknamePolicy_AndSnapshotStore_ValidatePreserveAndCompareStructurally()
+    {
+        string fp = new('a', 64);
+        Assert.True(HostNicknamePolicy.ValidateAndNormalize("  Living Room Pi  ").IsSuccess);
+        Assert.Equal("Living Room Pi", HostNicknamePolicy.ValidateAndNormalize("  Living Room Pi  ").Value);
+        Assert.Null(HostNicknamePolicy.ValidateAndNormalize("   ").Value);
+        Assert.False(HostNicknamePolicy.ValidateAndNormalize(new string('x', HostNicknamePolicy.MaxLength + 1)).IsSuccess);
+        Assert.False(HostNicknamePolicy.ValidateAndNormalize("bad\nname").IsSuccess);
+
+        var cfg1 = new ServiceConfig(HostNicknames: new Dictionary<string, string> { [fp] = "Living Room Pi" });
+        var cfg2 = new ServiceConfig(HostNicknames: new Dictionary<string, string> { [fp.ToUpperInvariant()] = "Living Room Pi" });
+        var cfg3 = new ServiceConfig(HostNicknames: new Dictionary<string, string> { [fp] = "Office Hub" });
+        Assert.True(SnapshotContent.SettingsEqual(cfg1, cfg2));
+        Assert.False(SnapshotContent.SettingsEqual(cfg1, cfg3));
+
+        var dir = Directory.CreateTempSubdirectory("etherbus-nick-");
+        try
+        {
+            var stateStore = new ServiceStateStore(NullLogger<ServiceStateStore>.Instance, Path.Combine(dir.FullName, "state.json"));
+            var snapshotStore = new ServiceSnapshotStore(stateStore);
+
+            var setRes = snapshotStore.SetHostNickname(fp, "  AV Rack Pi  ");
+            Assert.True(setRes.IsSuccess);
+            Assert.Equal("AV Rack Pi", setRes.Value!.HostNicknames![fp]);
+
+            // Unrelated UpdateConfig toggles must preserve persisted nicknames.
+            var updated = snapshotStore.UpdateConfig(new ServiceConfig(AutoConnectFavorites: false, DefaultHostIp: "198.51.100.10"));
+            Assert.True(updated.IsSuccess);
+            Assert.Equal("AV Rack Pi", updated.Value!.HostNicknames![fp]);
+
+            // Clearing removes the entry cleanly.
+            var cleared = snapshotStore.SetHostNickname(fp, "   ");
+            Assert.True(cleared.IsSuccess);
+            Assert.Null(cleared.Value!.HostNicknames);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MigrationVerification_AndMetricsQuery_AreSideEffectFree_AndMigrateHostAtomically()
+    {
+        await using var host = new TlsHost();
+        var paired = await host.Pair();
+        Assert.True(paired.IsSuccess);
+        var cred = host.Store.FindByFingerprint(host.Fingerprint).Value!;
+
+        // Side-effect-free preflight succeeds on matching fingerprint + token without mutating aliases.
+        var okVerify = await host.Client.VerifyMigrationTargetAsync("localhost", host.Fingerprint, cred.Token, CancellationToken.None);
+        Assert.True(okVerify.IsSuccess);
+        Assert.Equal(["127.0.0.1"], host.Store.List().Value!.Single().Hosts);
+
+        // Wrong fingerprint fails closed with HOST_IDENTITY_CHANGED and preserves existing pairing.
+        var badFp = await host.Client.VerifyMigrationTargetAsync("localhost", new string('f', 64), cred.Token, CancellationToken.None);
+        Assert.False(badFp.IsSuccess);
+        Assert.Equal("HOST_IDENTITY_CHANGED", badFp.ErrorCode);
+        Assert.Single(host.Store.List().Value!);
+
+        // Revoked token on read-only VerifyMigrationTargetAsync and QueryMetricsAsync NEVER deletes local pairing.
+        host.Revoked = true;
+        var badToken = await host.Client.VerifyMigrationTargetAsync("localhost", host.Fingerprint, cred.Token, CancellationToken.None);
+        Assert.False(badToken.IsSuccess);
+        Assert.Equal("UNAUTHORIZED", badToken.ErrorCode);
+        var metricsFail = await host.Client.QueryMetricsAsync("127.0.0.1", CancellationToken.None);
+        Assert.False(metricsFail.IsSuccess);
+        Assert.Single(host.Store.List().Value!);
+
+        // Atomic migration updates controllers.json, Favorites (deduped), DefaultHostIp, and GamepadSlots while preserving fingerprint nickname.
+        var snapStore = new ServiceSnapshotStore(host.State);
+        Assert.True(snapStore.SetHostNickname(host.Fingerprint, "AV Rack Pi").IsSuccess);
+        Assert.True(snapStore.UpdateConfig(new ServiceConfig(DefaultHostIp: "198.51.100.10")).IsSuccess);
+        Assert.True(snapStore.SaveFavorite(new SavedFavorite("198.51.100.10", "1-1", "Pad A", "045e:028e", FavoriteAttachPolicy.Always)).IsSuccess);
+        Assert.True(snapStore.SaveFavorite(new SavedFavorite("203.0.113.20", "1-2", "Pad A Dest", "045e:028e", FavoriteAttachPolicy.Manual)).IsSuccess);
+        Assert.True(host.State.Update(s => s with
+        {
+            Config = (s.Config ?? new ServiceConfig()) with
+            {
+                GamepadSlots = [new GamepadSlotConfig(1, "Player 1", BoundHostIp: "198.51.100.10", BoundHardwareId: "045e:028e")]
+            }
+        }).IsSuccess);
+        snapStore.SetCommittedGamepadSlots([new GamepadSlotConfig(1, "Player 1", BoundHostIp: "198.51.100.10", BoundHardwareId: "045e:028e")]);
+
+        Assert.True(host.Store.TryAddHostAlias(host.Fingerprint, cred.Token, "198.51.100.10").IsSuccess);
+        var credMig = host.Store.MigrateHost(host.Fingerprint, cred.Token, "198.51.100.10", "203.0.113.20", keepOldAlias: false);
+        Assert.True(credMig.IsSuccess);
+        Assert.Contains("203.0.113.20", credMig.Value.Updated.Hosts);
+        Assert.DoesNotContain("198.51.100.10", credMig.Value.Updated.Hosts);
+
+        var stateMig = snapStore.MigrateHostState("198.51.100.10", "203.0.113.20");
+        Assert.True(stateMig.IsSuccess);
+        Assert.True(stateMig.Value!.UpdatedDefaultHost);
+        Assert.Equal(1, stateMig.Value.UpdatedFavorites);
+        Assert.Equal(1, stateMig.Value.UpdatedGamepadSlots);
+        Assert.Equal("203.0.113.20", stateMig.Value.UpdatedSlots.Single().BoundHostIp);
+        var snap = snapStore.BuildSnapshot();
+        Assert.Equal("203.0.113.20", snap.Config!.DefaultHostIp);
+        Assert.Single(snap.Favorites);
+        Assert.Equal("203.0.113.20", snap.Favorites[0].ServerIp);
+        Assert.Equal("AV Rack Pi", snap.Config.HostNicknames![host.Fingerprint]);
+    }
+
     private sealed class ManualClock : TimeProvider
     {
         internal long Timestamp;

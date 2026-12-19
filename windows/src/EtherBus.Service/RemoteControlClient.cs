@@ -71,7 +71,7 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
 
     public async Task<Result<RemoteHostMetricsSummary>> QueryMetricsAsync(string host, CancellationToken ct)
     {
-        var response = await SendAsync(host, _ => "METRICS", ct).ConfigureAwait(false);
+        var response = await SendReadOnlyAsync(host, _ => "METRICS", ct).ConfigureAwait(false);
         if (!response.IsSuccess)
         {
             if (string.Equals(response.ErrorCode, "UNSUPPORTED_COMMAND", StringComparison.Ordinal))
@@ -104,10 +104,48 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
         }
     }
 
-    public async Task<Result<JsonElement>> SendAsync(string host, Func<string, string> command, CancellationToken ct)
+    /// <summary>
+    /// Side-effect-free migration preflight: connects to <paramref name="newHost"/>, pins the exact
+    /// expected TLS fingerprint, and authenticates with <paramref name="expectedToken"/> via VERIFY
+    /// on the same TLS connection without mutating local credentials on success or failure.
+    /// </summary>
+    internal async Task<Result<bool>> VerifyMigrationTargetAsync(
+        string newHost,
+        string expectedFingerprint,
+        string expectedToken,
+        CancellationToken ct)
+    {
+        if (!IsFingerprint(expectedFingerprint) || !PairingTokenRegex().IsMatch(expectedToken))
+        {
+            return Result<bool>.Fail("PAIRING_INPUT", "Invalid fingerprint or credential token.");
+        }
+
+        var result = await ExchangeAsync(
+            newHost,
+            expectedFingerprint,
+            _ => $"AUTH {expectedToken} VERIFY",
+            store: null,
+            ct,
+            allowCredentialMutation: false).ConfigureAwait(false);
+        return result.IsSuccess
+            ? Result<bool>.Ok(true)
+            : Result<bool>.Fail(result.ErrorCode, result.ErrorMessage);
+    }
+
+    public Task<Result<JsonElement>> SendAsync(string host, Func<string, string> command, CancellationToken ct) =>
+        SendInternalAsync(host, command, allowCredentialMutation: true, ct);
+
+    private Task<Result<JsonElement>> SendReadOnlyAsync(string host, Func<string, string> command, CancellationToken ct) =>
+        SendInternalAsync(host, command, allowCredentialMutation: false, ct);
+
+    private async Task<Result<JsonElement>> SendInternalAsync(
+        string host,
+        Func<string, string> command,
+        bool allowCredentialMutation,
+        CancellationToken ct)
     {
         using var span = telemetry?.StartControlTlsRpc("RPC", ActivityKind.Client);
-        var result = await ExchangeAsync(host, null, command, credentials, ct).ConfigureAwait(false);
+        var result = await ExchangeAsync(host, null, command, credentials, ct, allowCredentialMutation).ConfigureAwait(false);
         string outcome = result.IsSuccess
             ? "ok"
             : result.ErrorCode switch
@@ -188,7 +226,12 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
     }
 
     private async Task<Result<Exchange>> ExchangeAsync(
-        string host, string? pin, Func<string, string>? command, ControlCredentialStore? store, CancellationToken ct)
+        string host,
+        string? pin,
+        Func<string, string>? command,
+        ControlCredentialStore? store,
+        CancellationToken ct,
+        bool allowCredentialMutation = true)
     {
         var validated = DeviceLifecycleEngine.ValidateHostAddress(host);
         if (!validated.IsSuccess)
@@ -277,7 +320,7 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
                     : null;
             if (status != "OK")
             {
-                if (status == "UNAUTHORIZED" && credential is not null)
+                if (allowCredentialMutation && status == "UNAUTHORIZED" && credential is not null)
                 {
                     credentials.ForgetIfTokenMatches(credential.Fingerprint, credential.Token);
                 }
@@ -309,7 +352,7 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
                 return Result<Exchange>.Fail("CONTROL_DENIED",
                     "Host rejected the request. Check pairing, export permissions and gamepad lease ownership on the remote host.");
             }
-            if (credential is not null && !credential.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
+            if (allowCredentialMutation && credential is not null && !credential.Hosts.Contains(host, StringComparer.OrdinalIgnoreCase))
             {
                 var saved = credentials.TryAddHostAlias(credential.Fingerprint, credential.Token, host);
                 if (!saved.IsSuccess)
@@ -336,7 +379,7 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is IOException or SocketException or JsonException or InvalidOperationException or KeyNotFoundException)
         {
-            return Result<Exchange>.Fail("CONTROL_UNAVAILABLE", "TLS control is unavailable or returned an invalid response. Start or update EtherBus on Android.");
+            return Result<Exchange>.Fail("CONTROL_UNAVAILABLE", "TLS control is unavailable or returned an invalid response. Start or update EtherBus on the remote host.");
         }
     }
 

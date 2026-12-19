@@ -25,6 +25,7 @@ public sealed class NamedPipeIpcServer
     private readonly EtherBusTelemetry? _telemetry;
     private readonly LocalMetricsCollector? _metricsCollector;
     private readonly TelemetryRuntimeState _telemetryState;
+    private readonly SemaphoreSlim _mutationGate = new(1, 1);
     private readonly DateTimeOffset _startedAtUtc = DateTimeOffset.UtcNow;
 
     public NamedPipeIpcServer(
@@ -63,7 +64,8 @@ public sealed class NamedPipeIpcServer
 
     public void SyncDiscoveredHost(DiscoveredHost host) => _snapshotStore.SyncHostPolicies(host);
 
-    public ServiceSnapshot BuildSnapshot() => _snapshotStore.BuildSnapshot();
+    public ServiceSnapshot BuildSnapshot() =>
+        _snapshotStore.BuildSnapshot() with { GamepadSlotStatuses = _gamepadWorker.GetSlotsResponse().Slots };
 
     public Task RunAsync(CancellationToken stoppingToken) =>
         _transportListener.RunAsync(DispatchAsync, stoppingToken);
@@ -359,7 +361,17 @@ public sealed class NamedPipeIpcServer
                             BusId = busRes.Value!,
                             HardwareId = hwRes.Value!
                         };
-                        var savedFav = _snapshotStore.SaveFavorite(normalized);
+                        Result<SavedFavorite> savedFav;
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            savedFav = _snapshotStore.SaveFavorite(normalized);
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
+                        }
+
                         if (!savedFav.IsSuccess)
                         {
                             return Fail(req.RequestId, savedFav.ErrorCode, savedFav.ErrorMessage);
@@ -397,10 +409,19 @@ public sealed class NamedPipeIpcServer
                             return Fail(req.RequestId, "BAD_PAYLOAD", "Pairing details are required.");
                         }
 
-                        var result = await _controlClient.PairAsync(payload, ct).ConfigureAwait(false);
-                        if (result.IsSuccess)
+                        Result<PairedHost> result;
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
                         {
-                            await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                            result = await _controlClient.PairAsync(payload, ct).ConfigureAwait(false);
+                            if (result.IsSuccess)
+                            {
+                                await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                            }
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
                         }
 
                         return result.IsSuccess ? Ok(req.RequestId, result.Value!) : Fail(req.RequestId, result.ErrorCode, result.ErrorMessage);
@@ -414,13 +435,238 @@ public sealed class NamedPipeIpcServer
                             return Fail(req.RequestId, "BAD_PAYLOAD", "Host is required.");
                         }
 
-                        var result = await _controlClient.ForgetAsync(payload, ct).ConfigureAwait(false);
-                        if (result.IsSuccess)
+                        Result<bool> result;
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
                         {
-                            await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                            string? forgottenFp = HostNicknamePolicy.IsValidFingerprint(payload.Host)
+                                ? payload.Host.Trim().ToLowerInvariant()
+                                : _credentials.FindByHost(payload.Host).Value?.Fingerprint;
+                            result = await _controlClient.ForgetAsync(payload, ct).ConfigureAwait(false);
+                            if (result.IsSuccess)
+                            {
+                                _snapshotStore.RemoveHostNickname(forgottenFp);
+                                await _gamepadWorker.RefreshControlAuthorizationAsync(ct).ConfigureAwait(false);
+                            }
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
                         }
 
                         return result.IsSuccess ? Ok(req.RequestId, new { forgotten = true }) : Fail(req.RequestId, result.ErrorCode, result.ErrorMessage);
+                    }
+
+                case IpcCommands.SetHostNickname:
+                    {
+                        var payload = Deserialize<SetHostNicknamePayload>(req.PayloadJson);
+                        if (payload is null)
+                        {
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "SetHostNickname payload is required.");
+                        }
+
+                        var fpRes = HostNicknamePolicy.NormalizeFingerprint(payload.Fingerprint);
+                        if (!fpRes.IsSuccess)
+                        {
+                            return Fail(req.RequestId, fpRes.ErrorCode, fpRes.ErrorMessage);
+                        }
+
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            var credRes = _credentials.FindByFingerprint(fpRes.Value!);
+                            if (!credRes.IsSuccess)
+                            {
+                                return Fail(req.RequestId, credRes.ErrorCode, credRes.ErrorMessage);
+                            }
+
+                            if (credRes.Value is null)
+                            {
+                                return Fail(req.RequestId, "NOT_PAIRED", "Nicknames can only be assigned to a paired host.");
+                            }
+
+                            var updated = _snapshotStore.SetHostNickname(fpRes.Value!, payload.Nickname);
+                            return updated.IsSuccess
+                                ? Ok(req.RequestId, updated.Value!)
+                                : Fail(req.RequestId, updated.ErrorCode, updated.ErrorMessage);
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
+                        }
+                    }
+
+                case IpcCommands.MigrateHostAddress:
+                    {
+                        var payload = Deserialize<MigrateHostAddressPayload>(req.PayloadJson);
+                        if (payload is null)
+                        {
+                            return Fail(req.RequestId, "BAD_PAYLOAD", "MigrateHostAddress payload is required.");
+                        }
+
+                        var fpRes = HostNicknamePolicy.NormalizeFingerprint(payload.Fingerprint);
+                        if (!fpRes.IsSuccess)
+                        {
+                            return Fail(req.RequestId, fpRes.ErrorCode, fpRes.ErrorMessage);
+                        }
+
+                        var oldRes = HostNicknamePolicy.CanonicalizeHostAddress(payload.OldHost);
+                        if (!oldRes.IsSuccess)
+                        {
+                            return Fail(req.RequestId, oldRes.ErrorCode, oldRes.ErrorMessage);
+                        }
+
+                        var newRes = HostNicknamePolicy.CanonicalizeHostAddress(payload.NewHost);
+                        if (!newRes.IsSuccess)
+                        {
+                            return Fail(req.RequestId, newRes.ErrorCode, newRes.ErrorMessage);
+                        }
+
+                        string fp = fpRes.Value!;
+                        string oldHost = oldRes.Value!;
+                        string newHost = newRes.Value!;
+                        if (string.Equals(oldHost, newHost, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Fail(req.RequestId, "MIGRATION_NOOP", "New host address must differ from the current host address.");
+                        }
+
+                        var credLookup = _credentials.FindByFingerprint(fp);
+                        if (!credLookup.IsSuccess)
+                        {
+                            return Fail(req.RequestId, credLookup.ErrorCode, credLookup.ErrorMessage);
+                        }
+
+                        var cred = credLookup.Value;
+                        if (cred is null)
+                        {
+                            return Fail(req.RequestId, "NOT_PAIRED", "Selected host is not paired.");
+                        }
+
+                        bool ownsOld = cred.Hosts.Any(h =>
+                            string.Equals(
+                                HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } ch ? ch.Value! : h.Trim(),
+                                oldHost,
+                                StringComparison.OrdinalIgnoreCase));
+                        if (!ownsOld)
+                        {
+                            return Fail(req.RequestId, "HOST_NOT_OWNED", $"Host '{oldHost}' is not registered under the selected paired peer.");
+                        }
+
+                        var destOwner = _credentials.FindByHost(newHost);
+                        if (!destOwner.IsSuccess)
+                        {
+                            return Fail(req.RequestId, destOwner.ErrorCode, destOwner.ErrorMessage);
+                        }
+
+                        if (destOwner.Value is not null &&
+                            !string.Equals(destOwner.Value.Fingerprint, fp, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return Fail(req.RequestId, "HOST_CONFLICT", $"Host '{newHost}' is already paired with a different device fingerprint.");
+                        }
+
+                        // Side-effect-free cryptographic preflight outside _mutationGate:
+                        // proves newHost presents the exact pinned TLS fingerprint AND accepts our token.
+                        var verified = await _controlClient.VerifyMigrationTargetAsync(newHost, fp, cred.Token, ct).ConfigureAwait(false);
+                        if (!verified.IsSuccess)
+                        {
+                            return Fail(req.RequestId, verified.ErrorCode, verified.ErrorMessage);
+                        }
+
+                        MigrateHostAddressResult migrationResult;
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            // Phase 1 (crash-safe): register newHost as primary while retaining oldHost
+                            // until state.json and runtime slots are committed, so a crash mid-flight
+                            // leaves both addresses authorized rather than stranding existing bindings.
+                            bool phase1KeepOld = true;
+                            if (!payload.KeepOldAlias && cred.Hosts.Length >= 16)
+                            {
+                                // At the 16-alias cap when replacing oldHost, swap directly in Phase 1.
+                                phase1KeepOld = false;
+                            }
+
+                            var credMigrated = _credentials.MigrateHost(fp, cred.Token, oldHost, newHost, keepOldAlias: phase1KeepOld);
+                            if (!credMigrated.IsSuccess)
+                            {
+                                return Fail(req.RequestId, credMigrated.ErrorCode, credMigrated.ErrorMessage);
+                            }
+
+                            var (updatedHost, previousHosts) = credMigrated.Value;
+
+                            // Phase 2: commit Favorites, DefaultHostIp, and GamepadSlots atomically in state.json.
+                            var stateMigrated = _snapshotStore.MigrateHostState(oldHost, newHost);
+                            if (!stateMigrated.IsSuccess)
+                            {
+                                var rbCred = _credentials.RestoreHosts(fp, cred.Token, previousHosts);
+                                string rbNote = rbCred.IsSuccess ? string.Empty : $" (Credential rollback also failed: {rbCred.ErrorMessage})";
+                                return Fail(req.RequestId, stateMigrated.ErrorCode, $"{stateMigrated.ErrorMessage}{rbNote}");
+                            }
+
+                            var summary = stateMigrated.Value!;
+
+                            // Phase 3: reconcile live GamepadSlotWorker against committed state using
+                            // CancellationToken.None so an IPC caller timeout cannot split runtime from disk.
+                            if (summary.UpdatedGamepadSlots > 0)
+                            {
+                                var reconf = await _gamepadWorker.ConfigureSlotsAsync(summary.UpdatedSlots, CancellationToken.None).ConfigureAwait(false);
+                                if (!reconf.IsSuccess)
+                                {
+                                    var rbState = _snapshotStore.RestoreAfterMigrationFailure(summary.PreviousFavorites, summary.PreviousConfig);
+                                    var rbCred = _credentials.RestoreHosts(fp, cred.Token, previousHosts);
+                                    string rbWarn = (!rbState.IsSuccess || !rbCred.IsSuccess)
+                                        ? " Rollback encountered disk errors; inspect settings and paired hosts."
+                                        : string.Empty;
+                                    return Fail(req.RequestId, reconf.ErrorCode, $"Migration rolled back: {reconf.ErrorMessage}{rbWarn}");
+                                }
+
+                                _snapshotStore.SetCommittedGamepadSlots([.. reconf.Value!.Slots.Select(s => s.Config)]);
+                            }
+                            else
+                            {
+                                await _gamepadWorker.RefreshControlAuthorizationAsync(CancellationToken.None).ConfigureAwait(false);
+                            }
+
+                            // Phase 4: now that state.json and runtime slots are on newHost, drop oldHost
+                            // unless the caller explicitly asked to keep it as an alternate alias.
+                            if (!payload.KeepOldAlias && phase1KeepOld)
+                            {
+                                var pruned = _credentials.RemoveHostAlias(fp, cred.Token, oldHost);
+                                if (pruned.IsSuccess)
+                                {
+                                    updatedHost = pruned.Value!;
+                                }
+                            }
+
+                            migrationResult = new MigrateHostAddressResult(
+                                UpdatedHost: updatedHost,
+                                UpdatedFavorites: summary.UpdatedFavorites,
+                                UpdatedGamepadSlots: summary.UpdatedGamepadSlots,
+                                UpdatedDefaultHost: summary.UpdatedDefaultHost,
+                                ActiveAttachmentsOnOldHost: summary.ActiveAttachmentsOnOldHost);
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
+                        }
+
+                        // Best-effort discovery refresh on the new address outside the mutation gate.
+                        try
+                        {
+                            using var queryCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            queryCts.CancelAfter(TimeSpan.FromSeconds(2.5));
+                            var hostRes = await _backend.QueryHostAsync(newHost, queryCts.Token).ConfigureAwait(false);
+                            if (hostRes.IsSuccess)
+                            {
+                                _snapshotStore.SyncHostPolicies(hostRes.Value!);
+                            }
+                        }
+                        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                        {
+                            // Best-effort refresh timed out; migration is already committed.
+                        }
+
+                        return Ok(req.RequestId, migrationResult);
                     }
 
                 case IpcCommands.ListPairedHosts:
@@ -443,7 +689,17 @@ public sealed class NamedPipeIpcServer
                             return Fail(req.RequestId, "BAD_PAYLOAD", "RemoveFavorite payload is required.");
                         }
 
-                        var removed = _snapshotStore.RemoveFavorite(payload);
+                        Result<bool> removed;
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            removed = _snapshotStore.RemoveFavorite(payload);
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
+                        }
+
                         if (!removed.IsSuccess)
                         {
                             return Fail(req.RequestId, removed.ErrorCode, removed.ErrorMessage);
@@ -477,7 +733,17 @@ public sealed class NamedPipeIpcServer
                             return Fail(req.RequestId, "INVALID_PORT", "Sunshine port must be between 1024 and 65535.");
                         }
 
-                        var updated = _snapshotStore.UpdateConfig(next);
+                        Result<ServiceConfig> updated;
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            updated = _snapshotStore.UpdateConfig(next);
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
+                        }
+
                         if (!updated.IsSuccess)
                         {
                             return Fail(req.RequestId, updated.ErrorCode, updated.ErrorMessage);
@@ -531,14 +797,27 @@ public sealed class NamedPipeIpcServer
                             return Fail(req.RequestId, "BAD_PAYLOAD", "ConfigureGamepadSlots payload is required.");
                         }
 
-                        var res = await _gamepadWorker.ConfigureSlotsAsync(payload.Slots, ct).ConfigureAwait(false);
+                        Result<GamepadSlotsResponse> res;
+                        await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
+                        try
+                        {
+                            res = await _gamepadWorker.ConfigureSlotsAsync(payload.Slots, ct).ConfigureAwait(false);
+                            if (res.IsSuccess)
+                            {
+                                var committedSlots = res.Value!.Slots.Select(s => s.Config).ToArray();
+                                _snapshotStore.SetCommittedGamepadSlots(committedSlots);
+                            }
+                        }
+                        finally
+                        {
+                            _mutationGate.Release();
+                        }
+
                         if (!res.IsSuccess)
                         {
                             return Fail(req.RequestId, res.ErrorCode, res.ErrorMessage);
                         }
 
-                        var committedSlots = res.Value!.Slots.Select(s => s.Config).ToArray();
-                        _snapshotStore.SetCommittedGamepadSlots(committedSlots);
                         return Ok(req.RequestId, res.Value!);
                     }
 

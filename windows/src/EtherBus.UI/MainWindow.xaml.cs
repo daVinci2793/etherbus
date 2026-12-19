@@ -15,6 +15,8 @@ public partial class MainWindow : FluentWindow
     private bool _closing;
     private bool _readyToClose;
     private ServiceSnapshot? _lastSnapshot;
+    private ServiceHealth? _lastHealth;
+    private DriverStatus? _lastDriverStatus;
     private (int Pid, long Version, string PairedSignature)? _renderedSnapshot;
     private IReadOnlyList<PairedHost> _pairedHosts = [];
     private string? _pairedHostsError;
@@ -51,7 +53,12 @@ public partial class MainWindow : FluentWindow
 
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTickAsync();
         _gamepadTesterTimer.Tick += async (_, _) => await PollGamepadTesterTickAsync();
-        StateChanged += (_, _) => UpdateGamepadTesterPolling();
+        _diagnosticsRefreshTimer.Tick += async (_, _) => await RefreshDiagnosticsAsync();
+        StateChanged += (_, _) =>
+        {
+            UpdateGamepadTesterPolling();
+            UpdateDiagnosticsPolling();
+        };
         Closing += async (_, e) =>
         {
             if (_readyToClose)
@@ -68,6 +75,7 @@ public partial class MainWindow : FluentWindow
             _closing = true;
             _autoRefreshTimer.Stop();
             _gamepadTesterTimer.Stop();
+            _diagnosticsRefreshTimer.Stop();
             await _windowLifetime.CancelAsync();
             await _sidecar.StopAsync();
             _readyToClose = true;
@@ -148,14 +156,17 @@ public partial class MainWindow : FluentWindow
 
     private void UpdateServiceBadge(Result<ServiceHealth> health)
     {
+        _lastHealth = health.IsSuccess ? health.Value : null;
+        string uiVer = UiElementFactory.GetUiVersion();
         if (health.IsSuccess)
         {
             var h = health.Value!;
-            string uiVer = UiElementFactory.GetUiVersion();
             txtVersion.Text = string.Equals(uiVer, h.Version, StringComparison.OrdinalIgnoreCase)
                 ? $"v{uiVer}"
                 : $"v{uiVer} (svc v{h.Version})";
             txtVersion.ToolTip = $"EtherBus UI v{uiVer} · Service v{h.Version} (PID {h.Pid})";
+            txtAboutSubtitle.Text = $"EtherBus v{uiVer} · Service v{h.Version} · .NET {Environment.Version.Major}.{Environment.Version.Minor}";
+            txtAboutDetails.Text = $"UI Version: {uiVer}\nService Version: {h.Version} ({(h.IsWindowsService ? "Windows Service" : "App-Only Sidecar")})\nRuntime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})\nLicense: MIT";
             if (h.IsWindowsService)
             {
                 txtServiceBadge.Text = "Windows Service";
@@ -199,6 +210,8 @@ public partial class MainWindow : FluentWindow
             badgeService.Background = new SolidColorBrush(Color.FromRgb(0x33, 0x24, 0x10));
             txtServiceModeTitle.Text = "Background Engine Offline";
             txtServiceDetails.Text = health.ErrorMessage;
+            txtAboutSubtitle.Text = $"EtherBus v{uiVer} · Service offline";
+            txtAboutDetails.Text = $"UI Version: {uiVer}\nService Version: Offline\nRuntime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})\nLicense: MIT";
         }
     }
 
@@ -253,17 +266,17 @@ public partial class MainWindow : FluentWindow
         {
             _pairedHostsError = pairedRes.ErrorMessage;
         }
-        string pairedSignature = ComputePairedHostsSignature(_pairedHosts, _pairedHostsError);
-
         _lastSnapshot = snap.Value!;
-        bool pendingSettings = _settingsLoaded &&
+        bool pendingSettings = preserveEditingFocus && _settingsLoaded &&
             (txtDefaultHostIp.Text != _currentConfig.DefaultHostIp || txtSunshinePort.Text != _currentConfig.SunshinePort.ToString());
         if (_lastSnapshot.Config is not null && (!_settingsLoaded || !SnapshotContent.SettingsEqual(_currentConfig, _lastSnapshot.Config))
             && !pendingSettings
-            && !viewSettings.IsKeyboardFocusWithin)
+            && (!preserveEditingFocus || !viewSettings.IsKeyboardFocusWithin))
         {
             ApplyConfigToUi(_lastSnapshot.Config);
         }
+
+        string pairedSignature = ComputePairedHostsSignature(_pairedHosts, _pairedHostsError, _lastSnapshot.Config?.HostNicknames ?? _currentConfig.HostNicknames);
 
         var identity = (_lastSnapshot.ServicePid, _lastSnapshot.Version, pairedSignature);
         if (_renderedSnapshot != identity && !(preserveEditingFocus && panelCards.IsKeyboardFocusWithin))
@@ -292,6 +305,7 @@ public partial class MainWindow : FluentWindow
 
         if (drv.IsSuccess)
         {
+            _lastDriverStatus = drv.Value!;
             txtDriverTitle.Text = drv.Value!.IsReady ? "USB/IP Driver · Ready" : "USB/IP Driver · Missing";
             txtDriverDetails.Text = drv.Value.Summary;
             txtDriverDetails.ToolTip = $"{drv.Value.Summary} ({drv.Value.BinaryPath ?? "not found"})";
@@ -321,46 +335,63 @@ public partial class MainWindow : FluentWindow
             : $"{baseStatus} USB/IP port warning: {_lastSnapshot.PortEnumerationError}");
     }
 
-    private static string ComputePairedHostsSignature(IReadOnlyList<PairedHost> hosts, string? error) =>
-        $"{error ?? ""}|" + string.Join("|", hosts
+    private static string ComputePairedHostsSignature(
+        IReadOnlyList<PairedHost> hosts,
+        string? error,
+        IReadOnlyDictionary<string, string>? nicknames)
+    {
+        string hostsPart = string.Join("|", hosts
             .OrderBy(static h => h.Fingerprint, StringComparer.OrdinalIgnoreCase)
             .Select(static h =>
                 $"{h.Fingerprint}:{h.PairedAt.UtcTicks}:{string.Join(",", h.Hosts.OrderBy(static host => host, StringComparer.OrdinalIgnoreCase))}"));
+        string nickPart = nicknames is null || nicknames.Count == 0
+            ? string.Empty
+            : string.Join("|", nicknames
+                .OrderBy(static kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(static kv => $"{kv.Key.ToLowerInvariant()}={kv.Value}"));
+        return $"{error ?? ""}|{hostsPart}##{nickPart}";
+    }
 
     private void SetStatus(string text) => txtStatus.Text = text;
 
+    private void SetActiveView(UIElement activeView, Wpf.Ui.Controls.Button activeNav)
+    {
+        viewDevices.Visibility = ReferenceEquals(activeView, viewDevices) ? Visibility.Visible : Visibility.Collapsed;
+        viewGamepads.Visibility = ReferenceEquals(activeView, viewGamepads) ? Visibility.Visible : Visibility.Collapsed;
+        viewDiagnostics.Visibility = ReferenceEquals(activeView, viewDiagnostics) ? Visibility.Visible : Visibility.Collapsed;
+        viewSettings.Visibility = ReferenceEquals(activeView, viewSettings) ? Visibility.Visible : Visibility.Collapsed;
+
+        navDevices.Appearance = ReferenceEquals(activeNav, navDevices) ? ControlAppearance.Secondary : ControlAppearance.Transparent;
+        navGamepads.Appearance = ReferenceEquals(activeNav, navGamepads) ? ControlAppearance.Secondary : ControlAppearance.Transparent;
+        navDiagnostics.Appearance = ReferenceEquals(activeNav, navDiagnostics) ? ControlAppearance.Secondary : ControlAppearance.Transparent;
+        navSettings.Appearance = ReferenceEquals(activeNav, navSettings) ? ControlAppearance.Secondary : ControlAppearance.Transparent;
+
+        UpdateGamepadTesterPolling();
+        UpdateDiagnosticsPolling();
+    }
+
     private void NavDevices_Click(object sender, RoutedEventArgs e)
     {
-        viewDevices.Visibility = Visibility.Visible;
-        viewGamepads.Visibility = Visibility.Collapsed;
-        viewSettings.Visibility = Visibility.Collapsed;
-        navDevices.Appearance = ControlAppearance.Secondary;
-        navGamepads.Appearance = ControlAppearance.Transparent;
-        navSettings.Appearance = ControlAppearance.Transparent;
-        UpdateGamepadTesterPolling();
+        SetActiveView(viewDevices, navDevices);
     }
 
     private async void NavGamepads_Click(object sender, RoutedEventArgs e)
     {
-        viewDevices.Visibility = Visibility.Collapsed;
-        viewGamepads.Visibility = Visibility.Visible;
-        viewSettings.Visibility = Visibility.Collapsed;
-        navDevices.Appearance = ControlAppearance.Transparent;
-        navGamepads.Appearance = ControlAppearance.Secondary;
-        navSettings.Appearance = ControlAppearance.Transparent;
+        SetActiveView(viewGamepads, navGamepads);
         await RefreshGamepadSlotsAsync();
         UpdateGamepadTesterPolling();
     }
 
+    private async void NavDiagnostics_Click(object sender, RoutedEventArgs e)
+    {
+        SetActiveView(viewDiagnostics, navDiagnostics);
+        await RefreshDiagnosticsAsync();
+        UpdateDiagnosticsPolling();
+    }
+
     private async void NavSettings_Click(object sender, RoutedEventArgs e)
     {
-        viewDevices.Visibility = Visibility.Collapsed;
-        viewGamepads.Visibility = Visibility.Collapsed;
-        viewSettings.Visibility = Visibility.Visible;
-        navDevices.Appearance = ControlAppearance.Transparent;
-        navGamepads.Appearance = ControlAppearance.Transparent;
-        navSettings.Appearance = ControlAppearance.Secondary;
-        UpdateGamepadTesterPolling();
+        SetActiveView(viewSettings, navSettings);
         await RefreshSnapshotAsync(preserveEditingFocus: true, verifyPairedHosts: true);
     }
 }

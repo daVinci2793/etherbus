@@ -33,7 +33,11 @@ internal sealed class ServiceSnapshotStore
                 _favorites.AddRange(loaded.Value!.Favorites);
                 if (loaded.Value.Config is not null)
                 {
-                    _config = loaded.Value.Config;
+                    var sanitizedNicknames = HostNicknamePolicy.SanitizePersistedMap(loaded.Value.Config.HostNicknames);
+                    _config = loaded.Value.Config with
+                    {
+                        HostNicknames = sanitizedNicknames.Count > 0 ? sanitizedNicknames : null
+                    };
                 }
             }
         }
@@ -265,7 +269,11 @@ internal sealed class ServiceSnapshotStore
             var update = _stateStore.Update(state => state with
             {
                 Favorites = [.. _favorites],
-                Config = next with { GamepadSlots = state.Config?.GamepadSlots ?? _config.GamepadSlots }
+                Config = next with
+                {
+                    GamepadSlots = state.Config?.GamepadSlots ?? _config.GamepadSlots,
+                    HostNicknames = state.Config?.HostNicknames ?? _config.HostNicknames
+                }
             });
             if (!update.IsSuccess)
             {
@@ -274,6 +282,209 @@ internal sealed class ServiceSnapshotStore
 
             _config = update.Value!.Config!;
             return Result<ServiceConfig>.Ok(_config);
+        }
+    }
+
+    public Result<ServiceConfig> SetHostNickname(string fingerprint, string? rawNickname)
+    {
+        lock (_stateLock)
+        {
+            var applied = HostNicknamePolicy.ApplyNickname(_config.HostNicknames, fingerprint, rawNickname);
+            if (!applied.IsSuccess)
+            {
+                return Result<ServiceConfig>.Fail(applied.ErrorCode, applied.ErrorMessage);
+            }
+
+            IReadOnlyDictionary<string, string>? nextMap = applied.Value!.Count > 0 ? applied.Value : null;
+            var update = _stateStore.Update(state => state with
+            {
+                Favorites = [.. _favorites],
+                Config = (state.Config ?? _config) with { HostNicknames = nextMap }
+            });
+            if (!update.IsSuccess)
+            {
+                return Result<ServiceConfig>.Fail(update.ErrorCode, update.ErrorMessage);
+            }
+
+            _config = update.Value!.Config!;
+            return Result<ServiceConfig>.Ok(_config);
+        }
+    }
+
+    public void RemoveHostNickname(string? fingerprint)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint))
+        {
+            return;
+        }
+
+        lock (_stateLock)
+        {
+            if (_config.HostNicknames is null || _config.HostNicknames.Count == 0)
+            {
+                return;
+            }
+
+            var next = HostNicknamePolicy.RemoveFingerprint(_config.HostNicknames, fingerprint);
+            if (HostNicknamePolicy.AreEqual(next, _config.HostNicknames))
+            {
+                return;
+            }
+
+            IReadOnlyDictionary<string, string>? nextMap = next.Count > 0 ? next : null;
+            var update = _stateStore.Update(state => state with
+            {
+                Favorites = [.. _favorites],
+                Config = (state.Config ?? _config) with { HostNicknames = nextMap }
+            });
+            if (update.IsSuccess)
+            {
+                _config = update.Value!.Config!;
+            }
+        }
+    }
+
+    internal sealed record HostMigrationStateSummary(
+        IReadOnlyList<GamepadSlotConfig> UpdatedSlots,
+        int UpdatedFavorites,
+        int UpdatedGamepadSlots,
+        bool UpdatedDefaultHost,
+        int ActiveAttachmentsOnOldHost,
+        IReadOnlyList<SavedFavorite> PreviousFavorites,
+        ServiceConfig PreviousConfig);
+
+    public Result<bool> RestoreAfterMigrationFailure(IReadOnlyList<SavedFavorite> previousFavorites, ServiceConfig previousConfig)
+    {
+        lock (_stateLock)
+        {
+            var restore = _stateStore.Update(state => state with
+            {
+                Favorites = [.. previousFavorites],
+                Config = previousConfig
+            });
+            if (!restore.IsSuccess)
+            {
+                return Result<bool>.Fail(restore.ErrorCode, restore.ErrorMessage);
+            }
+
+            _favorites.Clear();
+            _favorites.AddRange(previousFavorites);
+            _config = previousConfig;
+            return Result<bool>.Ok(true);
+        }
+    }
+
+    public Result<HostMigrationStateSummary> MigrateHostState(string oldHost, string newHost)
+    {
+        var oldRes = HostNicknamePolicy.CanonicalizeHostAddress(oldHost);
+        if (!oldRes.IsSuccess)
+        {
+            return Result<HostMigrationStateSummary>.Fail(oldRes.ErrorCode, oldRes.ErrorMessage);
+        }
+
+        var newRes = HostNicknamePolicy.CanonicalizeHostAddress(newHost);
+        if (!newRes.IsSuccess)
+        {
+            return Result<HostMigrationStateSummary>.Fail(newRes.ErrorCode, newRes.ErrorMessage);
+        }
+
+        string oldCanon = oldRes.Value!;
+        string newCanon = newRes.Value!;
+
+        static bool HostMatches(string? candidate, string target)
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                return false;
+            }
+
+            string canon = HostNicknamePolicy.CanonicalizeHostAddress(candidate) is { IsSuccess: true } c
+                ? c.Value!
+                : candidate.Trim();
+            return string.Equals(canon, target, StringComparison.OrdinalIgnoreCase);
+        }
+
+        lock (_stateLock)
+        {
+            SavedFavorite[] previousFavorites = [.. _favorites];
+            ServiceConfig previousConfig = _config;
+
+            int updatedFavorites = 0;
+            var destinationFavorites = new List<SavedFavorite>(_favorites.Count);
+            var existingOnDest = _favorites.Where(f => HostMatches(f.ServerIp, newCanon)).ToList();
+
+            foreach (var fav in _favorites)
+            {
+                if (!HostMatches(fav.ServerIp, oldCanon))
+                {
+                    destinationFavorites.Add(fav);
+                    continue;
+                }
+
+                bool duplicateOnDest = existingOnDest.Any(d =>
+                    (!string.IsNullOrEmpty(fav.HardwareId) && string.Equals(d.HardwareId, fav.HardwareId, StringComparison.OrdinalIgnoreCase)) ||
+                    string.Equals(d.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase));
+                updatedFavorites++;
+                if (!duplicateOnDest)
+                {
+                    destinationFavorites.Add(fav with { ServerIp = newCanon });
+                }
+            }
+
+            bool updatedDefault = HostMatches(_config.DefaultHostIp, oldCanon);
+            string nextDefault = updatedDefault ? newCanon : _config.DefaultHostIp;
+
+            int updatedSlotsCount = 0;
+            var currentSlots = _config.GamepadSlots ?? [];
+            var nextSlots = new List<GamepadSlotConfig>(currentSlots.Count);
+            foreach (var slot in currentSlots)
+            {
+                if (HostMatches(slot.BoundHostIp, oldCanon))
+                {
+                    nextSlots.Add(slot with { BoundHostIp = newCanon });
+                    updatedSlotsCount++;
+                }
+                else
+                {
+                    nextSlots.Add(slot);
+                }
+            }
+
+            var update = _stateStore.Update(state => state with
+            {
+                Favorites = destinationFavorites,
+                Config = (state.Config ?? _config) with
+                {
+                    DefaultHostIp = nextDefault,
+                    GamepadSlots = nextSlots.Count > 0 ? nextSlots : state.Config?.GamepadSlots
+                }
+            });
+            if (!update.IsSuccess)
+            {
+                return Result<HostMigrationStateSummary>.Fail(update.ErrorCode, update.ErrorMessage);
+            }
+
+            _favorites.Clear();
+            _favorites.AddRange(destinationFavorites);
+            _config = update.Value!.Config!;
+
+            int activeOnOld = _attached.Values.Count(a => HostMatches(a.ServerIp, oldCanon));
+            foreach (string key in _hosts.Keys)
+            {
+                if (HostMatches(key, oldCanon))
+                {
+                    _hosts.TryRemove(key, out _);
+                }
+            }
+
+            return Result<HostMigrationStateSummary>.Ok(new HostMigrationStateSummary(
+                UpdatedSlots: nextSlots,
+                UpdatedFavorites: updatedFavorites,
+                UpdatedGamepadSlots: updatedSlotsCount,
+                UpdatedDefaultHost: updatedDefault,
+                ActiveAttachmentsOnOldHost: activeOnOld,
+                PreviousFavorites: previousFavorites,
+                PreviousConfig: previousConfig));
         }
     }
 

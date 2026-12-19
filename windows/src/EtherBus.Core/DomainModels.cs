@@ -52,7 +52,8 @@ public sealed record ServiceConfig(
     bool AutoDetachOnSleep = true,
     string DefaultHostIp = "",
     int SunshinePort = 47989,
-    IReadOnlyList<GamepadSlotConfig>? GamepadSlots = null);
+    IReadOnlyList<GamepadSlotConfig>? GamepadSlots = null,
+    IReadOnlyDictionary<string, string>? HostNicknames = null);
 
 public sealed record ServiceSnapshot(
     long Version,

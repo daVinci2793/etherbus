@@ -107,7 +107,9 @@ public partial class MainWindow
                 var info = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
                 info.Children.Add(new System.Windows.Controls.TextBlock { Text = displayName, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, VerticalAlignment = VerticalAlignment.Center });
                 info.Children.Add(UiElementFactory.MakePill($"PORT {dev.Port}", statusOk, "#142B22"));
-                info.Children.Add(UiElementFactory.MakePill($"{dev.ServerIp} · {dev.BusId}", fgSecondary, "#222632"));
+                var (attachedNick, _) = HostNicknamePolicy.ResolveForHost(dev.ServerIp, _pairedHosts, snap.Config?.HostNicknames ?? _currentConfig.HostNicknames);
+                string hostTag = attachedNick is not null ? $"{attachedNick} ({dev.ServerIp}) · {dev.BusId}" : $"{dev.ServerIp} · {dev.BusId}";
+                info.Children.Add(UiElementFactory.MakePill(hostTag, fgSecondary, "#222632"));
                 Grid.SetColumn(info, 0);
                 row.Children.Add(info);
 
@@ -166,8 +168,22 @@ public partial class MainWindow
                 hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                var hdrLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                hdrLeft.Children.Add(new System.Windows.Controls.TextBlock { Text = host.ServerIp, FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = fgPrimary, VerticalAlignment = VerticalAlignment.Center });
+                var hdrLeft = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                string? hostNickname = pairedHost is not null
+                    ? HostNicknamePolicy.LookupByFingerprint(pairedHost.Fingerprint, snap.Config?.HostNicknames ?? _currentConfig.HostNicknames)
+                    : null;
+                hdrLeft.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = hostNickname ?? host.ServerIp,
+                    FontSize = 14.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = fgPrimary,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                if (hostNickname is not null)
+                {
+                    hdrLeft.Children.Add(UiElementFactory.MakePill(host.ServerIp, fgSecondary, "#222632"));
+                }
                 var latencyPill = UiElementFactory.MakePill($"{host.LatencyMs:F1} ms", statusOk, "#142B22");
                 _hostLatencyLabels[host.ServerIp] = (System.Windows.Controls.TextBlock)latencyPill.Child;
                 hdrLeft.Children.Add(latencyPill);
