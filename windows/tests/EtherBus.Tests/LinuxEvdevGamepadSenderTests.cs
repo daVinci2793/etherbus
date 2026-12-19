@@ -469,6 +469,37 @@ public sealed class LinuxEvdevGamepadSenderTests
 
             Assert.Equal("xpad", LinuxEvdevEnumerator.TryResolveKernelDriver(inputNodeDir));
             Assert.Null(LinuxEvdevEnumerator.TryResolveKernelDriver(Path.Combine(tempRoot, "no-driver")));
+
+            // Replicate real Linux sysfs intermediate symlink structure:
+            //   <root>/class/input/event4        -> ../../devices/usb1/1-1/1-1.2/1-1.2:1.0/input/input15/event4
+            //   <root>/devices/.../event4/device -> ../../input15
+            // On Linux, POSIX realpath(3) must canonicalize BOTH intermediate and leaf symlinks so
+            // ResolveSysfsDevicePath returns <root>/devices/.../input15 (not <root>/class/input15).
+            if (OperatingSystem.IsLinux())
+            {
+                string event4TargetDir = Path.Combine(inputNodeDir, "event4");
+                string classInputDir = Path.Combine(tempRoot, "class", "input");
+                Directory.CreateDirectory(event4TargetDir);
+                Directory.CreateDirectory(classInputDir);
+
+                Directory.CreateSymbolicLink(
+                    Path.Combine(event4TargetDir, "device"),
+                    "../../input15");
+                Directory.CreateSymbolicLink(
+                    Path.Combine(classInputDir, "event4"),
+                    $"../../devices/usb1/1-1/1-1.2/{ifaceDirName}/input/input15/event4");
+
+                var enumerator = new LinuxEvdevEnumerator(sysClassInputRoot: classInputDir);
+                string? resolvedDevice = enumerator.ResolveSysfsDevicePath("event4");
+                Assert.NotNull(resolvedDevice);
+                Assert.EndsWith($"/devices/usb1/1-1/1-1.2/{ifaceDirName}/input/input15", resolvedDevice, StringComparison.Ordinal);
+                Assert.Equal("1-1.2", LinuxEvdevEnumerator.ExtractUsbBusId(resolvedDevice));
+                Assert.Equal("xpad", LinuxEvdevEnumerator.TryResolveKernelDriver(resolvedDevice));
+
+                // Missing / broken symlinks fail closed (null), never falling back to a lexical path.
+                Directory.CreateSymbolicLink(Path.Combine(classInputDir, "event99"), "../../devices/missing/event99");
+                Assert.Null(enumerator.ResolveSysfsDevicePath("event99"));
+            }
         }
         finally
         {

@@ -337,8 +337,8 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 4072, Level = LogLevel.Information, Message = "Linux gamepad sender lease expired cleanly; stopping active streams.")]
     public static partial void GamepadSenderLeaseExpired(ILogger logger);
 
-    [LoggerMessage(EventId = 4073, Level = LogLevel.Information, Message = "Started Linux evdev gamepad stream for slot {Slot} ({DeviceKey} '{Name}' -> {Destination}).")]
-    public static partial void GamepadSenderStreamStarted(ILogger logger, int slot, string deviceKey, string name, string destination);
+    [LoggerMessage(EventId = 4073, Level = LogLevel.Information, Message = "Started Linux evdev gamepad stream for slot {Slot} ({DeviceKey} '{Name}', driver={KernelDriver}, layout={ButtonConvention} -> {Destination}).")]
+    public static partial void GamepadSenderStreamStarted(ILogger logger, int slot, string deviceKey, string name, string kernelDriver, string buttonConvention, string destination);
 
     [LoggerMessage(EventId = 4074, Level = LogLevel.Information, Message = "Stopped Linux evdev gamepad stream for slot {Slot} ({DeviceKey}).")]
     public static partial void GamepadSenderStreamStopped(ILogger logger, int slot, string deviceKey);

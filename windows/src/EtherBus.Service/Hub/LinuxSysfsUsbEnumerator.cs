@@ -306,17 +306,10 @@ public sealed class LinuxSysfsUsbEnumerator(
 
     private static string? ResolveCanonicalPath(string path)
     {
-        try
-        {
-            var info = new DirectoryInfo(path);
-            var target = info.ResolveLinkTarget(returnFinalTarget: true);
-            string resolved = target is not null ? Path.GetFullPath(target.FullName) : Path.GetFullPath(path);
-            return resolved.StartsWith("/sys/devices/", StringComparison.Ordinal) ? resolved : null;
-        }
-        catch
-        {
-            return null;
-        }
+        string? resolved = LinuxSysfsPath.TryResolveRealPath(path);
+        return resolved is not null && resolved.StartsWith("/sys/devices/", StringComparison.Ordinal)
+            ? resolved
+            : null;
     }
 
     /// <summary>
