@@ -921,6 +921,17 @@ public class GamepadSlotTests
         Assert.Equal(32767, captured[17].Value); // ABS_RY clamped inversion of -32768
         Assert.Equal(255, captured[18].Value); // ABS_RZ (RT)
         Assert.Equal((ushort)0x00, captured[19].Type); // EV_SYN
+
+        // Verify Xbox 360 (045e:028e) X/Y button codes match SDL2/xpad ascending order: X=0x133, Y=0x134.
+        await backend.PushStateAsync(1, new GamepadInputState(Buttons: 0x0004, 0, 0, 0, 0, 0, 0), CancellationToken.None);
+        Assert.Equal((ushort)0x133, captured[2].Code);
+        Assert.Equal(1, captured[2].Value);
+        Assert.Equal((ushort)0x134, captured[3].Code);
+        Assert.Equal(0, captured[3].Value);
+
+        await backend.PushStateAsync(1, new GamepadInputState(Buttons: 0x0008, 0, 0, 0, 0, 0, 0), CancellationToken.None);
+        Assert.Equal(0, captured[2].Value);
+        Assert.Equal(1, captured[3].Value);
     }
 
     private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider

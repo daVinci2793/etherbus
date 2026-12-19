@@ -9,6 +9,17 @@ public enum PhysicalGamepadTransport
     Bluetooth = 2
 }
 
+/// <summary>
+/// Distinguishes Linux kernel gamepad drivers that follow Documentation/input/gamepad.rst
+/// (BTN_WEST 0x134 = Left/X, BTN_NORTH 0x133 = Top/Y) from legacy Xbox drivers such as xpad
+/// and xpadneo that report Xbox X (Left) as BTN_X (0x133) and Xbox Y (Top) as BTN_Y (0x134).
+/// </summary>
+public enum EvdevButtonConvention
+{
+    LinuxGamepadSpec = 0,
+    XpadLegacyXY = 1
+}
+
 public enum GamepadLeaseStatus
 {
     Idle = 0,
@@ -47,7 +58,8 @@ public sealed record PhysicalGamepadDescriptor(
     PhysicalGamepadTransport Transport,
     bool SupportsRumble,
     string? UsbBusId,
-    IReadOnlyDictionary<ushort, EvdevAxisCalibration> AxisCalibrations);
+    IReadOnlyDictionary<ushort, EvdevAxisCalibration> AxisCalibrations,
+    EvdevButtonConvention ButtonConvention = EvdevButtonConvention.LinuxGamepadSpec);
 
 public sealed record PhysicalGamepadSummary(
     string DeviceKey,

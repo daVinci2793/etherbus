@@ -236,6 +236,9 @@ public sealed partial class LinuxEvdevEnumerator(
             uniq = TryReadUsbSysfsSerial(usbBusId);
         }
 
+        string? kernelDriver = TryResolveKernelDriver(canonicalSysfsPath);
+        var buttonConvention = EvdevCapabilityClassifier.ResolveButtonConvention(kernelDriver);
+
         return new PhysicalGamepadDescriptor(
             DevicePath: devPath,
             DeviceKey: eventKey,
@@ -245,7 +248,48 @@ public sealed partial class LinuxEvdevEnumerator(
             Transport: transport,
             SupportsRumble: supportsRumble,
             UsbBusId: usbBusId,
-            AxisCalibrations: calibrations);
+            AxisCalibrations: calibrations,
+            ButtonConvention: buttonConvention);
+    }
+
+    internal static string? TryResolveKernelDriver(string canonicalSysfsPath)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalSysfsPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            string? dir = canonicalSysfsPath;
+            for (int depth = 0; depth < 4 && !string.IsNullOrEmpty(dir); depth++)
+            {
+                string driverLink = Path.Combine(dir, "driver");
+                var info = new DirectoryInfo(driverLink);
+                if (info.LinkTarget is not null)
+                {
+                    var resolved = info.ResolveLinkTarget(returnFinalTarget: true);
+                    if (resolved is not null && !string.IsNullOrWhiteSpace(resolved.Name))
+                    {
+                        return resolved.Name;
+                    }
+                }
+
+                dir = Path.GetDirectoryName(dir);
+                if (string.IsNullOrEmpty(dir) ||
+                    string.Equals(dir, "/sys/devices", StringComparison.Ordinal) ||
+                    string.Equals(dir, "/sys", StringComparison.Ordinal))
+                {
+                    break;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to default gamepad.rst convention if sysfs disappears mid-inspection.
+        }
+
+        return null;
     }
 
     private string? ResolveSysfsDevicePath(string eventKey)

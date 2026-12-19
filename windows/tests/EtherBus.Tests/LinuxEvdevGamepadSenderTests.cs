@@ -334,7 +334,156 @@ public sealed class LinuxEvdevGamepadSenderTests
         }
     }
 
-    private static PhysicalGamepadDescriptor MakeGamepad(string key, string hwid, string? serial) =>
+    [Fact]
+    public void EvdevButtonConvention_ResolvesVerifiedDriversAndMapsXYForLiveEventsAndSnapshots()
+    {
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("xpad"));
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("xpad-noone"));
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("xpadneo"));
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("hid-xpadneo"));
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("microsoft"));
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("hid-microsoft"));
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("xone-gip-gamepad"));
+        Assert.Equal(EvdevButtonConvention.XpadLegacyXY, EvdevCapabilityClassifier.ResolveButtonConvention("hid-steam"));
+        Assert.Equal(EvdevButtonConvention.LinuxGamepadSpec, EvdevCapabilityClassifier.ResolveButtonConvention("playstation"));
+        Assert.Equal(EvdevButtonConvention.LinuxGamepadSpec, EvdevCapabilityClassifier.ResolveButtonConvention("nintendo"));
+        Assert.Equal(EvdevButtonConvention.LinuxGamepadSpec, EvdevCapabilityClassifier.ResolveButtonConvention("hid-generic"));
+        Assert.Equal(EvdevButtonConvention.LinuxGamepadSpec, EvdevCapabilityClassifier.ResolveButtonConvention(null));
+
+        var emptyCals = new Dictionary<ushort, EvdevAxisCalibration>();
+
+        // 1. xpad (drivers/input/joystick/xpad.c): BTN_X (0x133) -> MaskX (0x0004), BTN_Y (0x134) -> MaskY (0x0008).
+        var xpadMapper = new LinuxEvdevGamepadMapper(emptyCals, EvdevButtonConvention.XpadLegacyXY);
+        Assert.Null(xpadMapper.ApplyEvent(EvdevCapabilityClassifier.EvKey, EvdevCapabilityClassifier.BtnNorth, 1)); // 0x133 (BTN_X)
+        var xpadX = xpadMapper.ApplyEvent(EvdevCapabilityClassifier.EvSyn, EvdevCapabilityClassifier.SynReport, 0);
+        Assert.NotNull(xpadX);
+        Assert.Equal(0x0004u, xpadX.Buttons);
+
+        byte[] xpadSnapBits = new byte[96];
+        xpadSnapBits[EvdevCapabilityClassifier.BtnWest >> 3] |= 1 << (EvdevCapabilityClassifier.BtnWest & 7); // 0x134 (BTN_Y)
+        var xpadSnap = xpadMapper.SynchronizeFromKernelSnapshot(xpadSnapBits, new Dictionary<ushort, int>());
+        Assert.Equal(0x0008u, xpadSnap.Buttons);
+
+        // 2. gamepad.rst (hid-playstation / hid-nintendo): BTN_WEST (0x134) -> MaskX (0x0004), BTN_NORTH (0x133) -> MaskY (0x0008).
+        var specMapper = new LinuxEvdevGamepadMapper(emptyCals, EvdevButtonConvention.LinuxGamepadSpec);
+        Assert.Null(specMapper.ApplyEvent(EvdevCapabilityClassifier.EvKey, EvdevCapabilityClassifier.BtnNorth, 1)); // 0x133 (Triangle/Top)
+        var specY = specMapper.ApplyEvent(EvdevCapabilityClassifier.EvSyn, EvdevCapabilityClassifier.SynReport, 0);
+        Assert.NotNull(specY);
+        Assert.Equal(0x0008u, specY.Buttons);
+
+        byte[] specSnapBits = new byte[96];
+        specSnapBits[EvdevCapabilityClassifier.BtnWest >> 3] |= 1 << (EvdevCapabilityClassifier.BtnWest & 7); // 0x134 (Square/Left)
+        var specSnap = specMapper.SynchronizeFromKernelSnapshot(specSnapBits, new Dictionary<ushort, int>());
+        Assert.Equal(0x0004u, specSnap.Buttons);
+    }
+
+    [Fact]
+    public async Task LinuxEvdevGamepadSenderWorker_AppliesXpadLegacyXYConventionOverUdp()
+    {
+        using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        int udpPort = ((IPEndPoint)receiver.Client.LocalEndPoint!).Port;
+        byte[] sharedKey = RandomNumberGenerator.GetBytes(32);
+
+        var fakePad = MakeGamepad("event4", "2dc8:310b", "SER-XPAD", EvdevButtonConvention.XpadLegacyXY);
+        var fakeSession = new FakeEvdevStreamSession(fakePad.DevicePath);
+        var enumerator = new FakeEvdevEnumerator([fakePad]);
+        var adapter = new FakeEvdevStreamAdapter(fakeSession);
+
+        var worker = new LinuxEvdevGamepadSenderWorker(
+            NullLogger<LinuxEvdevGamepadSenderWorker>.Instance,
+            enumerator,
+            adapter);
+
+        string leaseJson = JsonSerializer.Serialize(new
+        {
+            targetIp = "127.0.0.1",
+            udpPort,
+            keyBase64 = Convert.ToBase64String(sharedKey),
+            configHash = "hash-xpad-xy",
+            leaseTtlMs = 20_000,
+            bindings = new[]
+            {
+                new { slotIndex = 1, hardwareId = "2dc8:310b", serial = "SER-XPAD", label = "P1", profile = "Xbox360" }
+            }
+        });
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await worker.StartAsync(cts.Token);
+        try
+        {
+            var applied = worker.ApplySetGamepadSlots("pc-1", "127.0.0.1", leaseJson, static _ => true);
+            Assert.True(applied.IsSuccess, applied.ErrorMessage);
+
+            // Press BTN_X (0x133) -> must arrive on Windows as Xbox MaskX (0x0004), not MaskY (0x0008).
+            fakeSession.Enqueue(
+                new EvdevRawEvent(EvdevCapabilityClassifier.EvKey, EvdevCapabilityClassifier.BtnNorth, 1),
+                new EvdevRawEvent(EvdevCapabilityClassifier.EvSyn, EvdevCapabilityClassifier.SynReport, 0));
+
+            GamepadUdpInputFrame? received = null;
+            for (int i = 0; i < 20; i++)
+            {
+                var dgram = await receiver.ReceiveAsync(cts.Token);
+                var dec = GamepadUdpCodec.DecodeInputFrame(dgram.Buffer, sharedKey);
+                if (dec.IsSuccess && dec.Value!.State.Buttons != 0)
+                {
+                    received = dec.Value;
+                    break;
+                }
+            }
+
+            Assert.NotNull(received);
+            Assert.Equal(0x0004u, received.State.Buttons);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public void LinuxEvdevEnumerator_TryResolveKernelDriver_WalksParentSysfsDriverSymlink()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"eb-sysfs-{Guid.NewGuid():N}");
+        try
+        {
+            string ifaceDirName = OperatingSystem.IsWindows() ? "1-1.2_1.0" : "1-1.2:1.0";
+            string fakeDriverTarget = Path.Combine(tempRoot, "bus", "usb", "drivers", "xpad");
+            string inputNodeDir = Path.Combine(tempRoot, "devices", "usb1", "1-1", "1-1.2", ifaceDirName, "input", "input15");
+            Directory.CreateDirectory(fakeDriverTarget);
+            Directory.CreateDirectory(inputNodeDir);
+
+            string driverLink = Path.Combine(tempRoot, "devices", "usb1", "1-1", "1-1.2", ifaceDirName, "driver");
+            try
+            {
+                Directory.CreateSymbolicLink(driverLink, fakeDriverTarget);
+            }
+            catch (IOException) when (OperatingSystem.IsWindows())
+            {
+                // Non-elevated Windows without Developer Mode cannot create symlinks; Linux CI always exercises this test.
+                return;
+            }
+            catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            Assert.Equal("xpad", LinuxEvdevEnumerator.TryResolveKernelDriver(inputNodeDir));
+            Assert.Null(LinuxEvdevEnumerator.TryResolveKernelDriver(Path.Combine(tempRoot, "no-driver")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    private static PhysicalGamepadDescriptor MakeGamepad(
+        string key,
+        string hwid,
+        string? serial,
+        EvdevButtonConvention buttonConvention = EvdevButtonConvention.LinuxGamepadSpec) =>
         new(
             DevicePath: $"/dev/input/{key}",
             DeviceKey: key,
@@ -350,7 +499,8 @@ public sealed class LinuxEvdevGamepadSenderTests
                 [EvdevCapabilityClassifier.AbsY] = new(-32768, 32767),
                 [EvdevCapabilityClassifier.AbsZ] = new(0, 255),
                 [EvdevCapabilityClassifier.AbsRz] = new(0, 255)
-            });
+            },
+            ButtonConvention: buttonConvention);
 
     private sealed class FakeEvdevEnumerator(IReadOnlyList<PhysicalGamepadDescriptor> pads) : ILinuxEvdevEnumerator
     {

@@ -52,12 +52,14 @@ public sealed partial class LinuxUinputBackend : IVirtualGamepadBackend
     private const ushort ABS_HAT0X = 0x10;
     private const ushort ABS_HAT0Y = 0x11;
 
+    // Virtual device identifies as Xbox 360 Wired (045e:028e:0110); SDL2 and Linux xpad map
+    // ascending key codes 0x130=A, 0x131=B, 0x133(BTN_X)=X, 0x134(BTN_Y)=Y.
     private static readonly (uint Mask, ushort KeyCode)[] XboxButtonMap =
     [
-        (0x0001, 0x130), // BTN_SOUTH (A)
-        (0x0002, 0x131), // BTN_EAST (B)
-        (0x0004, 0x134), // BTN_WEST (X)
-        (0x0008, 0x133), // BTN_NORTH (Y)
+        (0x0001, 0x130), // BTN_A / BTN_SOUTH (A)
+        (0x0002, 0x131), // BTN_B / BTN_EAST (B)
+        (0x0004, 0x133), // BTN_X (Xbox X)
+        (0x0008, 0x134), // BTN_Y (Xbox Y)
         (0x0010, 0x136), // BTN_TL (LB)
         (0x0020, 0x137), // BTN_TR (RB)
         (0x0040, 0x13a), // BTN_SELECT (Back)
