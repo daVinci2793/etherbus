@@ -200,6 +200,35 @@ Keep the two ports distinct when planning firewall rules:
   boundary for `TCP 3240`; revoking a paired client token revokes `TCP 3246`
   control access only.
 
+To verify your WireGuard or firewall boundary after binding `bindAddresses` to a
+tunnel interface IP (for example `192.0.2.10` on `wg0`):
+
+1. **Enforce interface-aware firewall rules (`nftables` / `ufw`)**: Linux uses
+   the weak-host model by default, so packets targeting a tunnel IP can still
+   arrive over `eth0`. Allow `TCP 3240`, `TCP 3246`, and `UDP 3245` strictly on
+   `iifname "wg0"` and drop unsolicited traffic on the physical LAN interface.
+2. **Verify listeners and both network paths**:
+
+```bash
+# 1. Confirm listeners bind strictly to the tunnel IP
+ss -tlnp | grep -E '3240|3246'
+
+# 2. From a LAN host outside WireGuard, confirm TCP 3240/3246 to BOTH
+#    the LAN IP and the tunnel IP are dropped or refused:
+nc -zv -w 2 <lan-ip> 3240       # Expected: refused or timed out
+nc -zv -w 2 <tunnel-ip> 3240    # Expected: refused or timed out from LAN
+
+# 3. From the authorized WireGuard peer over wg0, confirm control access works:
+nc -zv -w 2 <tunnel-ip> 3246    # Expected: succeeded
+```
+
+If running over WireGuard, add `BindsTo=wg-quick@wg0.service` and
+`After=wg-quick@wg0.service` in a systemd drop-in for `etherbus.service` so the
+daemon waits for `wg-quick@wg0` before binding `bindAddresses` and stops when
+that unit stops (`BindsTo=` follows the systemd unit lifecycle; add
+`Restart=on-failure` or restart `etherbus.service` after recreating `wg0`
+manually).
+
 Accepted `TCP 3240` sockets enable `IPTOS_LOWDELAY` (`0x10`), bounded TCP
 keepalives (`tcpKeepAliveIdleSeconds`, `tcpKeepAliveIntervalSeconds`,
 `tcpKeepAliveRetryCount`), and aligned Linux `TCP_USER_TIMEOUT` (RFC 5482)

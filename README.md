@@ -7,12 +7,12 @@ EtherBus is an open-source USB/IP and persistent virtual gamepad stack for Windo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/branding/etherbus-topology-dark.svg">
-  <img alt="EtherBus protocol schematic: Linux and Android TV USB/IP Hosts connect over a private LAN or WireGuard via TCP 3240 (plaintext USB/IP data) and TCP 3246 (pinned TLS 1.2/1.3 control), plus UDP 3245 (HMAC-SHA256 gamepad input and rumble from Android TV) to Windows 11 or Linux Clients" src="docs/assets/branding/etherbus-topology-light.svg" width="100%">
+  <img alt="EtherBus protocol schematic: Linux and Android TV USB/IP Hosts connect over a private LAN or WireGuard via TCP 3240 (plaintext USB/IP data), TCP 3246 (pinned TLS 1.2/1.3 control), and UDP 3245 (HMAC-SHA256 gamepad input and rumble from Linux evdev and Android TV) to Windows 11 or Linux Clients" src="docs/assets/branding/etherbus-topology-light.svg" width="100%">
 </picture>
 
 <p>
-  <img src="docs/assets/screenshots/windows-ui-devices.png" alt="EtherBus Windows 11 Devices view showing paired Android TV gamepads and an attached Linux USB/IP serial adapter" width="100%" />
-  <br /><sub><b>Windows 11 Desktop UI (Devices)</b>: Paired Android TV host offering virtual gamepad slots alongside an attached Linux USB/IP serial adapter. UI and CLI screenshots in this README are real captures anonymized with RFC 5737 (<code>192.0.2.x</code>) addresses and placeholder IDs.</sub>
+  <img src="docs/assets/screenshots/windows-ui-devices.png" alt="EtherBus Windows 11 Devices view showing paired hosts offering virtual gamepad slots and an attached Linux USB/IP serial adapter" width="100%" />
+  <br /><sub><b>Windows 11 Desktop UI (Devices)</b>: Paired hosts offering virtual gamepad slots alongside an attached Linux USB/IP serial adapter. Screenshots use RFC 5737 (<code>192.0.2.x</code>) documentation addresses and placeholder IDs.</sub>
 </p>
 
 ## Why EtherBus
@@ -22,7 +22,11 @@ Standard USB/IP works well for wired peripherals such as steering wheels, HOTAS 
 EtherBus supports both workflows in one service:
 
 1. **Generic USB over IP (`TCP 3240`)**: Forwards Control, Bulk, Interrupt, and (through Android's C `usbfs` JNI bridge) Isochronous transfers into native OS drivers (`usbip-win2` on Windows, `vhci_hcd` and `usbip-host` on Linux), with Linux `NETLINK_KOBJECT_UEVENT` hotplug support.
-2. **Persistent Virtual Gamepad Slots (`UDP 3245`, optional)**: Mounts 1 to 4 virtual controllers in Windows Session 0 via [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) (UMDF2, MIT) or `/dev/uinput` (`EV_FF` rumble) on Linux. Physical USB XInput controllers on Android TV stream HMAC-SHA256 authenticated input frames as USB reports arrive (with periodic keepalive heartbeats while idle) plus reverse force-feedback rumble, while the virtual slots stay mounted when controllers sleep or recharge.
+2. **Persistent Virtual Gamepad Slots (`UDP 3245`, optional)**: Mounts 1 to 4 virtual controllers in Windows Session 0 via [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) (UMDF2, MIT) or `/dev/uinput` (`EV_FF` rumble) on Linux. Physical gamepads on Linux hubs (`evdev`, with consistent button mapping across Xbox, PlayStation, and Nintendo kernel drivers plus `EV_FF` rumble) and Android TV (direct `UsbManager` XInput) stream HMAC-SHA256 authenticated input frames and reverse force-feedback rumble while virtual slots stay mounted across sleep and recharge cycles.
+3. **Built-in Diagnostics & Peer Management (Windows Desktop UI)**:
+   - **Live Input Tester & 400 ms Rumble Bench**: Inline per-slot visualizer on the Gamepads page showing real-time sticks, triggers, vector D-pad and face glyphs for the active profile, Hz/drop telemetry, and 400 ms Left/Right/Dual motor tests.
+   - **Diagnostics & Redacted Export**: Live local service metrics plus remote host telemetry over TLS `3246`, with one-click export that strips IPs, hostnames, nicknames, fingerprints, and serial numbers.
+   - **Host Nicknames & Verified IP Migration**: Fingerprint-keyed friendly names follow each paired peer across IP changes, and one-click IP migration verifies the peer's TLS fingerprint and credential at the new address before updating pairings, favorites, default host, and gamepad slots (active raw USB attachments stay on the previous address until detached).
 
 ### When to pick an alternative
 
@@ -75,10 +79,10 @@ Add your user to the `etherbus` group (`sudo usermod -aG etherbus "$USER"` and l
 ### 4. Share a Device and Verify
 
 - **Windows raw USB/IP path**: Click **Attach** next to a device on the **Devices** tab. Confirm it appears under **Attached on this PC** (and in Windows Device Manager or `& "$env:ProgramFiles\EtherBus\usbip.exe" port`).
-- **Windows persistent gamepad path (Android TV -> Windows)**: Click **Virtual Slot** on an XInput controller (or configure slots on the **Gamepads** tab). Confirm the slot shows **Active** on Windows and **STREAMING** on Android TV. From a source checkout with the .NET 10 SDK installed, you can also watch raw XInput state with `dotnet run --file windows\scripts\Monitor-Gamepads.cs -- --seconds 30`.
+- **Windows persistent gamepad path (Linux Hub or Android TV -> Windows)**: Click **Virtual Slot** on a discovered controller under **Devices** (or configure slots on the **Gamepads** tab). Confirm the slot shows **Active** on Windows (and **Synced** / streaming in `etherbus-cli status` on Linux or **STREAMING** on Android TV), then expand **Test** on the slot card to verify live sticks, triggers, buttons, and 400 ms rumble directly in the UI.
 - **Linux client path**:
   - *Raw USB/IP*: After loading `vhci-hcd`, attach from a terminal with `sudo usbip list -r <host-ip>` and `sudo usbip attach -r <host-ip> -b <busid>`.
-  - *Persistent `/dev/uinput` gamepad slots (Android TV -> Linux)*: After pairing (`sudo etherbus-service --pair <host-ip>`) and ensuring `uinput` is loaded (`sudo modprobe uinput`), stop `etherbus.service`, create `/var/lib/etherbus/state.json` as `root:root` mode `0600` if absent (`sudo install -m 0600 -o root -g root /dev/null /var/lib/etherbus/state.json`), add `config.gamepadSlots` (preserving any existing `favorites`, and replacing the example IP and `VID:PID` with your paired host and controller; add optional `"boundSerial"` when identical `VID:PID` controllers expose distinct USB serial numbers), then start `etherbus.service`:
+  - *Persistent `/dev/uinput` gamepad slots (Linux Hub or Android TV -> Linux)*: After pairing (`sudo etherbus-service --pair <host-ip>`) and ensuring `uinput` is loaded (`sudo modprobe uinput`), stop `etherbus.service`, create `/var/lib/etherbus/state.json` as `root:root` mode `0600` if absent (`sudo install -m 0600 -o root -g root /dev/null /var/lib/etherbus/state.json`), add `config.gamepadSlots` (preserving any existing `favorites`, and replacing the example IP and `VID:PID` with your paired host and controller; add optional `"boundSerial"` when identical `VID:PID` controllers expose distinct USB serial numbers), then start `etherbus.service`:
 
 ```json
 {
@@ -112,7 +116,7 @@ gh attestation verify EtherBus-v<version>-win-x64-Setup.exe --repo daVinci2793/e
 | Platform | Role | Backends / Drivers | Packaging |
 | --- | --- | --- | --- |
 | **Windows 11 (x64)** | USB/IP Client + Persistent Gamepad Client | `usbip-win2` VHCI + `HIDMaestro` (UMDF2) | WiX v5 `Setup.exe`, `.msi`, Portable `.zip` |
-| **Linux (x64 / arm64)** | USB/IP Client, USB/IP Host (`both`), + Persistent Gamepad Client | Kernel `vhci_hcd`, `usbip-host`, `/dev/uinput` | Debian `.deb` (`systemd`, `etherbus-cli`), Docker |
+| **Linux (x64 / arm64)** | USB/IP Client, USB/IP Host (`both`), Persistent Gamepad Client, + Headless `evdev` Gamepad Producer | Kernel `vhci_hcd`, `usbip-host`, `/dev/uinput`, `/dev/input/event*` (`EV_FF`) | Debian `.deb` (`systemd`, `etherbus-cli`), Docker |
 | **Android TV / Shield** | USB/IP Host + UDP XInput Gamepad Producer | Native C `usbfs` JNI + Direct `UsbManager` | Signed R8 Release `.apk` |
 
 ### Gamepad Input -> Virtual Output Scope
@@ -121,7 +125,7 @@ gh attestation verify EtherBus-v<version>-win-x64-Setup.exe --repo daVinci2793/e
 | --- | --- | --- | --- |
 | **Android TV -> Windows 11** | USB XInput interfaces (`Class 255 / Subclass 93 / Protocol 1`) emitting standard 20-byte Xbox 360-style reports (`00 14 ...`) | Xbox 360, Xbox One/Series, DualSense, Switch Pro (`HIDMaestro` UMDF2, with rumble) | Physical DualSense/Switch USB controllers can still use raw USB/IP (`TCP 3240`). Windows XInput player indices (`P1`-`P4`) depend on other local controllers already plugged into the PC. Windows UI binds slots by `VID:PID`; identical models with distinct USB serials can set `"boundSerial"` in `%ProgramData%\EtherBus\state.json` (edit as Administrator with `EtherBusService` stopped, then restart; identical models without distinct USB serials cannot be assigned to separate slots simultaneously). Android's safety neutralizer clears held input after ~2 s with no USB report, so continuously polling XInput controllers work best. |
 | **Android TV -> Linux** | USB XInput interfaces (`Class 255 / Subclass 93 / Protocol 1`) emitting standard 20-byte Xbox 360-style reports (`00 14 ...`) | Linux `/dev/uinput` gamepad with axes, buttons, D-pad, and `EV_FF` rumble | Runs under `etherbus.service`. Supports optional `"boundSerial"` for identical controllers with distinct USB serials, and shares the same ~2 s stale-held-input safety neutralizer. |
-| **Linux Host -> Windows / Linux** | Raw USB/IP devices (`usbip-host`) | Native OS USB drivers on the client | Outbound Linux UDP gamepad streaming (`evdev` -> `UDP 3245`) is planned; today Linux Host exports raw USB/IP devices. |
+| **Linux Host -> Windows / Linux** | Physical USB and Bluetooth `/dev/input/event*` gamepads (`xpad`, `hid-playstation`, `hid-nintendo`, `hid-generic`) + raw USB/IP (`usbip-host`) | Xbox 360, Xbox One/Series, DualSense, Switch Pro (`HIDMaestro` UMDF2 on Windows) or `/dev/uinput` on Linux, with `EV_FF` rumble; raw USB/IP uses native OS drivers | Headless `evdev` streaming auto-discovers controllers with zero `hub.json` edits, reads USB serial numbers for multi-controller disambiguation, and normalizes button layouts across Linux kernel gamepad drivers. See [Linux gamepad streaming](docs/LINUX.md#headless-linux-gamepad-streaming-evdev---udp-3245). |
 
 ## Security & Network Boundary
 
@@ -135,12 +139,27 @@ Full threat model details live in [Security model](docs/SECURITY-MODEL.md).
 
 ## More Screenshots
 
-### Windows Persistent Gamepad Slots
+### Windows Persistent Gamepad Slots (Live Input Tester & Rumble Bench)
 
 <p>
-  <img src="docs/assets/screenshots/windows-ui-gamepads.png" alt="EtherBus Windows 11 Persistent Gamepad Slots tab" width="100%" />
-  <br /><sub><b>Windows 11 Desktop UI (Gamepads)</b>: Persistent virtual slots mounted in Session 0 while wireless controllers sleep and wake on the host.</sub>
+  <img src="docs/assets/screenshots/windows-ui-gamepads.png" alt="EtherBus Windows 11 Persistent Gamepad Slots tab showing Xbox 360 and DualSense slots with expanded Live Input Tester, active sticks and buttons, Hz/drop telemetry, and 400 ms Rumble Bench" width="100%" />
+  <br /><sub><b>Windows 11 Desktop UI (Gamepads)</b>: Persistent virtual slots mounted in Session 0 with inline 30 Hz Live Input Tester, profile-aware vector glyphs (Xbox 360 and DualSense), Hz/drop telemetry, and bounded 400 ms Rumble Bench.</sub>
 </p>
+
+### Windows Diagnostics & Peer Management
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/screenshots/windows-ui-diagnostics.png" alt="EtherBus Windows 11 Diagnostics tab showing local service metrics, paired Linux and Android TV remote telemetry, and Copy Redacted Diagnostics" width="100%" />
+      <br /><sub><b>Diagnostics</b>: Local service counters and named-pipe latency, remote host telemetry over TLS 3246, and one-click redacted export.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/screenshots/windows-ui-settings.png" alt="EtherBus Windows 11 Settings tab showing fingerprint-keyed Host Nicknames, Rename, Change IP migration, and About details" width="100%" />
+      <br /><sub><b>Settings</b>: Fingerprint-keyed Host Nicknames (<code>Living Room RPi</code>, <code>Theater Shield TV</code>), verified one-click <code>Change IP</code> migration, and version details.</sub>
+    </td>
+  </tr>
+</table>
 
 ### Android TV / NVIDIA Shield
 
@@ -168,8 +187,8 @@ sudo etherbus-cli metrics      # Snapshot of local counters, gauges, and latency
 ```
 
 <p>
-  <img src="docs/assets/screenshots/linux-hub-cli.png" alt="Linux headless etherbus-cli session on Debian 13 showing status, devices, pairing code, peers, and metrics" width="100%" />
-  <br /><sub><b>Debian 13 (<code>6.12</code>) Headless Hub</b>: Rendered terminal view of anonymized <code>etherbus-cli</code> output captured during a live Windows 11 (<code>usbip-win2</code>) attach of a kernel USB-UART gadget (histograms excerpted).</sub>
+  <img src="docs/assets/screenshots/linux-hub-cli.png" alt="Linux headless etherbus-cli v2.5.0 session on Debian 13 (arm64) over WireGuard showing synced evdev gamepad streaming, bound TCP 3240/3246 listeners, metrics, and zero-drop tshark capture summary" width="100%" />
+  <br /><sub><b>Debian 13 (<code>arm64</code>) Headless Hub over WireGuard</b>: Anonymized <code>etherbus-cli v2.5.0</code> session paired with real <code>wg0</code> wire-capture metrics (12,467 frames across two controllers up to ~985 Hz, 0 drops, 0 out-of-order, 0 TCP retransmissions).</sub>
 </p>
 
 ## Observability & Local Diagnostics
