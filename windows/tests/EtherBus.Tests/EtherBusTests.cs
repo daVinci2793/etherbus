@@ -362,6 +362,59 @@ public class EtherBusTests
     }
 
     [Fact]
+    public async Task IpcFraming_OversizedResponseIsReplacedByBoundedError()
+    {
+        var oversized = new IpcResponse("req-big", true, PayloadJson: new string('x', IpcConstants.MaxFrameBytes));
+        Assert.False(IpcFraming.EncodeFrame(oversized).IsSuccess);
+
+        using var ms = new MemoryStream(IpcFraming.EncodeResponseFrameBounded(oversized));
+        var decoded = await IpcFraming.ReadFrameAsync<IpcResponse>(ms, CancellationToken.None);
+        Assert.True(decoded.IsSuccess);
+        Assert.Equal("req-big", decoded.Value!.RequestId);
+        Assert.False(decoded.Value.Ok);
+        Assert.Equal("RESPONSE_TOO_LARGE", decoded.Value.ErrorCode);
+
+        var hugeId = new IpcResponse(new string('i', IpcConstants.MaxFrameBytes), true);
+        using var idStream = new MemoryStream(IpcFraming.EncodeResponseFrameBounded(hugeId));
+        var idDecoded = await IpcFraming.ReadFrameAsync<IpcResponse>(idStream, CancellationToken.None);
+        Assert.True(idDecoded.IsSuccess);
+        Assert.Equal(string.Empty, idDecoded.Value!.RequestId);
+        Assert.Equal("RESPONSE_TOO_LARGE", idDecoded.Value.ErrorCode);
+    }
+
+    [Fact]
+    public async Task IpcTransportListener_AnswersOversizedDispatchResultWithErrorFrame()
+    {
+        using var tcpListener = new TcpListener(IPAddress.Loopback, 0);
+        tcpListener.Start();
+        int port = ((IPEndPoint)tcpListener.LocalEndpoint).Port;
+
+        using var client = new TcpClient();
+        var connectTask = client.ConnectAsync(IPAddress.Loopback, port);
+        using var serverClient = await tcpListener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        await connectTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var transport = new IpcTransportListener(NullLogger.Instance, _ => TimeSpan.FromSeconds(5));
+        var serverTask = transport.HandleStreamClientAsync(
+            serverClient.GetStream(),
+            () => serverClient.Connected,
+            (req, _) => Task.FromResult(new IpcResponse(req.RequestId, true, PayloadJson: new string('x', IpcConstants.MaxFrameBytes))),
+            cts.Token);
+
+        await using var clientStream = client.GetStream();
+        await IpcFraming.WriteFrameAsync(clientStream, new IpcRequest("big-1", IpcCommands.GetSnapshot), cts.Token);
+        var readRes = await IpcFraming.ReadFrameAsync<IpcResponse>(clientStream, cts.Token);
+
+        Assert.True(readRes.IsSuccess);
+        Assert.Equal("big-1", readRes.Value!.RequestId);
+        Assert.Equal("RESPONSE_TOO_LARGE", readRes.Value.ErrorCode);
+
+        client.Close();
+        await serverTask.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     [Trait("Platform", "Windows")]
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public void PipeSecurityFactory_EnforcesLeastPrivilegeAcls()

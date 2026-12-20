@@ -219,6 +219,11 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
                     activeClientTasks.Add(task);
                     activeClientTasks.RemoveAll(t => t.IsCompleted);
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    EtherBusLog.IpcUnixAcceptError(_logger, ex);
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), stoppingToken).ConfigureAwait(false);
+                }
                 finally
                 {
                     if (permitHeld)
@@ -324,7 +329,10 @@ internal sealed class IpcTransportListener(ILogger logger, Func<string?, TimeSpa
 
                     using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     writeDeadline.CancelAfter(TimeSpan.FromSeconds(5));
-                    await IpcFraming.WriteFrameAsync(stream, response, writeDeadline.Token).ConfigureAwait(false);
+                    await IpcFraming.WriteEncodedFrameAsync(
+                        stream,
+                        IpcFraming.EncodeResponseFrameBounded(response),
+                        writeDeadline.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) { }
