@@ -54,6 +54,7 @@ public sealed class HubHostWorker(
     private readonly Channel<bool> _hotplugSignals = Channel.CreateBounded<bool>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest });
     private LinuxUsbUeventMonitor? _ueventMonitor;
+    private string? _lastCapacitySignature;
 
     private volatile HubExportedDeviceSummary[] _deviceSummariesSnapshot = [];
     private volatile UsbIpDeviceWireDescriptor[] _availableDescriptorsSnapshot = [];
@@ -690,6 +691,7 @@ public sealed class HubHostWorker(
         // Prioritize non-storage peripherals ahead of Mass Storage devices so a slow SCSI unbind
         // on a storage drive never delays serial/HID/gamepad binding.
         var devicesToBind = new List<PhysicalUsbDevice>();
+        bool capacityHit = false;
         foreach (string busId in currentlyAllowed
             .OrderBy(id => _lastEvaluations.TryGetValue(id, out var ev) && ev.Device.HasMassStorageClass ? 1 : 0)
             .ThenBy(id => id, StringComparer.Ordinal))
@@ -735,7 +737,17 @@ public sealed class HubHostWorker(
             if (!currentMatches.Contains(busId) &&
                 !HubKernelStateEngine.CanBindAnotherDevice(currentMatches, _config.MaxBoundDevices))
             {
-                EtherBusLog.HubMaxBoundDevicesReached(_logger, busId, _config.MaxBoundDevices);
+                capacityHit = true;
+                var capacity = HubKernelStateEngine.ClassifyCapacity(
+                    _exporter.TryReadKernelMatchBusIds(out var tableNow) ? tableNow : null,
+                    _ownedBusIds,
+                    _lastEvaluations.Keys.ToHashSet(StringComparer.Ordinal),
+                    _config.MaxBoundDevices);
+                if (_lastCapacitySignature != capacity.Signature)
+                {
+                    _lastCapacitySignature = capacity.Signature;
+                    EtherBusLog.HubMaxBoundDevicesReached(_logger, busId, _config.MaxBoundDevices, capacity.Describe());
+                }
                 continue;
             }
 
@@ -743,6 +755,11 @@ public sealed class HubHostWorker(
             _ownedBusIds.Add(busId);
             currentMatches.Add(busId);
             devicesToBind.Add(_lastEvaluations[busId].Device);
+        }
+
+        if (!capacityHit)
+        {
+            _lastCapacitySignature = null;
         }
 
         // Reconcile active/reclaiming devices against live kernel usbip_status.

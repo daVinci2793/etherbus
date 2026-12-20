@@ -31,6 +31,12 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 1005, Level = LogLevel.Warning, Message = "Telemetry configuration warning: {Message}")]
     public static partial void TelemetryConfigWarning(ILogger logger, string message);
 
+    [LoggerMessage(EventId = 1006, Level = LogLevel.Information, Message = "Service token privileges: {Privileges}")]
+    public static partial void ServicePrivileges(ILogger logger, string privileges);
+
+    [LoggerMessage(EventId = 1007, Level = LogLevel.Warning, Message = "Service token privileges could not be read (Win32 error {ErrorCode}).")]
+    public static partial void ServicePrivilegesUnavailable(ILogger logger, int errorCode);
+
     [LoggerMessage(EventId = 1010, Level = LogLevel.Warning, Message = "PowerRegisterSuspendResumeNotification failed with Win32 error {ErrorCode}")]
     public static partial void PowerRegistrationFailed(ILogger logger, uint errorCode);
 
@@ -244,8 +250,8 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 4022, Level = LogLevel.Warning, Message = "Adopted orphaned EtherBus-owned kernel session on {BusId}; writing -1 to usbip_sockfd.")]
     public static partial void HubAdoptedOrphanSession(ILogger logger, string busId);
 
-    [LoggerMessage(EventId = 4023, Level = LogLevel.Warning, Message = "Cannot bind {BusId}: reached maxBoundDevices cap ({Max}, mainline Linux MAX_BUSID=16).")]
-    public static partial void HubMaxBoundDevicesReached(ILogger logger, string busId, int max);
+    [LoggerMessage(EventId = 4023, Level = LogLevel.Warning, Message = "Cannot bind {BusId}: reached maxBoundDevices cap ({Max}, mainline Linux MAX_BUSID=16). {Detail}")]
+    public static partial void HubMaxBoundDevicesReached(ILogger logger, string busId, int max, string detail);
 
     [LoggerMessage(EventId = 4024, Level = LogLevel.Information, Message = "Kernel state for {BusId}: {Prev} -> {Next} ({Error})")]
     public static partial void HubKernelStateChanged(ILogger logger, string busId, KernelDeviceStatus prev, KernelDeviceStatus next, string error);

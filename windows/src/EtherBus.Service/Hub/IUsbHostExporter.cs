@@ -31,6 +31,11 @@ public interface IUsbHostExporter
     PhysicalUsbDevice? EnumeratePhysicalDevice(string busId) =>
         EnumeratePhysicalDevices().FirstOrDefault(d => string.Equals(d.BusId, busId, StringComparison.Ordinal));
     IReadOnlyList<string> ReadKernelMatchBusIds();
+    bool TryReadKernelMatchBusIds(out IReadOnlyList<string> busIds)
+    {
+        busIds = ReadKernelMatchBusIds();
+        return true;
+    }
     Result<LinuxUsbIpKernelStatus> ReadKernelDeviceStatus(string busId);
     Result<UsbIpDeviceWireDescriptor> ReadWireDescriptor(string busId);
     Result<bool> BindDevice(string busId);

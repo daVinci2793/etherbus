@@ -49,21 +49,29 @@ public sealed class LinuxUsbIpHostExporter(
 
     public IReadOnlyList<string> ReadKernelMatchBusIds()
     {
+        TryReadKernelMatchBusIds(out var busIds);
+        return busIds;
+    }
+
+    public bool TryReadKernelMatchBusIds(out IReadOnlyList<string> busIds)
+    {
         string path = Path.Combine(_usbipHostDriverRoot, "match_busid");
+        busIds = [];
         if (!File.Exists(path))
         {
-            return [];
+            return true;
         }
 
         try
         {
             string raw = File.ReadAllText(path);
-            return raw.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            busIds = raw.Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             EtherBusLog.ExporterReadFailed(_logger, ex, path);
-            return [];
+            return false;
         }
     }
 

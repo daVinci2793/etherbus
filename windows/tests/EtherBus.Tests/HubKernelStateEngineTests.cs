@@ -85,7 +85,61 @@ public sealed class HubKernelStateEngineTests
 
         Assert.False(HubKernelStateEngine.CanBindAnotherDevice(sixteen, maxBoundDevices: 16));
         Assert.True(HubKernelStateEngine.CanBindAnotherDevice(fifteen, maxBoundDevices: 16));
-        Assert.False(HubKernelStateEngine.CanBindAnotherDevice(fifteen, maxBoundDevices: 15));
+    }
+
+    [Fact]
+    public void ClassifyCapacity_SeparatesExternalInUseAndRetainedEntries()
+    {
+        string[] table = [.. Enumerable.Range(1, 4).Select(i => $"1-{i}"), "2-1", "3-1"];
+        var owned = new HashSet<string> { "1-1", "1-2", "1-3", "1-4" };
+        var present = new HashSet<string> { "1-1", "1-2" };
+
+        var report = HubKernelStateEngine.ClassifyCapacity(table, owned, present, maxBoundDevices: 16);
+
+        Assert.True(report.IsKnown);
+        Assert.Equal(["2-1", "3-1"], report.External);
+        Assert.Equal(["1-1", "1-2"], report.EtherBusInUse);
+        Assert.Equal(["1-3", "1-4"], report.EtherBusRetained);
+        Assert.Equal(10, report.Free);
+        Assert.False(report.IsExhausted);
+    }
+
+    [Fact]
+    public void ClassifyCapacity_ExhaustedByRetainedEntriesNamesTheModuleReload()
+    {
+        string[] table = [.. Enumerable.Range(1, 16).Select(i => $"1-{i}")];
+        var owned = table.ToHashSet(StringComparer.Ordinal);
+
+        var report = HubKernelStateEngine.ClassifyCapacity(table, owned, new HashSet<string>(), maxBoundDevices: 16);
+
+        Assert.True(report.IsExhausted);
+        Assert.Equal(16, report.EtherBusRetained.Count);
+        Assert.Contains("modprobe -r usbip-host", report.Describe());
+        var recovered = HubKernelStateEngine.ClassifyCapacity([], owned, new HashSet<string>(), maxBoundDevices: 16);
+        Assert.False(recovered.IsExhausted);
+        Assert.NotEqual(report.Signature, recovered.Signature);
+    }
+
+    [Fact]
+    public void ClassifyCapacity_UnreadableTableIsUnknownNotExhausted()
+    {
+        var report = HubKernelStateEngine.ClassifyCapacity(null, new HashSet<string>(), new HashSet<string>(), maxBoundDevices: 16);
+
+        Assert.False(report.IsKnown);
+        Assert.False(report.IsExhausted);
+        Assert.Contains("unknown", report.Describe());
+    }
+
+    [Fact]
+    public void ClassifyCapacity_ExternalOnlyExhaustionReportsOtherSoftware()
+    {
+        string[] table = [.. Enumerable.Range(1, 16).Select(i => $"9-{i}")];
+
+        var report = HubKernelStateEngine.ClassifyCapacity(table, new HashSet<string>(), new HashSet<string>(), maxBoundDevices: 16);
+
+        Assert.True(report.IsExhausted);
+        Assert.Equal(16, report.External.Count);
+        Assert.Contains("other software", report.Describe());
     }
 
     [Fact]

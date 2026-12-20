@@ -159,6 +159,8 @@ entry in `allowlistRules`. Two safety invariants apply unconditionally:
 | `staticPeers` | `object[]` | `[]` | `{ "name": "1..64 chars", "host": "<IPv4 or hostname>" }` (IPv6 rejected) |
 | `allowlistRules` | `object[]` | `[]` | Array of rule objects (see below) |
 
+The 16 `match_busid` slots are one table per kernel, shared with any other software that uses `usbip-host`. When the table has no free slot, the Hub logs one warning that splits the slots into EtherBus in use, EtherBus retained (the device was unplugged but the kernel keeps the slot until the module reloads) and external (registered by other software). The warning repeats only when that breakdown changes. EtherBus never removes external entries. To release retained slots, stop the service, run `modprobe -r usbip-host && modprobe usbip-host`, and start the service.
+
 #### `allowlistRules[]` fields
 
 | Field | Required | Constraints |
