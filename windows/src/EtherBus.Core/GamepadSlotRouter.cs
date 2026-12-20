@@ -13,7 +13,11 @@ public sealed record SlotFrameDecision(
 /// </summary>
 public sealed class GamepadSlotRouter
 {
+    public const int MaxRedundantDisconnectBurst = 4;
+    public static readonly TimeSpan RedundantDisconnectWindow = TimeSpan.FromSeconds(2);
+
     private sealed record EpochCursor(ulong Epoch, uint LastSeq);
+    private sealed record DisconnectedEpochWindow(ulong Epoch, uint BaseSeq, TimeSpan DisconnectedAt, byte SeenMask);
     private sealed class PpsWindow
     {
         public TimeSpan WindowStart;
@@ -24,6 +28,7 @@ public sealed class GamepadSlotRouter
     private readonly Dictionary<int, EpochCursor> _cursors = new();
     private readonly Dictionary<int, GamepadSlotStatus> _slots = new();
     private readonly Dictionary<int, HashSet<ulong>> _retiredEpochs = new();
+    private readonly Dictionary<int, DisconnectedEpochWindow> _disconnectedEpochs = new();
     private readonly Dictionary<int, PpsWindow> _ppsWindows = new();
     private readonly Dictionary<int, TimeSpan> _lastReceived = new();
     private readonly Dictionary<int, GamepadInputState> _latestStates = new();
@@ -104,6 +109,7 @@ public sealed class GamepadSlotRouter
             _slots.Clear();
             _cursors.Clear();
             _retiredEpochs.Clear();
+            _disconnectedEpochs.Clear();
             _ppsWindows.Clear();
             _lastReceived.Clear();
             _latestStates.Clear();
@@ -185,6 +191,27 @@ public sealed class GamepadSlotRouter
             }
             if (retired.Contains(frame.SessionEpoch))
             {
+                // Classify strictly bounded, unseen follow-up Disconnect frames from the sender's teardown
+                // burst (anchored to the FIRST accepted Disconnect) as REDUNDANT_DISCONNECT rather than replay.
+                if (frame.MessageType == GamepadUdpMessageType.Disconnect &&
+                    _disconnectedEpochs.TryGetValue(frame.SlotIndex, out var disc) &&
+                    disc.Epoch == frame.SessionEpoch &&
+                    frame.SequenceNumber > disc.BaseSeq &&
+                    elapsed >= disc.DisconnectedAt &&
+                    (elapsed - disc.DisconnectedAt) <= RedundantDisconnectWindow)
+                {
+                    ulong delta = (ulong)frame.SequenceNumber - disc.BaseSeq;
+                    if (delta is >= 1 and <= MaxRedundantDisconnectBurst)
+                    {
+                        byte bit = (byte)(1 << (int)(delta - 1));
+                        if ((disc.SeenMask & bit) == 0)
+                        {
+                            _disconnectedEpochs[frame.SlotIndex] = disc with { SeenMask = (byte)(disc.SeenMask | bit) };
+                            return new SlotFrameDecision(false, current, null, false, "REDUNDANT_DISCONNECT");
+                        }
+                    }
+                }
+
                 return new SlotFrameDecision(false, current, null, false, "RETIRED_EPOCH");
             }
 
@@ -211,6 +238,7 @@ public sealed class GamepadSlotRouter
             if (frame.MessageType == GamepadUdpMessageType.Disconnect)
             {
                 retired.Add(frame.SessionEpoch);
+                _disconnectedEpochs[frame.SlotIndex] = new DisconnectedEpochWindow(frame.SessionEpoch, frame.SequenceNumber, elapsed, SeenMask: 0);
                 _ppsWindows.Remove(frame.SlotIndex);
                 _lastReceived.Remove(frame.SlotIndex);
                 _latestStates[frame.SlotIndex] = GamepadInputState.Neutral;
@@ -218,6 +246,8 @@ public sealed class GamepadSlotRouter
                 _slots[frame.SlotIndex] = disconnected;
                 return new SlotFrameDecision(true, disconnected, GamepadInputState.Neutral, ZeroRumble: true);
             }
+
+            _disconnectedEpochs.Remove(frame.SlotIndex);
 
             if (!_ppsWindows.TryGetValue(frame.SlotIndex, out var win))
             {

@@ -16,46 +16,150 @@ public partial class MainWindow
         bool Reachable,
         double? RttMs,
         RemoteHostMetricsSummary? Summary,
+        string? ErrorCode,
         string? ErrorMessage);
+
+    private static readonly TimeSpan DiagnosticsTimedAutoRefreshLimit = TimeSpan.FromMinutes(15);
 
     private readonly System.Windows.Threading.DispatcherTimer _diagnosticsRefreshTimer = new()
     {
-        Interval = TimeSpan.FromSeconds(3)
+        Interval = DiagnosticsPeerProbeScheduler.BaseInterval
     };
+    private readonly Stopwatch _diagnosticsClock = Stopwatch.StartNew();
+    private Dictionary<string, PeerProbeState> _peerProbeStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PairedHostMetricsQueryResult> _cachedPeerResults = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? _diagnosticsPollCts;
+    private TimeSpan? _diagnosticsAutoRefreshStartedAt;
+    private bool _suppressDiagnosticsComboChange;
     private bool _isDiagnosticsRefreshing;
+    private bool _pendingAutoDiagnosticsRefresh;
+    private bool _pendingManualDiagnosticsRefresh;
     private int _diagnosticsRefreshGen;
     private LocalMetricsSnapshot? _lastLocalMetrics;
     private List<RemoteHostDiagnosticsEntry> _lastRemoteDiagnostics = [];
 
+    private int DiagnosticsRefreshModeIndex => cboDiagnosticsRefresh?.SelectedIndex ?? 0;
+
+    private void CancelInFlightDiagnosticsPoll()
+    {
+        _pendingAutoDiagnosticsRefresh = false;
+        _pendingManualDiagnosticsRefresh = false;
+        _diagnosticsRefreshGen++;
+        var cts = _diagnosticsPollCts;
+        _diagnosticsPollCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+    }
+
     private void UpdateDiagnosticsPolling()
     {
-        bool shouldRun = !_closing
+        bool autoEnabled = DiagnosticsRefreshModeIndex is 1 or 2;
+        bool visibleAndActive = !_closing
+            && !_isSessionLocked
             && WindowState != WindowState.Minimized
-            && viewDiagnostics.Visibility == Visibility.Visible
-            && tglDiagnosticsAutoRefresh.IsChecked == true;
+            && viewDiagnostics.Visibility == Visibility.Visible;
+        bool shouldRun = visibleAndActive && autoEnabled;
 
         if (shouldRun && !_diagnosticsRefreshTimer.IsEnabled)
         {
+            _diagnosticsAutoRefreshStartedAt ??= _diagnosticsClock.Elapsed;
             _diagnosticsRefreshTimer.Start();
         }
         else if (!shouldRun && _diagnosticsRefreshTimer.IsEnabled)
         {
             _diagnosticsRefreshTimer.Stop();
         }
+
+        if (!autoEnabled)
+        {
+            _diagnosticsAutoRefreshStartedAt = null;
+        }
+
+        if (!visibleAndActive)
+        {
+            CancelInFlightDiagnosticsPoll();
+        }
     }
 
-    private void TglDiagnosticsAutoRefresh_Click(object sender, RoutedEventArgs e)
+    private void CboDiagnosticsRefresh_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        UpdateDiagnosticsPolling();
-        if (tglDiagnosticsAutoRefresh.IsChecked == true && viewDiagnostics.Visibility == Visibility.Visible)
+        if (_suppressDiagnosticsComboChange || !IsLoaded)
         {
-            _ = RefreshDiagnosticsAsync();
+            return;
         }
+
+        _diagnosticsAutoRefreshStartedAt = DiagnosticsRefreshModeIndex is 1 or 2 ? _diagnosticsClock.Elapsed : null;
+        UpdateDiagnosticsPolling();
+        if (DiagnosticsRefreshModeIndex is 1 or 2 && viewDiagnostics.Visibility == Visibility.Visible)
+        {
+            _ = RefreshDiagnosticsAsync(forceProbe: false);
+        }
+        else if (viewDiagnostics.Visibility == Visibility.Visible)
+        {
+            RenderCachedRemoteDiagnostics();
+        }
+    }
+
+    private async Task OnDiagnosticsAutoRefreshTickAsync()
+    {
+        if (DiagnosticsRefreshModeIndex == 1 &&
+            _diagnosticsAutoRefreshStartedAt is TimeSpan started &&
+            (_diagnosticsClock.Elapsed - started) >= DiagnosticsTimedAutoRefreshLimit)
+        {
+            _suppressDiagnosticsComboChange = true;
+            try
+            {
+                cboDiagnosticsRefresh.SelectedIndex = 0;
+            }
+            finally
+            {
+                _suppressDiagnosticsComboChange = false;
+            }
+
+            _diagnosticsAutoRefreshStartedAt = null;
+            UpdateDiagnosticsPolling();
+            RenderCachedRemoteDiagnostics();
+            SetStatus("Diagnostics auto-refresh paused after 15 min. Click Refresh or re-enable.");
+            return;
+        }
+
+        await RefreshDiagnosticsAsync(forceProbe: false);
+    }
+
+    private void RenderCachedRemoteDiagnostics()
+    {
+        if (_cachedPeerResults.Count == 0 && (_lastSnapshot?.DiscoveredHosts.Count ?? 0) == 0)
+        {
+            return;
+        }
+
+        var pairedTargets = _pairedHosts
+            .Where(p => p.Hosts.Count > 0 && _cachedPeerResults.ContainsKey(p.Fingerprint))
+            .Select(p => _cachedPeerResults[p.Fingerprint] with { Peer = p })
+            .ToArray();
+
+        var pairedAddresses = _pairedHosts
+            .SelectMany(p => p.Hosts)
+            .Select(h => HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } c ? c.Value! : h.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var unpairedDiscovered = (_lastSnapshot?.DiscoveredHosts ?? [])
+            .Where(h =>
+            {
+                string canon = HostNicknamePolicy.CanonicalizeHostAddress(h.ServerIp) is { IsSuccess: true } c ? c.Value! : h.ServerIp.Trim();
+                return !pairedAddresses.Contains(canon);
+            })
+            .ToList();
+
+        RenderRemoteDiagnostics(pairedTargets, unpairedDiscovered, _diagnosticsClock.Elapsed);
     }
 
     private async void BtnRefreshDiagnostics_Click(object sender, RoutedEventArgs e)
     {
-        await RefreshDiagnosticsAsync();
+        await RefreshDiagnosticsAsync(forceProbe: true);
     }
 
     private void BtnCopyRedactedDiagnostics_Click(object sender, RoutedEventArgs e)
@@ -81,16 +185,31 @@ public partial class MainWindow
         }
     }
 
-    private async Task RefreshDiagnosticsAsync()
+    private async Task RefreshDiagnosticsAsync(bool forceProbe)
     {
-        if (_closing || _isDiagnosticsRefreshing)
+        if (_closing)
         {
+            return;
+        }
+
+        if (_isDiagnosticsRefreshing)
+        {
+            if (forceProbe)
+            {
+                _pendingManualDiagnosticsRefresh = true;
+            }
+            else
+            {
+                _pendingAutoDiagnosticsRefresh = true;
+            }
             return;
         }
 
         _isDiagnosticsRefreshing = true;
         int myGen = ++_diagnosticsRefreshGen;
-        var ct = _windowLifetime.Token;
+        _diagnosticsPollCts?.Dispose();
+        _diagnosticsPollCts = CancellationTokenSource.CreateLinkedTokenSource(_windowLifetime.Token);
+        var ct = _diagnosticsPollCts.Token;
         try
         {
             var localRes = await _ipc.GetMetricsAsync(ct);
@@ -115,6 +234,16 @@ public partial class MainWindow
                 .Where(p => p.Hosts.Count > 0)
                 .ToList();
 
+            var activeSignatures = pairedTargets
+                .Select(p => (p.Fingerprint, DiagnosticsPeerProbeScheduler.BuildPeerSignature(p)))
+                .ToList();
+            _peerProbeStates = DiagnosticsPeerProbeScheduler.PruneAndSync(_peerProbeStates, activeSignatures);
+            var activeFpSet = activeSignatures.Select(static s => s.Fingerprint).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (string staleFp in _cachedPeerResults.Keys.Where(k => !activeFpSet.Contains(k)).ToList())
+            {
+                _cachedPeerResults.Remove(staleFp);
+            }
+
             var pairedAddresses = pairedTargets
                 .SelectMany(p => p.Hosts)
                 .Select(h => HostNicknamePolicy.CanonicalizeHostAddress(h) is { IsSuccess: true } c ? c.Value! : h.Trim())
@@ -129,19 +258,31 @@ public partial class MainWindow
                 .ToList();
 
             var queriedPaired = new PairedHostMetricsQueryResult[pairedTargets.Count];
+            var now = _diagnosticsClock.Elapsed;
 
             // Bound concurrency to 2 slots and use a 5.5s probe timeout (> RemoteControlClient's 5s timeout)
-            // so unreachable peers finish cleanly on the server without occupying IPC listener capacity.
+            // while skipping peers currently in exponential backoff so sleeping peers never delay healthy cards.
             using (var gate = new SemaphoreSlim(2, 2))
             {
                 await Task.WhenAll(pairedTargets.Select(async (peer, idx) =>
                 {
+                    string peerSig = DiagnosticsPeerProbeScheduler.BuildPeerSignature(peer);
+                    _peerProbeStates.TryGetValue(peer.Fingerprint, out var probeState);
+
+                    if (!forceProbe && probeState is not null && !probeState.IsEligible(now, forceProbe: false) &&
+                        _cachedPeerResults.TryGetValue(peer.Fingerprint, out var cached))
+                    {
+                        queriedPaired[idx] = cached with { Peer = peer };
+                        return;
+                    }
+
                     await gate.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
                         string primaryHost = peer.Hosts[0];
                         RemoteHostMetricsSummary? summary = null;
                         double? rttMs = null;
+                        string? lastErrCode = null;
                         string? lastErr = null;
                         string usedHost = primaryHost;
 
@@ -157,6 +298,7 @@ public partial class MainWindow
                             {
                                 summary = res.Value!;
                                 rttMs = sw.Elapsed.TotalMilliseconds;
+                                lastErrCode = null;
                                 lastErr = null;
                                 break;
                             }
@@ -168,22 +310,25 @@ public partial class MainWindow
 
                             if (probeCts.IsCancellationRequested)
                             {
+                                lastErrCode = "CONTROL_TIMEOUT";
                                 lastErr = "Timed out querying remote metrics.";
                                 continue;
                             }
 
+                            lastErrCode = res.ErrorCode;
                             lastErr = res.ErrorMessage;
-                            if (res.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE"))
+                            if (res.ErrorCode is not ("CONTROL_TIMEOUT" or "CONTROL_UNAVAILABLE" or "HOST_IDENTITY_CHANGED"))
                             {
                                 break;
                             }
                         }
 
-                        queriedPaired[idx] = new PairedHostMetricsQueryResult(peer, usedHost, summary is not null, rttMs, summary, lastErr);
+                        var result = new PairedHostMetricsQueryResult(peer, usedHost, summary is not null, rttMs, summary, lastErrCode, lastErr);
+                        queriedPaired[idx] = result;
                     }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                     {
-                        queriedPaired[idx] = new PairedHostMetricsQueryResult(peer, peer.Hosts[0], false, null, null, "Timed out querying remote metrics.");
+                        queriedPaired[idx] = new PairedHostMetricsQueryResult(peer, peer.Hosts[0], false, null, null, "CONTROL_TIMEOUT", "Timed out querying remote metrics.");
                     }
                     finally
                     {
@@ -197,9 +342,33 @@ public partial class MainWindow
                 return;
             }
 
+            var postNow = _diagnosticsClock.Elapsed;
+            foreach (var item in queriedPaired)
+            {
+                if (item is null)
+                {
+                    continue;
+                }
+
+                string peerSig = DiagnosticsPeerProbeScheduler.BuildPeerSignature(item.Peer);
+                _peerProbeStates.TryGetValue(item.Peer.Fingerprint, out var priorState);
+                bool wasSkippedByBackoff = !forceProbe && priorState is not null && !priorState.IsEligible(now, forceProbe: false);
+                if (!wasSkippedByBackoff)
+                {
+                    _peerProbeStates[item.Peer.Fingerprint] = item.Reachable
+                        ? DiagnosticsPeerProbeScheduler.RecordSuccess(peerSig)
+                        : DiagnosticsPeerProbeScheduler.RecordFailure(priorState, postNow, item.ErrorCode, peerSig, Random.Shared.NextDouble());
+                }
+                _cachedPeerResults[item.Peer.Fingerprint] = item;
+            }
+
             var reportEntries = new List<RemoteHostDiagnosticsEntry>(queriedPaired.Length + unpairedDiscovered.Count);
             foreach (var item in queriedPaired)
             {
+                if (item is null)
+                {
+                    continue;
+                }
                 reportEntries.Add(new RemoteHostDiagnosticsEntry(
                     Paired: true,
                     Reachable: item.Reachable,
@@ -216,15 +385,27 @@ public partial class MainWindow
             }
 
             _lastRemoteDiagnostics = reportEntries;
-            RenderRemoteDiagnostics(queriedPaired, unpairedDiscovered);
+            RenderRemoteDiagnostics(queriedPaired, unpairedDiscovered, postNow);
         }
         catch (OperationCanceledException) when (_closing || ct.IsCancellationRequested)
         {
-            // Window closed while a diagnostics poll was in flight.
+            // Window closed, session locked, or user navigated away while a diagnostics poll was in flight.
         }
         finally
         {
             _isDiagnosticsRefreshing = false;
+            bool runManual = _pendingManualDiagnosticsRefresh;
+            bool runAuto = _pendingAutoDiagnosticsRefresh;
+            _pendingManualDiagnosticsRefresh = false;
+            _pendingAutoDiagnosticsRefresh = false;
+            if ((runManual || runAuto) &&
+                !_closing &&
+                !_isSessionLocked &&
+                WindowState != WindowState.Minimized &&
+                viewDiagnostics.Visibility == Visibility.Visible)
+            {
+                _ = RefreshDiagnosticsAsync(forceProbe: runManual);
+            }
         }
     }
 
@@ -247,7 +428,7 @@ public partial class MainWindow
         txtDiagnosticsCapturedAt.Text = $"Captured {metrics.CapturedAtUtc.ToLocalTime():HH:mm:ss}";
 
         long gpAccepted = SumCounter(metrics, "etherbus.gamepad.packets", "outcome", "accepted");
-        long gpRejected = SumCounterExcluding(metrics, "etherbus.gamepad.packets", "outcome", "accepted");
+        long gpRejected = SumCounterExcluding(metrics, "etherbus.gamepad.packets", "outcome", "accepted", "redundant_disconnect");
         long gpDeadman = SumCounterAll(metrics, "etherbus.gamepad.deadman_triggers");
         long rumbleTotal = SumCounterAll(metrics, "etherbus.gamepad.rumble_packets");
         long tlsOk = SumCounter(metrics, "etherbus.control.tls.requests", "outcome", "ok");
@@ -268,7 +449,8 @@ public partial class MainWindow
 
     private void RenderRemoteDiagnostics(
         PairedHostMetricsQueryResult[] pairedResults,
-        List<DiscoveredHost> unpairedHosts)
+        List<DiscoveredHost> unpairedHosts,
+        TimeSpan now)
     {
         panelDiagnosticsHosts.Children.Clear();
         var bgPanel = (Brush)FindResource("BgPanel");
@@ -300,6 +482,11 @@ public partial class MainWindow
 
         foreach (var item in pairedResults)
         {
+            if (item is null)
+            {
+                continue;
+            }
+
             string? nickname = HostNicknamePolicy.LookupByFingerprint(item.Peer.Fingerprint, _currentConfig.HostNicknames);
             var cardStack = new StackPanel();
 
@@ -342,7 +529,21 @@ public partial class MainWindow
             }
             else
             {
-                var warnPill = UiElementFactory.MakePill("Unavailable", statusWarn, "#332410");
+                string badgeText = "Unavailable";
+                if (DiagnosticsRefreshModeIndex is 1 or 2 &&
+                    _peerProbeStates.TryGetValue(item.Peer.Fingerprint, out var probeState))
+                {
+                    if (probeState.IsPausedUntilManualRefresh)
+                    {
+                        badgeText = "Unavailable · Click Refresh";
+                    }
+                    else if (probeState.RemainingBackoff(now) is TimeSpan rem && rem > TimeSpan.Zero)
+                    {
+                        badgeText = $"Unavailable · Retry in {(int)Math.Ceiling(rem.TotalSeconds)}s";
+                    }
+                }
+
+                var warnPill = UiElementFactory.MakePill(badgeText, statusWarn, "#332410");
                 warnPill.Margin = new Thickness(0, 0, 6, 4);
                 hdr.Children.Add(warnPill);
             }
@@ -498,11 +699,11 @@ public partial class MainWindow
                 && string.Equals(v, tagValue, StringComparison.OrdinalIgnoreCase))
             .Sum(c => c.Value);
 
-    private static long SumCounterExcluding(LocalMetricsSnapshot metrics, string name, string tagKey, string excludedValue) =>
+    private static long SumCounterExcluding(LocalMetricsSnapshot metrics, string name, string tagKey, params string[] excludedValues) =>
         metrics.Counters
             .Where(c => string.Equals(c.Name, name, StringComparison.Ordinal)
                 && (!c.Tags.TryGetValue(tagKey, out string? v)
-                    || !string.Equals(v, excludedValue, StringComparison.OrdinalIgnoreCase)))
+                    || !excludedValues.Any(ex => string.Equals(v, ex, StringComparison.OrdinalIgnoreCase))))
             .Sum(c => c.Value);
 
     private static long SumCounterAll(LocalMetricsSnapshot metrics, string name) =>

@@ -259,4 +259,48 @@ public sealed class TelemetryCoreTests
         Assert.Contains("reclaimErr=N/A detectedGp=2 activeGpStreams=1", report, StringComparison.Ordinal);
         Assert.Contains("status=Other platform=Unknown", report, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void DiagnosticsPeerProbeScheduler_AppliesCappedEqualJitterBackoff_IsolatesLocalErrors_AndPausesAuthErrors()
+    {
+        string sig = "100|192.0.2.20";
+        var t0 = TimeSpan.FromSeconds(10);
+
+        // Backoff progression with jitter01=1.0 (upper bound) and jitter01=0.0 (0.75x lower bound), capped at 60s.
+        Assert.Equal(TimeSpan.FromSeconds(6), DiagnosticsPeerProbeScheduler.ComputeBackoffDelay(1, 1.0));
+        Assert.Equal(TimeSpan.FromMilliseconds(4500), DiagnosticsPeerProbeScheduler.ComputeBackoffDelay(1, 0.0));
+        Assert.Equal(TimeSpan.FromSeconds(12), DiagnosticsPeerProbeScheduler.ComputeBackoffDelay(2, 1.0));
+        Assert.Equal(TimeSpan.FromSeconds(24), DiagnosticsPeerProbeScheduler.ComputeBackoffDelay(3, 1.0));
+        Assert.Equal(TimeSpan.FromSeconds(48), DiagnosticsPeerProbeScheduler.ComputeBackoffDelay(4, 1.0));
+        Assert.Equal(TimeSpan.FromSeconds(60), DiagnosticsPeerProbeScheduler.ComputeBackoffDelay(5, 1.0));
+        Assert.Equal(TimeSpan.FromSeconds(45), DiagnosticsPeerProbeScheduler.ComputeBackoffDelay(50, 0.0)); // saturated cap
+
+        // Transient failure backs off; healthy forceProbe always bypasses backoff.
+        var s1 = DiagnosticsPeerProbeScheduler.RecordFailure(null, t0, "CONTROL_UNAVAILABLE", sig, jitter01: 1.0);
+        Assert.Equal(1, s1.ConsecutiveFailures);
+        Assert.False(s1.IsEligible(t0 + TimeSpan.FromSeconds(5)));
+        Assert.True(s1.IsEligible(t0 + TimeSpan.FromSeconds(6)));
+        Assert.True(s1.IsEligible(t0 + TimeSpan.FromSeconds(1), forceProbe: true));
+
+        // Local-service IPC error does NOT penalize a healthy or existing peer state.
+        var afterLocalErr = DiagnosticsPeerProbeScheduler.RecordFailure(s1, t0 + TimeSpan.FromSeconds(7), "SERVICE_UNAVAILABLE", sig, jitter01: 1.0);
+        Assert.Equal(s1, afterLocalErr);
+
+        // Permanent auth/unsupported failure pauses until manual refresh or pairing signature change.
+        var paused = DiagnosticsPeerProbeScheduler.RecordFailure(s1, t0 + TimeSpan.FromSeconds(10), "UNAUTHORIZED", sig, jitter01: 1.0);
+        Assert.True(paused.IsPausedUntilManualRefresh);
+        Assert.False(paused.IsEligible(TimeSpan.FromHours(10)));
+        Assert.True(paused.IsEligible(TimeSpan.FromHours(10), forceProbe: true));
+
+        // PruneAndSync removes forgotten peers and resets any peer whose pairing/IP signature changed.
+        string fpA = new('a', 64);
+        string fpB = new('b', 64);
+        var map = new Dictionary<string, PeerProbeState> { [fpA] = paused, [fpB] = s1 };
+        var synced = DiagnosticsPeerProbeScheduler.PruneAndSync(map, [(fpA, "200|192.0.2.21")]);
+        Assert.Empty(synced); // fpB pruned, fpA reset because signature changed!
+
+        var kept = DiagnosticsPeerProbeScheduler.PruneAndSync(map, [(fpA, sig)]);
+        Assert.Single(kept);
+        Assert.True(kept[fpA].IsPausedUntilManualRefresh);
+    }
 }

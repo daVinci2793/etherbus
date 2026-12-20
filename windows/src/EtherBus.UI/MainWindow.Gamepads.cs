@@ -594,6 +594,7 @@ public partial class MainWindow
     private void UpdateGamepadTesterPolling()
     {
         bool shouldPoll = !_closing &&
+            !_isSessionLocked &&
             WindowState != WindowState.Minimized &&
             viewGamepads.Visibility == Visibility.Visible &&
             _expandedTesterSlots.Count > 0;
