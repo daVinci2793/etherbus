@@ -34,3 +34,4 @@ OpenProcessToken
 GetCurrentProcess
 GetTokenInformation
 LookupPrivilegeName
+LookupPrivilegeValue

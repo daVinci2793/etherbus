@@ -15,12 +15,49 @@ namespace EtherBus.Service;
 /// so a junction or symbolic link planted at the path can never redirect the ACL change.
 /// </summary>
 [SupportedOSPlatform("windows6.0")]
-internal static class ProtectedDirectory
+internal static partial class ProtectedDirectory
 {
     private const uint ReadControl = 0x00020000;
     private const uint WriteDac = 0x00040000;
     private const uint WriteOwner = 0x00080000;
     private const uint ReadAttributes = 0x00000080;
+    private const uint SePrivilegeEnabled = 0x2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SinglePrivilege
+    {
+        public uint Count;
+        public uint LuidLow;
+        public int LuidHigh;
+        public uint Attributes;
+    }
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool AdjustTokenPrivileges(
+        nint token, [MarshalAs(UnmanagedType.Bool)] bool disableAll, ref SinglePrivilege state, uint bufferLength, nint previous, nint returnLength);
+
+    // An elevated Administrator token carries SeRestorePrivilege disabled; assigning SYSTEM as owner needs it enabled.
+    // LocalSystem already has it enabled, so this is a no-op for the service itself.
+    private static void EnableRestorePrivilege()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        if (!PInvoke.OpenProcessToken(process.SafeHandle, TOKEN_ACCESS_MASK.TOKEN_ADJUST_PRIVILEGES | TOKEN_ACCESS_MASK.TOKEN_QUERY, out var token))
+        {
+            return;
+        }
+
+        using (token)
+        {
+            if (!PInvoke.LookupPrivilegeValue(null, "SeRestorePrivilege", out LUID luid))
+            {
+                return;
+            }
+
+            var state = new SinglePrivilege { Count = 1, LuidLow = luid.LowPart, LuidHigh = luid.HighPart, Attributes = SePrivilegeEnabled };
+            AdjustTokenPrivileges(token.DangerousGetHandle(), false, ref state, (uint)Marshal.SizeOf<SinglePrivilege>(), 0, 0);
+        }
+    }
 
     internal static void Secure(string directoryPath, string sddl)
     {
@@ -66,6 +103,7 @@ internal static class ProtectedDirectory
             throw new IOException($"Machine state path must be a directory: '{fullPath}'.");
         }
 
+        EnableRestorePrivilege();
         ApplySddl(handle, sddl);
     }
 
