@@ -10,6 +10,8 @@ namespace EtherBus.Core;
 /// </summary>
 public static partial class HubConfigValidator
 {
+    public const int MaxAllowedClientCidrs = 64;
+
     [GeneratedRegex(@"^[a-zA-Z0-9._-]{1,64}$", RegexOptions.Compiled)]
     private static partial Regex RuleIdRegex();
 
@@ -141,11 +143,36 @@ public static partial class HubConfigValidator
             normalizedRules.Add(validatedRule.Value!);
         }
 
+        var normalizedClientCidrs = new List<string>();
+        var rawClientCidrs = config.AllowedClientCidrs ?? [];
+        if (rawClientCidrs.Count > MaxAllowedClientCidrs)
+        {
+            return Result<HubConfiguration>.Fail("HUB_INVALID_CLIENT_CIDR",
+                $"allowedClientCidrs accepts at most {MaxAllowedClientCidrs} entries.");
+        }
+
+        foreach (string? rawCidr in rawClientCidrs)
+        {
+            var cidr = IpCidr.Parse(rawCidr);
+            if (!cidr.IsSuccess)
+            {
+                return Result<HubConfiguration>.Fail("HUB_INVALID_CLIENT_CIDR",
+                    $"allowedClientCidrs entry '{rawCidr}' is invalid: {cidr.ErrorMessage}");
+            }
+
+            string canonicalCidr = cidr.Value.ToString();
+            if (!normalizedClientCidrs.Contains(canonicalCidr, StringComparer.Ordinal))
+            {
+                normalizedClientCidrs.Add(canonicalCidr);
+            }
+        }
+
         return Result<HubConfiguration>.Ok(config with
         {
             BindAddresses = normalizedBinds,
             StaticPeers = normalizedPeers,
-            AllowlistRules = normalizedRules
+            AllowlistRules = normalizedRules,
+            AllowedClientCidrs = normalizedClientCidrs
         });
     }
 

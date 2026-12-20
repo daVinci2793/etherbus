@@ -50,6 +50,7 @@ cat <<'EOF' > "$STAGE/usr/share/doc/$PKG_NAME/hub.json.example"
   "schemaVersion": 1,
   "role": "host",
   "bindAddresses": ["192.0.2.10"],
+  "allowedClientCidrs": ["192.0.2.0/24"],
   "tcpKeepAliveIdleSeconds": 10,
   "tcpKeepAliveIntervalSeconds": 3,
   "tcpKeepAliveRetryCount": 3,
@@ -71,6 +72,7 @@ chmod 0644 "$STAGE/usr/share/doc/$PKG_NAME/hub.json.example"
 
 # 2. DEP-5 copyright + compressed Debian changelog
 install -m 0644 "$SCRIPT_DIR/copyright" "$STAGE/usr/share/doc/$PKG_NAME/copyright"
+install -m 0644 "$SCRIPT_DIR/../../THIRD-PARTY-NOTICES.md" "$STAGE/usr/share/doc/$PKG_NAME/THIRD-PARTY-NOTICES.md"
 cat <<EOF | gzip -9n > "$STAGE/usr/share/doc/$PKG_NAME/changelog.Debian.gz"
 $PKG_NAME ($VERSION-1) unstable; urgency=medium
 
@@ -97,9 +99,10 @@ Homepage: https://github.com/daVinci2793/etherbus
 Depends: dotnet-runtime-10.0 | aspnetcore-runtime-10.0, libc6, adduser, init-system-helpers (>= 1.54)
 Recommends: usbip, kmod
 Description: Open-Source USB over IP and Persistent Virtual Gamepad daemon
- EtherBus provides least-privilege USB/IP client management and always-mounted
+ EtherBus provides USB/IP client management and always-mounted
  persistent virtual gamepads via Linux /dev/uinput driven over authenticated
- HMAC-SHA256 UDP (port 3245).
+ HMAC-SHA256 UDP (port 3245). The daemon runs as root inside a systemd
+ sandbox.
 EOF
 chmod 0644 "$STAGE/DEBIAN/control"
 

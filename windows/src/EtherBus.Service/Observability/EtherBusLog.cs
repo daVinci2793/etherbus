@@ -83,6 +83,21 @@ internal static partial class EtherBusLog
     [LoggerMessage(EventId = 2009, Level = LogLevel.Error, Message = "Unhandled error dispatching IPC command {Command}")]
     public static partial void IpcDispatchUnhandledError(ILogger logger, Exception ex, string command);
 
+    [LoggerMessage(EventId = 2010, Level = LogLevel.Warning, Message = "Unix Domain Socket accept loop error; backing off briefly.")]
+    public static partial void IpcUnixAcceptError(ILogger logger, Exception ex);
+
+    [LoggerMessage(EventId = 2034, Level = LogLevel.Warning, Message = "Rejected hub control connection from {RemoteIp}: source is outside allowedClientCidrs (suppressed {Suppressed}).")]
+    public static partial void HubControlSourceRejected(ILogger logger, string remoteIp, long suppressed);
+
+    [LoggerMessage(EventId = 2035, Level = LogLevel.Warning, Message = "Hub control connection from {RemoteIp} is outside the private address ranges; set allowedClientCidrs in hub.json to restrict sources (suppressed {Suppressed}).")]
+    public static partial void HubControlSourceOutsidePrivateRanges(ILogger logger, string remoteIp, long suppressed);
+
+    [LoggerMessage(EventId = 4068, Level = LogLevel.Warning, Message = "Rejected USB/IP connection from {RemoteIp}: source is outside allowedClientCidrs (suppressed {Suppressed}).")]
+    public static partial void UsbIpSourceRejected(ILogger logger, string remoteIp, long suppressed);
+
+    [LoggerMessage(EventId = 4069, Level = LogLevel.Warning, Message = "USB/IP connection from {RemoteIp} is outside the private address ranges; set allowedClientCidrs in hub.json to restrict sources (suppressed {Suppressed}).")]
+    public static partial void UsbIpSourceOutsidePrivateRanges(ILogger logger, string remoteIp, long suppressed);
+
     [LoggerMessage(EventId = 2020, Level = LogLevel.Information, Message = "Generated single-use 6-digit hub pairing code (TTL {Ttl}s, max {Max} attempts).")]
     public static partial void HubPairingCodeGenerated(ILogger logger, int ttl, int max);
 

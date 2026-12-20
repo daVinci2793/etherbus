@@ -292,6 +292,52 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
     }
 
     [Fact]
+    public async Task LinuxUsbIpHostListener_DropsSourcesOutsideAllowedClientCidrs()
+    {
+        var cfg = new HubConfiguration(
+            SchemaVersion: 1,
+            Role: NodeRole.Host,
+            BindAddresses: ["127.0.0.1"],
+            AllowedClientCidrs: ["192.0.2.0/24"]);
+        int devListCalls = 0;
+        var listener = new LinuxUsbIpHostListener(
+            NullLogger<LinuxUsbIpHostListener>.Instance,
+            cfg,
+            () =>
+            {
+                Interlocked.Increment(ref devListCalls);
+                return [];
+            },
+            (_, _, _, _) => Task.FromResult(new UsbIpImportOutcome(Result<UsbIpDeviceWireDescriptor>.Fail("NONE", "none"))),
+            port: 0);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var runTask = listener.RunAsync(cts.Token);
+        await WaitUntilAsync(() => listener.BoundPort > 0, cts.Token);
+
+        using var rejected = new TcpClient();
+        await rejected.ConnectAsync("127.0.0.1", listener.BoundPort, cts.Token);
+        byte[] devListRequest = [0x01, 0x11, 0x80, 0x05, 0, 0, 0, 0];
+        await rejected.GetStream().WriteAsync(devListRequest, cts.Token);
+        byte[] buf = new byte[8];
+        int read;
+        try
+        {
+            read = await rejected.GetStream().ReadAsync(buf, cts.Token);
+        }
+        catch (IOException)
+        {
+            read = 0; // an immediate close with unread request bytes surfaces as a reset
+        }
+
+        Assert.Equal(0, read);
+        Assert.Equal(0, Volatile.Read(ref devListCalls));
+
+        cts.Cancel();
+        await Task.WhenAny(runTask, Task.Delay(1000));
+    }
+
+    [Fact]
     public async Task HubControlPlaneServer_EnforcesConcurrentClientCap()
     {
         string hubStateDir = Path.Combine(_tempDir, "cap-hub-state");
@@ -346,6 +392,31 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
 
         // Verify UDP discovery probe wire contract matches Android ControlPlaneServer.PROBE_MESSAGE.
         Assert.Equal("USBANYWHERE_DISCOVERY_PROBE", LanHostDiscovery.ProbeMessage);
+    }
+
+    [Fact]
+    public void HubIdentityStore_ExposesPeersStateErrorAndKeepsPeerWhenRevokeCannotPersist()
+    {
+        string corruptDir = Path.Combine(_tempDir, "peers-state-error");
+        Directory.CreateDirectory(corruptDir);
+        File.WriteAllText(Path.Combine(corruptDir, "hub-peers.json"), "{broken-json");
+        using var corrupt = new HubIdentityStore(corruptDir, NullLogger<HubIdentityStore>.Instance);
+        Assert.NotNull(corrupt.PeersStateError);
+
+        string dir = Path.Combine(_tempDir, "revoke-persist-first");
+        using var store = new HubIdentityStore(dir, NullLogger<HubIdentityStore>.Instance);
+        Assert.Null(store.PeersStateError);
+        var (client, token) = store.TryEnrollClient("test-pc").Value;
+        string peersPath = Path.Combine(dir, "hub-peers.json");
+        File.Delete(peersPath);
+        Directory.CreateDirectory(peersPath);
+
+        var revoked = store.TryRevokeClient(client.ClientId);
+
+        Assert.False(revoked.IsSuccess);
+        Assert.Equal("PEERS_PERSIST_FAILED", revoked.ErrorCode);
+        Assert.True(store.IsClientAuthorized(client.ClientId));
+        Assert.NotNull(store.AuthenticateToken(token));
     }
 
     [Fact]
@@ -407,6 +478,30 @@ public sealed class HubEndToEndClientAndIpcTests : IDisposable
             Assert.NotNull(pubOnlyStore.HealthError);
             Assert.Equal(pubOnlyPfx, File.ReadAllBytes(pubOnlyCertPath));
         }
+    }
+
+    [Fact]
+    public void HubIdentityStore_SaveOwnedBusIds_SkipsUnchangedSetsAndRewritesChangedOnes()
+    {
+        string stateDir = Path.Combine(_tempDir, "owned-busids-write-skip");
+        Directory.CreateDirectory(stateDir);
+        string ownedPath = Path.Combine(stateDir, "hub-owned-busids.json");
+        using var identity = new HubIdentityStore(stateDir);
+
+        identity.SaveOwnedBusIds(["1-1.4", "1-1.3"]);
+        var sentinel = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(ownedPath, sentinel);
+
+        identity.SaveOwnedBusIds(["1-1.3", "1-1.4"]);
+        Assert.Equal(sentinel, File.GetLastWriteTimeUtc(ownedPath));
+
+        identity.SaveOwnedBusIds(["1-1.3"]);
+        Assert.NotEqual(sentinel, File.GetLastWriteTimeUtc(ownedPath));
+        Assert.Equal(["1-1.3"], identity.LoadOwnedBusIds());
+
+        File.Delete(ownedPath);
+        identity.SaveOwnedBusIds(["1-1.3"]);
+        Assert.True(File.Exists(ownedPath));
     }
 
     [Fact]

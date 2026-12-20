@@ -32,7 +32,10 @@ ReadWritePaths=/var/lib/etherbus /run/etherbus /run/vhci_hcd
 NoNewPrivileges=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
 LockPersonality=true
+ProtectHostname=true
 ProtectControlGroups=true
 ProtectKernelLogs=true
 

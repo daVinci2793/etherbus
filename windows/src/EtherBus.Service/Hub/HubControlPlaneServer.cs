@@ -63,9 +63,36 @@ public sealed class HubControlPlaneServer(
     private readonly Func<RemoteHostMetricsSummary>? _getMetricsSummary = getMetricsSummary;
     private readonly IGamepadLeaseCoordinator? _gamepadLeaseCoordinator = gamepadLeaseCoordinator;
     private readonly LogRateLimiter _capLogLimiter = new();
+    private readonly LogRateLimiter _sourceLogLimiter = new();
+    private readonly PeerSourceRules _sourceRules = PeerSourceRules.FromConfig(config.AllowedClientCidrs);
     private HubPairingCode? _activePairingCode;
 
     public int BoundPort { get; private set; }
+
+    private bool AdmitSource(TcpClient client)
+    {
+        var remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
+        var verdict = _sourceRules.Evaluate(remote);
+        if (verdict == PeerSourceVerdict.Allowed)
+        {
+            return true;
+        }
+
+        if (_sourceLogLimiter.TryAcquire(verdict.ToString(), GetMonotonicMs(), out long suppressed))
+        {
+            string remoteText = remote?.ToString() ?? "unknown";
+            if (verdict == PeerSourceVerdict.Denied)
+            {
+                EtherBusLog.HubControlSourceRejected(_logger, remoteText, suppressed);
+            }
+            else
+            {
+                EtherBusLog.HubControlSourceOutsidePrivateRanges(_logger, remoteText, suppressed);
+            }
+        }
+
+        return verdict != PeerSourceVerdict.Denied;
+    }
 
     public Result<(string SixDigitCode, string ServerFingerprint, int TtlSeconds)> CreatePairingCode(
         int ttlSeconds = HubPairingCode.DefaultTtlSeconds)
@@ -155,6 +182,12 @@ public sealed class HubControlPlaneServer(
             try
             {
                 client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                if (!AdmitSource(client))
+                {
+                    client.Dispose();
+                    continue;
+                }
+
                 if (!clientPermits.Wait(0))
                 {
                     string remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";
@@ -287,6 +320,15 @@ public sealed class HubControlPlaneServer(
             authenticatedClient = _identityStore.AuthenticateToken(token);
             if (authenticatedClient is null)
             {
+                if (_identityStore.PeersStateError is not null)
+                {
+                    // A damaged peers file is a host fault. UNAUTHORIZED would make clients discard a valid token.
+                    _telemetry?.RecordControlTlsRequest("inbound", "error");
+                    span?.SetTag("etherbus.outcome", "error");
+                    span?.SetStatus(ActivityStatusCode.Error, "HUB_STATE_ERROR");
+                    return JsonSerializer.Serialize(new { status = "HUB_STATE_ERROR", message = "Hub pairing state is unavailable." });
+                }
+
                 _telemetry?.RecordControlTlsRequest("inbound", "unauthorized");
                 span?.SetTag("etherbus.outcome", "unauthorized");
                 span?.SetStatus(ActivityStatusCode.Error, "UNAUTHORIZED");

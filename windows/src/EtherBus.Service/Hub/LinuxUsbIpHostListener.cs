@@ -43,8 +43,36 @@ public sealed class LinuxUsbIpHostListener(
     private readonly int _maxConcurrentClients = Math.Max(1, maxConcurrentClients);
     private readonly EtherBusTelemetry? _telemetry = telemetry;
     private readonly LogRateLimiter _capLogLimiter = new();
+    private readonly LogRateLimiter _sourceLogLimiter = new();
+    private readonly PeerSourceRules _sourceRules = PeerSourceRules.FromConfig(config.AllowedClientCidrs);
 
     public int BoundPort { get; private set; }
+
+    private bool AdmitSource(Socket client)
+    {
+        var remote = (client.RemoteEndPoint as IPEndPoint)?.Address;
+        var verdict = _sourceRules.Evaluate(remote);
+        if (verdict == PeerSourceVerdict.Allowed)
+        {
+            return true;
+        }
+
+        long nowMs = Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency;
+        if (_sourceLogLimiter.TryAcquire(verdict.ToString(), nowMs, out long suppressed))
+        {
+            string remoteText = remote?.ToString() ?? "unknown";
+            if (verdict == PeerSourceVerdict.Denied)
+            {
+                EtherBusLog.UsbIpSourceRejected(_logger, remoteText, suppressed);
+            }
+            else
+            {
+                EtherBusLog.UsbIpSourceOutsidePrivateRanges(_logger, remoteText, suppressed);
+            }
+        }
+
+        return verdict != PeerSourceVerdict.Denied;
+    }
 
     public async Task RunAsync(CancellationToken ct)
     {
@@ -115,6 +143,12 @@ public sealed class LinuxUsbIpHostListener(
             try
             {
                 client = await listener.AcceptAsync(ct).ConfigureAwait(false);
+                if (!AdmitSource(client))
+                {
+                    client.Dispose();
+                    continue;
+                }
+
                 if (!clientPermits.Wait(0))
                 {
                     string remoteIp = (client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "unknown";

@@ -293,6 +293,14 @@ class UsbIpServerService : Service() {
 
                 while (isActive && !socket.isClosed) {
                     val clientSocket: Socket = socket.accept()
+                    if (!ControlPlaneServer.isTrustedControlPeer(clientSocket.inetAddress)) {
+                        // USB/IP has no authentication layer; surface unexpected routable sources
+                        // so users can tighten the network boundary (firewall or VPN).
+                        Log.w(
+                            TAG,
+                            "USB/IP client ${clientSocket.inetAddress} is outside private address ranges",
+                        )
+                    }
                     if (!resources.add(clientSocket)) break
                     synchronized(this@UsbIpServerService) {
                         if (runResources !== resources || !usbIpClientPermits.tryAcquire()) {
