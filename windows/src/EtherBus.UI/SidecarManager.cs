@@ -12,6 +12,13 @@ internal sealed class SidecarManager(EtherBusIpcClient ipc, Action<string> repor
     private Process? _ownedSidecar;
     private EventWaitHandle? _sidecarShutdown;
 
+    public void BindOwnedSidecar() =>
+        _ipc.OwnedSidecarPid = () =>
+        {
+            try { return _ownedSidecar is { HasExited: false } p ? (uint)p.Id : null; }
+            catch (InvalidOperationException) { return null; }
+        };
+
     public async Task<Result<ServiceHealth>> EnsureConnectedAsync(CancellationToken ct)
     {
         var health = await _ipc.GetHealthAsync(ct);

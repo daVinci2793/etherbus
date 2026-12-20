@@ -156,7 +156,15 @@ internal static class ControlCommandLine
             if (OperatingSystem.IsWindows())
             {
                 var pipe = new NamedPipeClientStream(".", IpcConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
-                try { await pipe.ConnectAsync(deadline.Token); }
+                try
+                {
+                    await pipe.ConnectAsync(deadline.Token);
+                    if (WindowsPipeServerVerifier.Verify(pipe.SafePipeHandle, null) != PipeServerVerdict.Trusted)
+                    {
+                        pipe.Dispose();
+                        return Result<T>.Fail("PIPE_SERVER_UNTRUSTED", "The EtherBus pipe is served by an unrecognized process. The request was not sent.");
+                    }
+                }
                 catch { pipe.Dispose(); throw; }
                 stream = pipe;
             }

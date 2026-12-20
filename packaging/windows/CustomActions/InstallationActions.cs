@@ -76,6 +76,8 @@ public static class InstallationActions
             }
             Check(PInvoke.QueryServiceConfig2W(service, SERVICE_CONFIG.SERVICE_CONFIG_DELAYED_AUTO_START_INFO, buffer, 8192, out _));
             snapshot.Delayed = ((SERVICE_DELAYED_AUTO_START_INFO*)buffer)->fDelayedAutostart;
+            Check(PInvoke.QueryServiceConfig2W(service, SERVICE_CONFIG.SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, buffer, 8192, out _));
+            snapshot.RequiredPrivileges = ReadMultiSz(((SERVICE_REQUIRED_PRIVILEGES_INFOW*)buffer)->pmszRequiredPrivileges);
             using var output = new MemoryStream();
             new DataContractJsonSerializer(typeof(ServiceSnapshot)).WriteObject(output, snapshot);
             session["RollbackServiceConfiguration"] = new CustomActionData
@@ -140,7 +142,13 @@ public static class InstallationActions
                 };
                 Check(PInvoke.ChangeServiceConfig2W(service, SERVICE_CONFIG.SERVICE_CONFIG_FAILURE_ACTIONS, &recovery));
             }
-            controller.Refresh();
+
+            // An empty multi-string restores the unrestricted default of installs that predate required privileges.
+            fixed (char* privileges = string.IsNullOrEmpty(snapshot.RequiredPrivileges) ? "\0" : snapshot.RequiredPrivileges)
+            {
+                var required = new SERVICE_REQUIRED_PRIVILEGES_INFOW { pmszRequiredPrivileges = privileges };
+                Check(PInvoke.ChangeServiceConfig2W(service, SERVICE_CONFIG.SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &required));
+            }
             if (snapshot.WasRunning && controller.Status != ServiceControllerStatus.Running)
             {
                 if (controller.Status == ServiceControllerStatus.StopPending)
@@ -503,6 +511,22 @@ public static class InstallationActions
         return ActionResult.Success;
     }
 
+    private static unsafe string ReadMultiSz(char* value)
+    {
+        if (value == null || *value == '\0')
+        {
+            return string.Empty;
+        }
+
+        int length = 0;
+        while (value[length] != '\0' || value[length + 1] != '\0')
+        {
+            length++;
+        }
+
+        return new string(value, 0, length + 2);
+    }
+
     private static void Check(BOOL success)
     {
         if (!success)
@@ -528,5 +552,6 @@ public static class InstallationActions
         [DataMember] public uint[] Actions { get; set; }
         [DataMember] public string Command { get; set; }
         [DataMember] public string RebootMessage { get; set; }
+        [DataMember] public string RequiredPrivileges { get; set; }
     }
 }

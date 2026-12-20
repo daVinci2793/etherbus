@@ -67,35 +67,8 @@ internal static class WindowsInstallation
 
     internal static void SecureMachineStateDirectory(string dataDirectory)
     {
-        if (File.Exists(dataDirectory))
-        {
-            throw new IOException($"Machine state path must be a directory: '{dataDirectory}'.");
-        }
-
-        if (Directory.Exists(dataDirectory))
-        {
-            var existingInfo = new DirectoryInfo(dataDirectory);
-            if ((existingInfo.Attributes & FileAttributes.ReparsePoint) != 0 || existingInfo.LinkTarget is not null)
-            {
-                throw new IOException($"Machine state directory must not be a reparse point: '{dataDirectory}'.");
-            }
-        }
-        else
-        {
-            Directory.CreateDirectory(dataDirectory);
-        }
-
+        ProtectedDirectory.Secure(dataDirectory, WindowsInstallationPolicy.ProtectedDataDirectorySddl);
         var directoryInfo = new DirectoryInfo(dataDirectory);
-        if ((directoryInfo.Attributes & FileAttributes.ReparsePoint) != 0 || directoryInfo.LinkTarget is not null)
-        {
-            throw new IOException($"Machine state directory must not be a reparse point: '{dataDirectory}'.");
-        }
-
-        var directorySecurity = new DirectorySecurity();
-        directorySecurity.SetSecurityDescriptorSddlForm(
-            WindowsInstallationPolicy.ProtectedDataDirectorySddl,
-            AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access);
-        directoryInfo.SetAccessControl(directorySecurity);
 
         foreach (var entry in directoryInfo.EnumerateFileSystemInfos())
         {
@@ -213,6 +186,12 @@ internal static class WindowsInstallation
                 {
                     var info = new SERVICE_DESCRIPTIONW { lpDescription = description };
                     Check(PInvoke.ChangeServiceConfig2W(service, SERVICE_CONFIG.SERVICE_CONFIG_DESCRIPTION, &info));
+                }
+
+                fixed (char* privileges = ServicePrivilegePolicy.ToMultiSz(ServicePrivilegePolicy.RequiredPrivileges))
+                {
+                    var required = new SERVICE_REQUIRED_PRIVILEGES_INFOW { pmszRequiredPrivileges = privileges };
+                    Check(PInvoke.ChangeServiceConfig2W(service, SERVICE_CONFIG.SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, &required));
                 }
             }
             catch

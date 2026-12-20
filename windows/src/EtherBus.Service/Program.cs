@@ -237,6 +237,19 @@ else if (telemetryConfigResult.Warnings.Count > 0)
 }
 
 string runMode = isEphemeral ? "ephemeral" : isConsole ? "console" : runningAsWindowsService ? "windows-service" : "daemon";
+if (runningAsWindowsService && OperatingSystem.IsWindowsVersionAtLeast(6))
+{
+    var privilegeLogger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("EtherBus.Service.Startup");
+    if (ServicePrivilegeReport.TryRead(out var tokenPrivileges, out int privilegeError))
+    {
+        string joinedPrivileges = string.Join(", ", tokenPrivileges);
+        EtherBusLog.ServicePrivileges(privilegeLogger, joinedPrivileges);
+    }
+    else
+    {
+        EtherBusLog.ServicePrivilegesUnavailable(privilegeLogger, privilegeError);
+    }
+}
 var lifetime = host.Services.GetRequiredService<IHostApplicationLifetime>();
 lifetime.ApplicationStarted.Register(() => EtherBusEventSource.Log.ServiceLifecycle("started", runMode));
 lifetime.ApplicationStopping.Register(() => EtherBusEventSource.Log.ServiceLifecycle("stopping", runMode));
@@ -254,6 +267,12 @@ static async Task<int> RunHealthCheckAsync()
         {
             var pipe = new NamedPipeClientStream(".", IpcConstants.PipeName, PipeDirection.InOut, PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
             await pipe.ConnectAsync(cts.Token);
+            if (WindowsPipeServerVerifier.Verify(pipe.SafePipeHandle, null) != PipeServerVerdict.Trusted)
+            {
+                pipe.Dispose();
+                Console.Error.WriteLine("Health check failed: PIPE_SERVER_UNTRUSTED");
+                return 1;
+            }
             stream = pipe;
         }
         else if (OperatingSystem.IsLinux())

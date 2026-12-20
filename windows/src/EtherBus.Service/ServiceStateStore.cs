@@ -30,7 +30,7 @@ public sealed class ServiceStateStore
                 LinuxStateStorage.ResolveLegacyDirectory(UnixIpcEndpoint.GetEffectiveUid() == 0),
                 Path.GetDirectoryName(_statePath)!);
         }
-        if (explicitPath is null && OperatingSystem.IsWindows() &&
+        if (explicitPath is null && OperatingSystem.IsWindowsVersionAtLeast(6) &&
             Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService())
         {
             EnsureMachineStateDirectorySecurity(Path.GetDirectoryName(_statePath)!);
@@ -69,23 +69,9 @@ public sealed class ServiceStateStore
         return Path.Combine(baseDir, "EtherBus", "state.json");
     }
 
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static void EnsureMachineStateDirectorySecurity(string directoryPath)
-    {
-        Directory.CreateDirectory(directoryPath);
-
-        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var administratorsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        var security = new DirectorySecurity();
-        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        security.SetOwner(systemSid);
-        security.AddAccessRule(new FileSystemAccessRule(
-            systemSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-        security.AddAccessRule(new FileSystemAccessRule(
-            administratorsSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-        new DirectoryInfo(directoryPath).SetAccessControl(security);
-    }
+    [System.Runtime.Versioning.SupportedOSPlatform("windows6.0")]
+    private static void EnsureMachineStateDirectorySecurity(string directoryPath) =>
+        ProtectedDirectory.Secure(directoryPath, WindowsInstallationPolicy.ProtectedDataDirectorySddl);
 
     public Result<PersistedServiceState> Load()
     {
