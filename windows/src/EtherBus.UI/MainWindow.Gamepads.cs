@@ -415,6 +415,7 @@ public partial class MainWindow
                 ToolTip = $"Move Player {slotNumber} up to Player {slotNumber - 1}"
             };
             btnUp.Click += (_, _) => MoveEditableSlot(slotNumber, -1);
+            System.Windows.Automation.AutomationProperties.SetName(btnUp, $"Move Player {slotNumber} up");
             hdrRight.Children.Add(btnUp);
 
             var btnDown = new Wpf.Ui.Controls.Button
@@ -430,6 +431,7 @@ public partial class MainWindow
                 ToolTip = $"Move Player {slotNumber} down to Player {slotNumber + 1}"
             };
             btnDown.Click += (_, _) => MoveEditableSlot(slotNumber, +1);
+            System.Windows.Automation.AutomationProperties.SetName(btnDown, $"Move Player {slotNumber} down");
             hdrRight.Children.Add(btnDown);
 
             var btnRemove = new Wpf.Ui.Controls.Button
@@ -445,6 +447,7 @@ public partial class MainWindow
                 ToolTip = $"Remove Player {slotNumber} slot"
             };
             btnRemove.Click += (_, _) => RemoveEditableSlot(slotNumber);
+            System.Windows.Automation.AutomationProperties.SetName(btnRemove, $"Remove Player {slotNumber} slot");
             hdrRight.Children.Add(btnRemove);
 
             Grid.SetColumn(hdrRight, 1);
@@ -465,6 +468,7 @@ public partial class MainWindow
                 VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = "Friendly label shown in EtherBus and Linux uinput. Windows XInput games identify Xbox 360 slots as standard Xbox 360 Controllers."
             };
+            System.Windows.Automation.AutomationProperties.SetName(lblBox, $"Player {slotNumber} display label");
             lblBox.TextChanged += (_, _) =>
             {
                 _editableSlots[idx] = _editableSlots[idx] with { Label = lblBox.Text };
@@ -483,6 +487,7 @@ public partial class MainWindow
                 VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = "Select a discovered or favorited controller, or type a custom VID:PID (e.g. 2dc8:310b)"
             };
+            System.Windows.Automation.AutomationProperties.SetName(hwCombo, $"Player {slotNumber} assigned controller");
             hwCombo.Items.Add(new ComboBoxItem { Content = "(Unassigned)", Tag = null });
             foreach (var option in knownControllers)
             {
@@ -540,6 +545,7 @@ public partial class MainWindow
                 VerticalContentAlignment = VerticalAlignment.Center,
                 ToolTip = profileInfo.CapabilitySummary
             };
+            System.Windows.Automation.AutomationProperties.SetName(profBox, $"Player {slotNumber} emulated profile");
             foreach (var p in Enum.GetValues<VirtualGamepadProfile>())
             {
                 var info = GamepadSlotEditor.DescribeProfile(p, _gamepadBackendSupportsRumble);

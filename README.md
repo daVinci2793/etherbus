@@ -225,7 +225,7 @@ docker compose -f docker/observability/docker-compose.lgtm.yml up -d
 
 - **`EtherBus.Core` (.NET 10) & `android:core` (Kotlin JVM)**: Protocol codecs, USB descriptor parsing, lease state, and config validation, tested with xUnit and JUnit.
 - **`EtherBus.Service`**: Background daemon (Windows Session 0 Service, Linux `systemd`, or portable sidecar) managing USB/IP, virtual gamepad slots, TLS `3246` control, and local IPC.
-- **`EtherBus.UI`**: Windows 11 Fluent WPF desktop client (`asInvoker`).
+- **`EtherBus.UI`**: Windows 11 Fluent WPF desktop client (`asInvoker`, PerMonitorV2 DPI awareness). Interactive controls expose UI Automation names for screen readers.
 - **Android TV App**: Kotlin + Jetpack Compose TV UI paired with a native C `usbfs` JNI bridge (`usbfs_bridge.c`) and direct `UsbManager` XInput streamer.
 
 Further reading: [Architecture](docs/ARCHITECTURE.md) · [Control pairing](docs/CONTROL-PAIRING.md) · [Security model](docs/SECURITY-MODEL.md) · [Linux operation](docs/LINUX.md) · [Packaging](docs/PACKAGING.md)

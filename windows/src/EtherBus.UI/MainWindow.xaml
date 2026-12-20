@@ -105,7 +105,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Host IP" VerticalAlignment="Center" Margin="0,0,10,0" FontSize="13" Foreground="{DynamicResource FgSecondary}"/>
-                                    <TextBox Grid.Column="1" x:Name="txtHostIp" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
+                                    <TextBox Grid.Column="1" x:Name="txtHostIp" AutomationProperties.Name="Host IP or hostname" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0" KeyDown="TxtHostIp_KeyDown"
                                              ToolTip="IP address or hostname of a remote EtherBus / USB/IP server"/>
                                     <StackPanel Grid.Column="2" Orientation="Horizontal">
                                         <ui:Button x:Name="btnScanLan" Appearance="Primary" Icon="{ui:SymbolIcon Search24}" Content="Scan LAN" Height="34" Margin="0,0,8,0" Click="BtnScanLan_Click"
@@ -193,7 +193,7 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Diagnostics" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                                     <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <ComboBox x:Name="cboDiagnosticsRefresh" Height="34" MinWidth="166" SelectedIndex="0" Margin="0,2,8,2"
+                                        <ComboBox x:Name="cboDiagnosticsRefresh" AutomationProperties.Name="Diagnostics auto-refresh mode" Height="34" MinWidth="166" SelectedIndex="0" Margin="0,2,8,2"
                                                   SelectionChanged="CboDiagnosticsRefresh_SelectionChanged"
                                                   ToolTip="Choose manual refresh, 3s polling with 15-minute auto-pause, or continuous 3s polling (pauses automatically when Windows locks; unreachable hosts back off exponentially up to 60s)">
                                             <ComboBoxItem Content="Auto-refresh: Off"/>
@@ -241,7 +241,7 @@
                                         <TextBlock Text="Attach starred devices automatically according to their policy" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <ui:ToggleSwitch x:Name="tglAutoConnect" Click="SettingToggle_Click"/>
+                                <ui:ToggleSwitch x:Name="tglAutoConnect" AutomationProperties.Name="Auto-connect favorites" Click="SettingToggle_Click"/>
                             </ui:CardControl>
 
                             <ui:CardControl Icon="{ui:SymbolIcon Games24}" Margin="0,0,0,8">
@@ -251,7 +251,7 @@
                                         <TextBlock Text="Attach stream-only devices when a Moonlight/Sunshine session starts" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <ui:ToggleSwitch x:Name="tglSunshineHandoff" Click="SettingToggle_Click"/>
+                                <ui:ToggleSwitch x:Name="tglSunshineHandoff" AutomationProperties.Name="Sunshine stream handoff" Click="SettingToggle_Click"/>
                             </ui:CardControl>
 
                             <ui:CardControl Icon="{ui:SymbolIcon WeatherMoon24}" Margin="0,0,0,8">
@@ -261,7 +261,7 @@
                                         <TextBlock Text="Best effort: Windows can suspend before detach finishes. Live ports are reconciled after resume." FontSize="12" Foreground="{DynamicResource FgSecondary}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <ui:ToggleSwitch x:Name="tglAutoDetachSleep" Click="SettingToggle_Click"/>
+                                <ui:ToggleSwitch x:Name="tglAutoDetachSleep" AutomationProperties.Name="Try to detach on system sleep" Click="SettingToggle_Click"/>
                             </ui:CardControl>
 
                             <ui:CardControl Icon="{ui:SymbolIcon Search24}" Margin="0,0,0,16">
@@ -271,7 +271,7 @@
                                         <TextBlock Text="Discover remote USB/IP hosts automatically when EtherBus starts" FontSize="12" Foreground="{DynamicResource FgSecondary}"/>
                                     </StackPanel>
                                 </ui:CardControl.Header>
-                                <ui:ToggleSwitch x:Name="tglAutoScan" Click="SettingToggle_Click"/>
+                                <ui:ToggleSwitch x:Name="tglAutoScan" AutomationProperties.Name="Scan LAN on startup" Click="SettingToggle_Click"/>
                             </ui:CardControl>
 
                             <TextBlock Text="CONTROL PAIRING" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource FgSecondary}" Margin="2,0,0,6"/>
@@ -282,7 +282,7 @@
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <ui:TextBox Grid.Column="0" x:Name="txtPairHostAddress" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0"
+                                        <ui:TextBox Grid.Column="0" x:Name="txtPairHostAddress" AutomationProperties.Name="Host to pair" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0"
                                                     PlaceholderText="Host IP or hostname (e.g. 192.168.1.50)" KeyDown="TxtPairHostAddress_KeyDown"
                                                     ToolTip="Enter an Android host IP or hostname to pair for encrypted control"/>
                                         <ui:Button Grid.Column="1" x:Name="btnSettingsPairHost" Appearance="Primary" Icon="{ui:SymbolIcon LockClosed24}" Content="Pair Host" Height="34" Click="BtnSettingsPairHost_Click"
@@ -302,11 +302,11 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,10,0">
                                         <TextBlock Text="Default Host IP" FontSize="12" Foreground="{DynamicResource FgSecondary}" Margin="0,0,0,4"/>
-                                        <TextBox x:Name="txtDefaultHostIp" Height="34" VerticalContentAlignment="Center"/>
+                                        <TextBox x:Name="txtDefaultHostIp" AutomationProperties.Name="Default Host IP" Height="34" VerticalContentAlignment="Center"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Margin="0,0,10,0">
                                         <TextBlock Text="Sunshine Port" FontSize="12" Foreground="{DynamicResource FgSecondary}" Margin="0,0,0,4"/>
-                                        <TextBox x:Name="txtSunshinePort" Height="34" VerticalContentAlignment="Center"/>
+                                        <TextBox x:Name="txtSunshinePort" AutomationProperties.Name="Sunshine Port" Height="34" VerticalContentAlignment="Center"/>
                                     </StackPanel>
                                     <ui:Button Grid.Column="2" x:Name="btnSaveHostSettings" Appearance="Primary" Content="Save" Height="34" VerticalAlignment="Bottom" Click="BtnSaveHostSettings_Click"/>
                                 </Grid>

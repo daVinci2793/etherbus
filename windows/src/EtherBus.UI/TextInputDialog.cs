@@ -113,6 +113,7 @@ internal sealed class TextInputDialog : FluentWindow
             VerticalContentAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 0, checkboxText is null ? 18 : 10)
         };
+        System.Windows.Automation.AutomationProperties.SetName(_input, title);
         _input.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter)
