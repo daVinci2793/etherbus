@@ -46,6 +46,30 @@ class AndroidUpdateCheckerTest {
     }
 
     @Test
+    fun apkAssetNamesCannotEscapeTheUpdatesDirectory() {
+        val tmpDir = Files.createTempDirectory("usbany_upd_test").toFile()
+        try {
+            assertTrue(AndroidUpdateChecker.isSafeApkFileName("USBAnywhere-v3.5.0-universal.apk"))
+            for (bad in
+                listOf(
+                    "../evil.apk",
+                    "..\\evil.apk",
+                    "a/b.apk",
+                    ".hidden.apk",
+                    "app.apk.exe",
+                    "",
+                )) {
+                assertFalse(bad, AndroidUpdateChecker.isSafeApkFileName(bad))
+                assertEquals(null, AndroidUpdateChecker.resolveApkTarget(tmpDir, bad))
+            }
+            val resolved = AndroidUpdateChecker.resolveApkTarget(tmpDir, "app.apk")
+            assertEquals(tmpDir.canonicalFile, resolved?.canonicalFile?.parentFile)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun extractAndVerifySha256DeletesTamperedFile() {
         val tmpDir = Files.createTempDirectory("usbany_upd_test").toFile()
         try {

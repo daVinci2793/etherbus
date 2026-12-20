@@ -35,6 +35,36 @@ object AndroidUpdateChecker {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val USER_AGENT = "EtherBus-Android-Updater/1.1"
+    private const val MAX_APK_BYTES = 256L * 1024 * 1024
+    private const val MAX_CHECKSUM_BYTES = 64 * 1024
+    private val SAFE_APK_NAME = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.apk$")
+
+    fun isSafeApkFileName(name: String?): Boolean = name != null && SAFE_APK_NAME.matches(name)
+
+    /**
+     * Resolves [apkName] inside [directory], or null when the result would leave that directory.
+     */
+    fun resolveApkTarget(directory: File, apkName: String): File? {
+        if (!isSafeApkFileName(apkName)) return null
+        val target = File(directory, apkName)
+        val root = directory.canonicalFile
+        return if (target.canonicalFile.parentFile == root) target else null
+    }
+
+    private fun readBoundedText(connection: HttpURLConnection, limit: Int): String {
+        connection.inputStream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                if (out.size() + read > limit)
+                    throw SecurityException("Checksum asset exceeds $limit bytes")
+                out.write(buf, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+    }
 
     fun isAllowedDownloadUrl(url: String?): Boolean {
         if (url.isNullOrBlank()) return false
@@ -102,6 +132,7 @@ object AndroidUpdateChecker {
                     ?.get(1) ?: fallbackName
 
             if (nearbyName.endsWith(".apk", ignoreCase = true)) {
+                if (!isSafeApkFileName(nearbyName)) continue
                 val isPreferred =
                     nearbyName.contains("universal", ignoreCase = true) ||
                         nearbyName.contains("release", ignoreCase = true) ||
@@ -225,7 +256,9 @@ object AndroidUpdateChecker {
         }
 
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        val targetApk = File(updatesDir, apkName)
+        val targetApk =
+            resolveApkTarget(updatesDir, apkName)
+                ?: return Result.failure(SecurityException("Unsafe release asset name"))
         return try {
             val sumConn =
                 (URL(checksumUrl).openConnection() as HttpURLConnection).apply {
@@ -233,7 +266,7 @@ object AndroidUpdateChecker {
                     readTimeout = READ_TIMEOUT_MS
                     setRequestProperty("User-Agent", USER_AGENT)
                 }
-            val sumText = sumConn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val sumText = readBoundedText(sumConn, MAX_CHECKSUM_BYTES)
             val expectedHash =
                 extractExpectedSha256(sumText, apkName)
                     ?: return Result.failure(
@@ -246,6 +279,11 @@ object AndroidUpdateChecker {
                     readTimeout = READ_TIMEOUT_MS
                     setRequestProperty("User-Agent", USER_AGENT)
                 }
+            if (apkConn.contentLengthLong > MAX_APK_BYTES) {
+                return Result.failure(
+                    SecurityException("Release asset exceeds $MAX_APK_BYTES bytes"),
+                )
+            }
             val total = apkConn.contentLengthLong.coerceAtLeast(1L)
             var downloaded = 0L
             apkConn.inputStream.use { input ->
@@ -254,8 +292,11 @@ object AndroidUpdateChecker {
                     while (true) {
                         val read = input.read(buf)
                         if (read <= 0) break
-                        out.write(buf, 0, read)
                         downloaded += read
+                        if (downloaded > MAX_APK_BYTES) {
+                            throw SecurityException("Release asset exceeds $MAX_APK_BYTES bytes")
+                        }
+                        out.write(buf, 0, read)
                         onProgress(((downloaded * 100) / total).toInt().coerceIn(0, 100))
                     }
                 }
