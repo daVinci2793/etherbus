@@ -179,4 +179,81 @@ public static class HubKernelStateEngine
         IReadOnlyCollection<string> kernelMatchBusIds,
         int maxBoundDevices) =>
         kernelMatchBusIds.Count < Math.Min(maxBoundDevices, HubConfiguration.KernelMaxBusIdLimit);
+
+    /// <summary>
+    /// Breaks the kernel `match_busid` table into who holds each slot. Retained entries are EtherBus-owned
+    /// bus IDs whose device is no longer present; the kernel keeps their slot until the module reloads.
+    /// External entries are never touched. A null <paramref name="kernelMatchBusIds"/> means the table could not be read.
+    /// </summary>
+    public static KernelCapacityReport ClassifyCapacity(
+        IReadOnlyCollection<string>? kernelMatchBusIds,
+        IReadOnlySet<string> etherBusOwnedBusIds,
+        IReadOnlySet<string> presentBusIds,
+        int maxBoundDevices)
+    {
+        int capacity = Math.Min(maxBoundDevices, HubConfiguration.KernelMaxBusIdLimit);
+        if (kernelMatchBusIds is null)
+        {
+            return new KernelCapacityReport(capacity, IsKnown: false, [], [], [], capacity);
+        }
+
+        var external = new List<string>();
+        var inUse = new List<string>();
+        var retained = new List<string>();
+        foreach (string raw in kernelMatchBusIds)
+        {
+            string busId = raw.Trim();
+            if (busId.Length == 0)
+            {
+                continue;
+            }
+
+            if (!etherBusOwnedBusIds.Contains(busId))
+            {
+                external.Add(busId);
+            }
+            else if (presentBusIds.Contains(busId))
+            {
+                inUse.Add(busId);
+            }
+            else
+            {
+                retained.Add(busId);
+            }
+        }
+
+        int used = external.Count + inUse.Count + retained.Count;
+        return new KernelCapacityReport(capacity, IsKnown: true, external, inUse, retained, Math.Max(0, capacity - used));
+    }
+}
+
+public sealed record KernelCapacityReport(
+    int Capacity,
+    bool IsKnown,
+    IReadOnlyList<string> External,
+    IReadOnlyList<string> EtherBusInUse,
+    IReadOnlyList<string> EtherBusRetained,
+    int Free)
+{
+    public bool IsExhausted => IsKnown && Free == 0;
+
+    /// <summary>Stable key so a repeating condition is reported once until the breakdown changes.</summary>
+    public string Signature =>
+        $"{IsKnown}:{Capacity}:{string.Join(',', External.Order(StringComparer.Ordinal))}|{string.Join(',', EtherBusInUse.Order(StringComparer.Ordinal))}|{string.Join(',', EtherBusRetained.Order(StringComparer.Ordinal))}";
+
+    public string Describe()
+    {
+        if (!IsKnown)
+        {
+            return "The kernel match_busid table could not be read; capacity is unknown.";
+        }
+
+        string recovery = EtherBusRetained.Count > 0
+            ? "Retained slots are released by reloading the module: stop the EtherBus service, run 'modprobe -r usbip-host && modprobe usbip-host', then start the service."
+            : External.Count > 0
+                ? "The remaining slots belong to other software; release them with that software or reload usbip-host while it is idle."
+                : "Unplug devices that are no longer needed.";
+        return $"Kernel match_busid slots: {Capacity - Free}/{Capacity} used " +
+            $"(EtherBus in use {EtherBusInUse.Count}, EtherBus retained {EtherBusRetained.Count}, external {External.Count}). {recovery}";
+    }
 }

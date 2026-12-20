@@ -30,6 +30,7 @@ RUN apt-get update -qq && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/etherbus-build-tools.log
 COPY packaging/debian/ ./packaging/debian/
+COPY THIRD-PARTY-NOTICES.md ./
 ARG ETHERBUS_TEST_RUN_ID=default
 RUN test -n "$ETHERBUS_TEST_RUN_ID" && \
     shellcheck packaging/debian/build-deb.sh packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm && \

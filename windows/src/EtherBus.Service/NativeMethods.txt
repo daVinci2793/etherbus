@@ -22,3 +22,16 @@ SERVICE_DESCRIPTIONW
 SETUP_DI_DEVICE_INSTALL_FLAGS
 SETUP_DI_DEVICE_CREATION_FLAGS
 MAX_CLASS_NAME_LEN
+CreateFile
+GetFileInformationByHandle
+SetSecurityInfo
+ConvertStringSecurityDescriptorToSecurityDescriptor
+GetSecurityDescriptorOwner
+GetSecurityDescriptorDacl
+LocalFree
+SERVICE_REQUIRED_PRIVILEGES_INFOW
+OpenProcessToken
+GetCurrentProcess
+GetTokenInformation
+LookupPrivilegeName
+LookupPrivilegeValue

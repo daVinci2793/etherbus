@@ -11,6 +11,42 @@ import org.junit.Test
 class AndroidUpdateCheckerTest {
 
     @Test
+    fun signersOverlapAcceptsIdenticalSigner() {
+        assertTrue(AndroidUpdateChecker.signersOverlap(listOf("aa11"), listOf("aa11")))
+    }
+
+    @Test
+    fun signersOverlapIgnoresCaseAndWhitespace() {
+        assertTrue(AndroidUpdateChecker.signersOverlap(listOf("AA11"), listOf(" aa11 ")))
+    }
+
+    @Test
+    fun signersOverlapRejectsDifferentSigner() {
+        assertFalse(AndroidUpdateChecker.signersOverlap(listOf("aa11"), listOf("bb22")))
+    }
+
+    @Test
+    fun signersOverlapAcceptsKeyRotationLineageOverlap() {
+        val installedHistory = listOf("old1", "new2")
+        val candidateHistory = listOf("new2", "newer3")
+        assertTrue(AndroidUpdateChecker.signersOverlap(installedHistory, candidateHistory))
+    }
+
+    @Test
+    fun signersOverlapHandlesMultipleSigners() {
+        assertTrue(AndroidUpdateChecker.signersOverlap(listOf("a", "b"), listOf("b", "c")))
+        assertFalse(AndroidUpdateChecker.signersOverlap(listOf("a", "b"), listOf("c", "d")))
+    }
+
+    @Test
+    fun signersOverlapRejectsEmptySets() {
+        assertFalse(AndroidUpdateChecker.signersOverlap(emptyList(), listOf("aa11")))
+        assertFalse(AndroidUpdateChecker.signersOverlap(listOf("aa11"), emptyList()))
+        assertFalse(AndroidUpdateChecker.signersOverlap(emptyList(), emptyList()))
+        assertFalse(AndroidUpdateChecker.signersOverlap(listOf(""), listOf("")))
+    }
+
+    @Test
     fun semverComparisonWorksCorrectly() {
         assertTrue(AndroidUpdateChecker.isNewerVersion("3.4.1", "v3.5.0"))
         assertTrue(AndroidUpdateChecker.isNewerVersion("3.9.9", "3.10.0"))
@@ -43,6 +79,30 @@ class AndroidUpdateCheckerTest {
         assertEquals("3.5.0", res.latestVersion)
         assertEquals("USBAnywhere-v3.5.0-universal.apk", res.apkName)
         assertNotNull(res.checksumUrl)
+    }
+
+    @Test
+    fun apkAssetNamesCannotEscapeTheUpdatesDirectory() {
+        val tmpDir = Files.createTempDirectory("usbany_upd_test").toFile()
+        try {
+            assertTrue(AndroidUpdateChecker.isSafeApkFileName("USBAnywhere-v3.5.0-universal.apk"))
+            for (bad in
+                listOf(
+                    "../evil.apk",
+                    "..\\evil.apk",
+                    "a/b.apk",
+                    ".hidden.apk",
+                    "app.apk.exe",
+                    "",
+                )) {
+                assertFalse(bad, AndroidUpdateChecker.isSafeApkFileName(bad))
+                assertEquals(null, AndroidUpdateChecker.resolveApkTarget(tmpDir, bad))
+            }
+            val resolved = AndroidUpdateChecker.resolveApkTarget(tmpDir, "app.apk")
+            assertEquals(tmpDir.canonicalFile, resolved?.canonicalFile?.parentFile)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 
     @Test

@@ -199,7 +199,7 @@ jobs:
             Copy-Item $src $out -Force
           }
           Copy-Item "windows\vendor\usbip-win2\drivers\*" "$out\drivers" -Force
-          Copy-Item "LICENSE", "windows\scripts\Install-EtherBus.ps1", "windows\scripts\Uninstall-EtherBus.ps1" $out -Force
+          Copy-Item "LICENSE", "THIRD-PARTY-NOTICES.md", "windows\scripts\Install-EtherBus.ps1", "windows\scripts\Uninstall-EtherBus.ps1" $out -Force
           Copy-Item ".tools\hidmaestro\HIDMaestro.Core.dll" $out -Force
 
           Get-ChildItem $out -Recurse -Filter "*.pdb" | Remove-Item -Force -ErrorAction SilentlyContinue

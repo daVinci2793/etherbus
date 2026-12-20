@@ -173,7 +173,8 @@ Only `usbip-win2`'s two user-mode C++ runtime binaries (`usbip.exe` and
 `libusbip.dll`) require the Visual C++ 2015-2022 Redistributable (x64),
 specifically `msvcp140_atomic_wait.dll` (`>= 14.40.0.0`). `EtherBus.Service.exe`,
 `EtherBus.UI.exe`, `usbip2_ude.sys`, and the bundled `HIDMaestro.Core.dll`
-(which installs its own self-signed UMDF2 driver on first virtual gamepad mount)
+(whose self-signed UMDF2 driver is installed by the elevated installer in the same
+`--install-driver` step as the USB/IP drivers)
 have zero user-mode VC++ runtime dependencies.
 
 Windows installation uses Microsoft's recommended central-deployment model:
@@ -203,10 +204,32 @@ References: [Restart Manager integration](https://learn.microsoft.com/windows/wi
 - **Builder**: `packaging/debian/build-deb.sh <version> <amd64|arm64> <publish-dir> <out-dir>`
 - **FHS & Merged-`/usr` Layout**:
   - `/usr/lib/etherbus/EtherBus.Service` (daemon binaries, PDBs stripped)
-  - `/usr/lib/systemd/system/etherbus.service` (hardened `systemd` unit running as `root` for kernel `usbip` and `/dev/uinput` access, sandboxed with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `RuntimeDirectory=etherbus`, `StateDirectory=etherbus`, `ConfigurationDirectory=etherbus`)
-  - `/usr/share/doc/etherbus-service/copyright` (DEP-5 machine-readable copyright crediting `EtherBus` & `USBAnywhere` under GPL-3.0+)
+  - `/usr/lib/systemd/system/etherbus.service` (`systemd` unit running as `root` for kernel `usbip` and `/dev/uinput` access, sandboxed with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, `RestrictSUIDSGID=true`, `RestrictNamespaces=true`, `ProtectHostname=true`, `RestrictAddressFamilies`, `RuntimeDirectory=etherbus`, `StateDirectory=etherbus`, `ConfigurationDirectory=etherbus`; review the remaining exposure with `systemd-analyze security etherbus.service`. `ProtectClock=` is not set because it implies a `DeviceAllow=` rule that would close the device policy around `/dev/uinput`)
+  - `/usr/share/doc/etherbus-service/copyright` (DEP-5 machine-readable copyright crediting `EtherBus` & `USBAnywhere` under GPL-3.0+, plus the bundled OpenTelemetry and Microsoft.Extensions assemblies)
+  - `/usr/share/doc/etherbus-service/THIRD-PARTY-NOTICES.md` (third-party license texts; the Windows packages install the same file next to `LICENSE`)
   - `/usr/share/doc/etherbus-service/changelog.Debian.gz`
 - **Maintainer Scripts**: POSIX `#!/bin/sh` with `set -e` (`postinst` enables only on fresh install and honors `policy-rc.d`; `prerm` stops cleanly; `postrm` relies solely on Essential packages and removes `/var/lib/etherbus` and `/etc/etherbus` only on `purge`).
+
+### systemd hardening results
+
+The unit adds `CapabilityBoundingSet=` (empty), `DevicePolicy=closed`, `DeviceAllow=/dev/uinput rw` and `DeviceAllow=char-input rw` on top of the existing sandbox. `systemd-analyze security etherbus` drops from 6.8 MEDIUM to 4.3 OK. The unit passes `systemd-analyze verify` on Debian 13. These lines were derived from the Linux code paths rather than guessed: every privileged operation (sysfs `usbip-host`/`vhci_hcd` writes, `/dev/uinput`, `/dev/input/event*`, state and socket files) relies on root ownership, not capabilities. `chown` to the service's own group works without `CAP_CHOWN`, and `NETLINK_KOBJECT_UEVENT` receive needs no `CAP_NET_ADMIN`.
+
+| Trial (drop-in on top of the packaged unit) | Pi Tier 0 | Pi `uinput` slot via IPC | Pi SIGKILL and restart recovery | Netlink monitor |
+| --- | --- | --- | --- | --- |
+| Control (no change) | 7/7 | pass | pass | active |
+| `CapabilityBoundingSet=` | 7/7 | pass | pass | active |
+| `DevicePolicy=closed` + `DeviceAllow` pair | 7/7 | pass | pass | active |
+| Both combined (adopted) | 7/7 | pass | pass | active |
+
+The adopted unit also passed the Linux VM loopback harness (`scripts/vm/Invoke-LinuxVmHarness.ps1 -Action Test`: real `usbip-host` bind, `vhci_hcd` attach, serial echo, SIGKILL orphan recovery, keepalive blackhole recovery, stale `match_busid` swap) and a `/dev/uinput` slot mount and removal through the service IPC with `CapEff=0` and no warnings in the journal. A negative control confirmed that the closed device policy denies other character devices while `/dev/urandom` still works. The unchanged unit passed the same loopback harness as the baseline.
+
+Things to know when changing this area:
+
+- Do not add `ProtectClock=`: it injects a `DeviceAllow=` rule that closes the device policy without admitting `/dev/uinput`, and `/dev/uinput` would be denied.
+- `DeviceAllow=/dev/uinput` is resolved when the service starts. Debian's static device node keeps it present even when the `uinput` module is unloaded, and the kernel autoloads the module on first open, so `modprobe uinput` after start still works (verified in the VM).
+- With no capabilities, root cannot override file permissions. Files under `/etc/etherbus` and `/var/lib/etherbus` must be owned by root (or be group `etherbus` readable); a file owned by another user with mode `0600` is not readable by the service. This case was reasoned from the code and not exercised.
+- Physical USB bind on the Pi itself was not tested because no fixtures were attached; the equivalent kernel path ran in the VM harness.
+- Not adopted and not trialed: `ProtectKernelTunables=` (systemd documents it as making `/sys` read-only, which would block the `usbip-host` and `vhci_hcd` sysfs writes) and `PrivateDevices=` (hides `/dev/uinput`).
 
 ## 3. Android TV / Shield APK (`com.etherbus.android`)
 

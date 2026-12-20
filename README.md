@@ -225,7 +225,7 @@ docker compose -f docker/observability/docker-compose.lgtm.yml up -d
 
 - **`EtherBus.Core` (.NET 10) & `android:core` (Kotlin JVM)**: Protocol codecs, USB descriptor parsing, lease state, and config validation, tested with xUnit and JUnit.
 - **`EtherBus.Service`**: Background daemon (Windows Session 0 Service, Linux `systemd`, or portable sidecar) managing USB/IP, virtual gamepad slots, TLS `3246` control, and local IPC.
-- **`EtherBus.UI`**: Windows 11 Fluent WPF desktop client (`asInvoker`).
+- **`EtherBus.UI`**: Windows 11 Fluent WPF desktop client (`asInvoker`, PerMonitorV2 DPI awareness). Interactive controls expose UI Automation names for screen readers.
 - **Android TV App**: Kotlin + Jetpack Compose TV UI paired with a native C `usbfs` JNI bridge (`usbfs_bridge.c`) and direct `UsbManager` XInput streamer.
 
 Further reading: [Architecture](docs/ARCHITECTURE.md) · [Control pairing](docs/CONTROL-PAIRING.md) · [Security model](docs/SECURITY-MODEL.md) · [Linux operation](docs/LINUX.md) · [Packaging](docs/PACKAGING.md)
@@ -248,4 +248,4 @@ Further reading: [Architecture](docs/ARCHITECTURE.md) · [Control pairing](docs/
 
 ## License & Attribution
 
-Licensed under **GNU GPL v3.0** (see [LICENSE](LICENSE)). Fork and architectural continuation of [USBAnywhere](https://github.com/oscarlosu-lab/USBAnywhere) and [USBAnywhere-Android](https://github.com/oscarlosu-lab/USBAnywhere-Android) by SnakeFoxu (`oscarlosu-lab`). Uses [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) (MIT), `usbip-win2` (GPL v3.0), and WPF-UI (MIT).
+Licensed under **GNU GPL v3.0** (see [LICENSE](LICENSE)). Third-party components and their license texts are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Fork and architectural continuation of [USBAnywhere](https://github.com/oscarlosu-lab/USBAnywhere) and [USBAnywhere-Android](https://github.com/oscarlosu-lab/USBAnywhere-Android) by SnakeFoxu (`oscarlosu-lab`). Uses [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) (MIT), `usbip-win2` (BSD-2-Clause), and WPF-UI (MIT).

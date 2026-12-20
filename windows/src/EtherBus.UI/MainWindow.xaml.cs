@@ -45,6 +45,7 @@ public partial class MainWindow : FluentWindow
     {
         InitializeComponent();
         _sidecar = new SidecarManager(_ipc, SetStatus);
+        _sidecar.BindOwnedSidecar();
         string uiVer = UiElementFactory.GetUiVersion();
         txtVersion.Text = $"v{uiVer}";
         txtVersion.ToolTip = $"EtherBus UI v{uiVer}";

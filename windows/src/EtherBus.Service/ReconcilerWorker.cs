@@ -21,6 +21,7 @@ public sealed class ReconcilerWorker(
     private readonly UsbIpBackend _backend = backend;
     private readonly Hub.HubHostWorker? _hubWorker = hubWorker;
     private readonly EtherBusTelemetry? _telemetry = telemetry;
+    private string? _lastPortSnapshotErrorCode;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -80,9 +81,18 @@ public sealed class ReconcilerWorker(
             using var errSpan = _telemetry?.StartReconcilerTick();
             errSpan?.SetTag("etherbus.outcome", "port_list_error");
             errSpan?.SetStatus(ActivityStatusCode.Error, livePorts.ErrorCode);
-            EtherBusLog.ReconcilerPortSnapshotUnknown(_logger, livePorts.ErrorCode, livePorts.ErrorMessage);
+            // A persistent condition (for example a missing usbip tool) is logged when it appears or changes,
+            // not on every tick, so flash-backed journals are not filled with identical lines.
+            if (!string.Equals(_lastPortSnapshotErrorCode, livePorts.ErrorCode, StringComparison.Ordinal))
+            {
+                _lastPortSnapshotErrorCode = livePorts.ErrorCode;
+                EtherBusLog.ReconcilerPortSnapshotUnknown(_logger, livePorts.ErrorCode, livePorts.ErrorMessage);
+            }
+
             return;
         }
+
+        _lastPortSnapshotErrorCode = null;
 
         var updatedSnap = _ipcServer.BuildSnapshot();
         var updatedCfg = updatedSnap.Config ?? cfg;

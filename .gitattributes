@@ -17,3 +17,4 @@ packaging/debian/* text eol=lf
 *.json text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
+windows/vendor/usbip-win2/usb.ids -text

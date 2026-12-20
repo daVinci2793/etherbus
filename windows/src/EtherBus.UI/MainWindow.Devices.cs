@@ -258,6 +258,7 @@ public partial class MainWindow
                         Margin = new Thickness(6, 0, 0, 0),
                         ToolTip = $"Remove {hostIp} from Remote Hosts"
                     };
+                    System.Windows.Automation.AutomationProperties.SetName(btnRemoveHost, $"Remove {hostIp} from Remote Hosts");
                     btnRemoveHost.Click += async (_, _) =>
                     {
                         await _ipc.RemoveHostAsync(hostIp);
@@ -371,6 +372,7 @@ public partial class MainWindow
                             Padding = new Thickness(0),
                             Margin = new Thickness(0, 0, 6, 0)
                         };
+                        System.Windows.Automation.AutomationProperties.SetName(btnFav, isFav ? "Remove from Raw USB/IP Favorites" : "Save as Raw USB/IP Favorite");
                         btnFav.Click += async (_, _) =>
                         {
                             if (isFav)
@@ -606,6 +608,7 @@ public partial class MainWindow
                     Width = 34,
                     Padding = new Thickness(0)
                 };
+                System.Windows.Automation.AutomationProperties.SetName(btnRemoveFav, "Remove from Favorites");
                 btnRemoveFav.Click += async (_, _) =>
                 {
                     await _ipc.RemoveFavoriteAsync(capturedFav.ServerIp, capturedFav.BusId, capturedFav.HardwareId);

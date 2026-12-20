@@ -29,6 +29,7 @@ public sealed class HubIdentityStore : IDisposable
     private readonly string _peersPath;
     private readonly string _ownedBusIdsPath;
     private readonly Lock _gate = new();
+    private byte[]? _lastPersistedOwnedBusIds;
     private readonly ILogger<HubIdentityStore>? _logger;
     private X509Certificate2? _certificate;
     private List<HubPairedClient> _clients = [];
@@ -48,6 +49,17 @@ public sealed class HubIdentityStore : IDisposable
             lock (_gate)
             {
                 return _certLoadError ?? _peersLoadError;
+            }
+        }
+    }
+
+    public string? PeersStateError
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _peersLoadError;
             }
         }
     }
@@ -149,8 +161,14 @@ public sealed class HubIdentityStore : IDisposable
                 return Result<(HubPairedClientSummary, string)>.Fail("PEERS_STATE_CORRUPT", _peersLoadError);
             }
 
-            _clients.Add(record);
-            SavePeersLocked();
+            var updated = new List<HubPairedClient>(_clients) { record };
+            var persisted = TrySavePeersLocked(updated);
+            if (!persisted.IsSuccess)
+            {
+                return Result<(HubPairedClientSummary, string)>.Fail(persisted.ErrorCode, persisted.ErrorMessage);
+            }
+
+            _clients = updated;
         }
 
         return Result<(HubPairedClientSummary, string)>.Ok(
@@ -214,14 +232,23 @@ public sealed class HubIdentityStore : IDisposable
                 return Result<bool>.Fail("PEERS_STATE_CORRUPT", _peersLoadError);
             }
 
-            int removed = _clients.RemoveAll(c => string.Equals(c.ClientId, clientId, StringComparison.OrdinalIgnoreCase));
-            if (removed > 0)
+            var remaining = _clients
+                .Where(c => !string.Equals(c.ClientId, clientId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (remaining.Count == _clients.Count)
             {
-                SavePeersLocked();
-                return Result<bool>.Ok(true);
+                return Result<bool>.Fail("PEER_NOT_FOUND", $"Paired client '{clientId}' was not found.");
             }
 
-            return Result<bool>.Fail("PEER_NOT_FOUND", $"Paired client '{clientId}' was not found.");
+            // Persist first so a failed write leaves memory and disk both holding the peer.
+            var persisted = TrySavePeersLocked(remaining);
+            if (!persisted.IsSuccess)
+            {
+                return Result<bool>.Fail(persisted.ErrorCode, persisted.ErrorMessage);
+            }
+
+            _clients = remaining;
+            return Result<bool>.Ok(true);
         }
     }
 
@@ -266,12 +293,25 @@ public sealed class HubIdentityStore : IDisposable
 
     public void SaveOwnedBusIds(IReadOnlyCollection<string> busIds)
     {
+        byte[] bytes = EncodeOwnedBusIds(busIds);
         lock (_gate)
         {
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(busIds.OrderBy(b => b, StringComparer.Ordinal).ToArray(), JsonOptions);
+            // Reconcile passes call this every few seconds with an unchanged set; rewriting
+            // (temp file, fsync, rename) would only wear flash storage.
+            if (_lastPersistedOwnedBusIds is not null &&
+                bytes.AsSpan().SequenceEqual(_lastPersistedOwnedBusIds) &&
+                File.Exists(_ownedBusIdsPath))
+            {
+                return;
+            }
+
             PrivateStateFile.WriteAtomic(_ownedBusIdsPath, bytes, overwrite: true);
+            _lastPersistedOwnedBusIds = bytes;
         }
     }
+
+    private static byte[] EncodeOwnedBusIds(IReadOnlyCollection<string> busIds) =>
+        JsonSerializer.SerializeToUtf8Bytes(busIds.OrderBy(b => b, StringComparer.Ordinal).ToArray(), JsonOptions);
 
     private void LoadPeers()
     {
@@ -327,10 +367,18 @@ public sealed class HubIdentityStore : IDisposable
         return true;
     }
 
-    private void SavePeersLocked()
+    private Result<bool> TrySavePeersLocked(IReadOnlyList<HubPairedClient> clients)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(_clients, JsonOptions);
-        PrivateStateFile.WriteAtomic(_peersPath, bytes, overwrite: true);
+        try
+        {
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(clients, JsonOptions);
+            PrivateStateFile.WriteAtomic(_peersPath, bytes, overwrite: true);
+            return Result<bool>.Ok(true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Result<bool>.Fail("PEERS_PERSIST_FAILED", $"Hub peers file '{_peersPath}' could not be written: {ex.Message}");
+        }
     }
 
     private static string HashToken(string token) =>

@@ -25,7 +25,8 @@ public sealed record HubConfiguration(
     int ReclaimTimeoutSeconds = 15,
     int MaxBoundDevices = HubConfiguration.KernelMaxBusIdLimit,
     IReadOnlyList<StaticPeerEntry>? StaticPeers = null,
-    IReadOnlyList<AllowlistRule>? AllowlistRules = null)
+    IReadOnlyList<AllowlistRule>? AllowlistRules = null,
+    IReadOnlyList<string>? AllowedClientCidrs = null)
 {
     public const int CurrentSchemaVersion = 1;
     public const int KernelMaxBusIdLimit = 16;

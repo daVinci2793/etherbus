@@ -116,6 +116,7 @@ function Invoke-WinPublish {
     Copy-Item (Join-Path $Root "windows\scripts\Install-EtherBus.ps1") $distDir -Force
     Copy-Item (Join-Path $Root "windows\scripts\Uninstall-EtherBus.ps1") $distDir -Force
     Copy-Item (Join-Path $Root "LICENSE") $distDir -Force
+    Copy-Item (Join-Path $Root "THIRD-PARTY-NOTICES.md") $distDir -Force
 
     # Bundle HIDMaestro.Core.dll if staged in .tools/hidmaestro
     $hmDll = (Get-ChildItem (Join-Path $Tools "hidmaestro") -Recurse -Filter "HIDMaestro.Core.dll" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName

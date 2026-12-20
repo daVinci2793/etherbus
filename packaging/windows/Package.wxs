@@ -233,6 +233,7 @@
         <File Id="ResourcesDll" Source="$(var.PublishDir)\resources.dll" />
         <File Id="UsbIdsFile" Source="$(var.PublishDir)\usb.ids" />
         <File Id="LicenseFile" Source="$(var.PublishDir)\LICENSE" />
+        <File Id="ThirdPartyNoticesFile" Source="$(var.PublishDir)\THIRD-PARTY-NOTICES.md" />
       </Component>
     </ComponentGroup>
 

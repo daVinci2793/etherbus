@@ -2,12 +2,22 @@ using System.IO.Pipes;
 using System.Security.Principal;
 using System.Text.Json;
 using EtherBus.Core;
+using Microsoft.Win32.SafeHandles;
 
 namespace EtherBus.UI;
 
-public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
+public sealed class EtherBusIpcClient(
+    string pipeName = IpcConstants.PipeName,
+    Func<SafePipeHandle, PipeServerVerdict>? serverVerifier = null)
 {
     private readonly string _pipeName = pipeName;
+    private readonly Func<SafePipeHandle, PipeServerVerdict>? _serverVerifier = serverVerifier;
+
+    /// <summary>Process id of the ephemeral service this UI launched, when one is running.</summary>
+    public Func<uint?>? OwnedSidecarPid { get; set; }
+
+    private PipeServerVerdict VerifyServer(SafePipeHandle pipe) =>
+        _serverVerifier is { } custom ? custom(pipe) : WindowsPipeServerVerifier.Verify(pipe, OwnedSidecarPid?.Invoke());
 
     public Task<Result<ServiceHealth>> GetHealthAsync(CancellationToken ct = default) =>
         SendAsync<ServiceHealth>(IpcCommands.GetHealth, null, ct);
@@ -118,6 +128,11 @@ public sealed class EtherBusIpcClient(string pipeName = IpcConstants.PipeName)
                 {
                     return Result<T>.Fail("SERVICE_UNAVAILABLE", "EtherBus background service is not running.");
                 }
+            }
+
+            if (VerifyServer(pipe.SafePipeHandle) != PipeServerVerdict.Trusted)
+            {
+                return Result<T>.Fail("PIPE_SERVER_UNTRUSTED", "The EtherBus pipe is served by an unrecognized process. The request was not sent.");
             }
 
             using var cmdCts = CancellationTokenSource.CreateLinkedTokenSource(ct);

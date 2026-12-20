@@ -99,6 +99,7 @@ Start from the sample shipped at `/usr/share/doc/etherbus-service/hub.json.examp
   "schemaVersion": 1,
   "role": "host",
   "bindAddresses": ["10.100.0.2"],
+  "allowedClientCidrs": ["10.100.0.0/24"],
   "tcpKeepAliveIdleSeconds": 10,
   "tcpKeepAliveIntervalSeconds": 3,
   "tcpKeepAliveRetryCount": 3,
@@ -149,6 +150,7 @@ entry in `allowlistRules`. Two safety invariants apply unconditionally:
 | `schemaVersion` | `int` | `1` | Must equal `1` |
 | `role` | `string` | `"client"` | `"client"`, `"host"`, or `"both"` |
 | `bindAddresses` | `string[]` | `[]` | Required (non-empty) for `"host"` or `"both"`. Explicit non-wildcard IPv4 addresses only (`0.0.0.0` and IPv6 rejected) |
+| `allowedClientCidrs` | `string[]` | `[]` | Optional source allow list for `TCP 3240` and `TCP 3246`, up to 64 entries such as `"10.100.0.0/24"` or `"192.0.2.7"`. When set, any other source address is dropped at accept. When empty, every source is accepted and sources outside the private ranges are logged (see below) |
 | `tcpKeepAliveIdleSeconds` | `int` | `10` | `5..60` |
 | `tcpKeepAliveIntervalSeconds` | `int` | `3` | `1..15` |
 | `tcpKeepAliveRetryCount` | `int` | `3` | `2..10` |
@@ -156,6 +158,8 @@ entry in `allowlistRules`. Two safety invariants apply unconditionally:
 | `maxBoundDevices` | `int` | `16` | `1..16` (mainline Linux `MAX_BUSID` limit in `drivers/usb/usbip/stub_main.c`) |
 | `staticPeers` | `object[]` | `[]` | `{ "name": "1..64 chars", "host": "<IPv4 or hostname>" }` (IPv6 rejected) |
 | `allowlistRules` | `object[]` | `[]` | Array of rule objects (see below) |
+
+The 16 `match_busid` slots are one table per kernel, shared with any other software that uses `usbip-host`. When the table has no free slot, the Hub logs one warning that splits the slots into EtherBus in use, EtherBus retained (the device was unplugged but the kernel keeps the slot until the module reloads) and external (registered by other software). The warning repeats only when that breakdown changes. EtherBus never removes external entries. To release retained slots, stop the service, run `modprobe -r usbip-host && modprobe usbip-host`, and start the service.
 
 #### `allowlistRules[]` fields
 
@@ -200,6 +204,17 @@ Keep the two ports distinct when planning firewall rules:
   boundary for `TCP 3240`; revoking a paired client token revokes `TCP 3246`
   control access only.
 
+`allowedClientCidrs` adds a source-address check in front of both ports as a
+second layer behind the firewall. With a list configured, a connection from any
+other address is closed before the USB/IP or TLS handshake and logged as a
+rate-limited warning (`Rejected ... source is outside allowedClientCidrs`).
+Without a list, every source is accepted, and a source outside loopback,
+RFC 1918, link-local, `100.64.0.0/10` (Tailscale, CGNAT), `fc00::/7` and
+`fe80::/10` produces a rate-limited warning that names the setting. Set the list
+to the exact client networks (for example the WireGuard subnet) to enforce it.
+A source filter identifies the peer network, and the interface-aware firewall
+rules below remain the access boundary.
+
 To verify your WireGuard or firewall boundary after binding `bindAddresses` to a
 tunnel interface IP (for example `192.0.2.10` on `wg0`):
 
@@ -237,8 +252,11 @@ return the device to `Available` without rebooting the host. On Linux, hotplug
 reconciliation reacts to kernel `NETLINK_KOBJECT_UEVENT` notifications (with a
 calm 15-second idle sweep, 2-second polling while a client session is active,
 and 1-second polling while any device is reclaiming). On daemon restart, EtherBus reconciles live `usbip_status` for its
-tracked bus IDs, clears orphaned kernel sessions, and removes stale
-`match_busid` entries when devices unplug.
+tracked bus IDs and clears orphaned kernel sessions. It removes the `match_busid`
+entry when it unbinds a device it owns. When a bound device is unplugged, the
+kernel keeps that entry (`STUB_BUSID_ADDED`) until the device returns, and each
+such entry uses one of the 16 `match_busid` slots; `sudo modprobe -r usbip-host`
+followed by `sudo modprobe usbip-host` clears them.
 
 ### Headless administration (`etherbus-cli`)
 

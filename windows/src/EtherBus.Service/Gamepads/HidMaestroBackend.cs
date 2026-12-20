@@ -171,7 +171,41 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
         return Result<string>.Ok($"HIDMaestro.Core.dll ready at {dllPath}.");
     }
 
-    public Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, CancellationToken ct)
+    public Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, CancellationToken ct) =>
+        MountSlotAsync(slot, new GamepadMountOptions(), ct);
+
+    /// <summary>
+    /// Installs (or refreshes) the HIDMaestro driver. Callers must hold administrator rights:
+    /// the Windows installer, or the service acting on an administrator IPC request.
+    /// </summary>
+    public Result<bool> InstallDriver()
+    {
+        using var operation = _gate.EnterScope();
+        if (_disposed)
+        {
+            return Result<bool>.Fail("BACKEND_DISPOSED", "The gamepad backend is closed.");
+        }
+
+        var probe = ProbeAvailability();
+        if (!probe.IsSuccess)
+        {
+            return Result<bool>.Fail(probe.ErrorCode, probe.ErrorMessage);
+        }
+
+        try
+        {
+            EnsureContextInitialized();
+            _context!.GetType().GetMethod("InstallDriver", Type.EmptyTypes)?.Invoke(_context, null);
+            return Result<bool>.Ok(true);
+        }
+        catch (Exception ex)
+        {
+            var root = ex is TargetInvocationException tie && tie.InnerException is not null ? tie.InnerException : ex;
+            return Result<bool>.Fail("HIDMAESTRO_INSTALL_FAILED", root.Message);
+        }
+    }
+
+    public Task<Result<int?>> MountSlotAsync(GamepadSlotConfig slot, GamepadMountOptions options, CancellationToken ct)
     {
         using var operation = _gate.EnterScope();
         ct.ThrowIfCancellationRequested();
@@ -218,6 +252,12 @@ public sealed partial class HidMaestroBackend(ILogger<HidMaestroBackend> logger)
             bool isInstalled = ctxType.GetProperty("IsDriverInstalled")?.GetValue(_context) as bool? ?? false;
             if (!isInstalled)
             {
+                if (!options.AllowDriverInstall)
+                {
+                    return Task.FromResult(Result<int?>.Fail(GamepadMountOptions.DriverInstallAdminRequiredCode,
+                        "The virtual gamepad driver is not installed. Reinstall EtherBus, or apply gamepad settings from an EtherBus window started as administrator."));
+                }
+
                 ctxType.GetMethod("InstallDriver", Type.EmptyTypes)?.Invoke(_context, null);
             }
 

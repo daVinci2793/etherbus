@@ -218,6 +218,7 @@ internal sealed class PairHostDialog : FluentWindow
             ClearButtonEnabled = false,
             Height = 52
         };
+        System.Windows.Automation.AutomationProperties.SetName(_codeInput, "Pairing code");
         bool formattingCode = false;
         _codeInput.TextChanged += (_, _) =>
         {

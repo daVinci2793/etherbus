@@ -136,18 +136,61 @@ public static class IpcFraming
         PropertyNameCaseInsensitive = true
     };
 
-    public static async Task WriteFrameAsync<T>(Stream stream, T message, CancellationToken ct)
+    private const int MaxEchoedRequestIdChars = 128;
+
+    /// <summary>
+    /// Pure encoder: length prefix plus JSON payload, or `FRAME_BOUNDS` when the payload exceeds
+    /// <see cref="IpcConstants.MaxFrameBytes"/>.
+    /// </summary>
+    public static Result<byte[]> EncodeFrame<T>(T message)
     {
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(message, JsonOptions);
         if (payload.Length > IpcConstants.MaxFrameBytes)
         {
-            throw new InvalidOperationException($"IPC frame size {payload.Length} exceeds max {IpcConstants.MaxFrameBytes} bytes.");
+            return Result<byte[]>.Fail("FRAME_BOUNDS", $"IPC frame size {payload.Length} exceeds max {IpcConstants.MaxFrameBytes} bytes.");
         }
 
-        byte[] header = new byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(header, payload.Length);
-        await stream.WriteAsync(header, ct).ConfigureAwait(false);
-        await stream.WriteAsync(payload, ct).ConfigureAwait(false);
+        byte[] frame = new byte[4 + payload.Length];
+        BinaryPrimitives.WriteInt32LittleEndian(frame, payload.Length);
+        payload.CopyTo(frame.AsSpan(4));
+        return Result<byte[]>.Ok(frame);
+    }
+
+    /// <summary>
+    /// Total encoder for server replies: an oversized response is replaced by a small
+    /// `RESPONSE_TOO_LARGE` error so the caller always receives a well-formed frame.
+    /// </summary>
+    public static byte[] EncodeResponseFrameBounded(IpcResponse response)
+    {
+        var encoded = EncodeFrame(response);
+        if (encoded.IsSuccess)
+        {
+            return encoded.Value!;
+        }
+
+        string echoedId = response.RequestId is { Length: <= MaxEchoedRequestIdChars } id ? id : string.Empty;
+        var fallback = new IpcResponse(
+            echoedId,
+            false,
+            "RESPONSE_TOO_LARGE",
+            $"The response exceeds the {IpcConstants.MaxFrameBytes}-byte IPC frame limit.");
+        return EncodeFrame(fallback).Value!;
+    }
+
+    public static async Task WriteFrameAsync<T>(Stream stream, T message, CancellationToken ct)
+    {
+        var encoded = EncodeFrame(message);
+        if (!encoded.IsSuccess)
+        {
+            throw new InvalidOperationException(encoded.ErrorMessage);
+        }
+
+        await WriteEncodedFrameAsync(stream, encoded.Value!, ct).ConfigureAwait(false);
+    }
+
+    public static async Task WriteEncodedFrameAsync(Stream stream, byte[] frame, CancellationToken ct)
+    {
+        await stream.WriteAsync(frame, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
     }
 

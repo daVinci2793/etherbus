@@ -801,7 +801,7 @@ public sealed class NamedPipeIpcServer
                         await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
                         try
                         {
-                            res = await _gamepadWorker.ConfigureSlotsAsync(payload.Slots, ct).ConfigureAwait(false);
+                            res = await _gamepadWorker.ConfigureSlotsAsync(payload.Slots, ct, GamepadMountOptions.ForPeer(peerIdentity)).ConfigureAwait(false);
                             if (res.IsSuccess)
                             {
                                 var committedSlots = res.Value!.Slots.Select(s => s.Config).ToArray();
@@ -960,6 +960,10 @@ public sealed class NamedPipeIpcServer
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (JsonException)
+        {
+            return Fail(req.RequestId, "BAD_PAYLOAD", "The command payload is not valid JSON for this command.");
         }
         catch (Exception ex)
         {

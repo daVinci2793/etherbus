@@ -1,6 +1,9 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
 namespace EtherBus.Service;
 
-internal static class PrivateStateFile
+internal static partial class PrivateStateFile
 {
     internal static void CreateDirectory(string path)
     {
@@ -47,6 +50,7 @@ internal static class PrivateStateFile
                 stream.Flush(flushToDisk: true);
             }
             File.Move(temporary, path, overwrite);
+            SyncParentDirectory(path);
         }
         finally
         {
@@ -56,4 +60,43 @@ internal static class PrivateStateFile
             }
         }
     }
+
+    // The rename is only durable once the directory entry reaches disk (fsync(2) on the parent), which
+    // keeps a power cut on an SD card from resurrecting a previous peers file after a revocation.
+    private static void SyncParentDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string? directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (string.IsNullOrEmpty(directory))
+        {
+            return;
+        }
+
+        try
+        {
+            using var handle = NativeOpen(directory, OpenReadOnlyCloexec);
+            if (!handle.IsInvalid)
+            {
+                _ = NativeFsync(handle);
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // Durability hint only; non-Linux hosts without these libc entry points keep the file-level flush.
+        }
+    }
+
+    private const int OpenReadOnlyCloexec = 0x80000;
+
+    [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial SafeFileHandle NativeOpen(string path, int flags);
+
+    [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static partial int NativeFsync(SafeFileHandle handle);
 }

@@ -304,6 +304,18 @@ function Invoke-Test {
 
     try {
         Wait-PowerShellDirect -VmId $vm.Id -Credential $cred -TimeoutSeconds 300
+        # A freshly restored checkpoint can drop PowerShell Direct or lack the PnP service for the first minute.
+        $settleDeadline = (Get-Date).AddSeconds(240)
+        while ((Get-Date) -lt $settleDeadline) {
+            try {
+                $settled = Invoke-Command -VMId $vm.Id -Credential $cred -ErrorAction Stop -ScriptBlock {
+                    $age = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalSeconds
+                    $age -ge 60 -and (Get-Service PlugPlay).Status -eq 'Running'
+                }
+                if ($settled) { break }
+            } catch {}
+            Start-Sleep -Seconds 5
+        }
         Start-Sleep -Seconds 5
         $preBoot = Invoke-Command -VMId $vm.Id -Credential $cred -ScriptBlock {
             (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString("o")

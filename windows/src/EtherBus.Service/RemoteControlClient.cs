@@ -337,6 +337,11 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
                     return Result<Exchange>.Fail("UNAUTHORIZED", "Pairing was revoked or is missing. Pair this PC again.");
                 }
 
+                if (string.Equals(status, "HUB_STATE_ERROR", StringComparison.Ordinal))
+                {
+                    return Result<Exchange>.Fail("HUB_STATE_ERROR", "The remote hub could not read its pairing state. The pairing on this PC is kept.");
+                }
+
                 if (isUnsupported)
                 {
                     return Result<Exchange>.Fail("UNSUPPORTED_COMMAND", "Remote host does not support this control command.");
