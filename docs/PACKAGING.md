@@ -173,7 +173,8 @@ Only `usbip-win2`'s two user-mode C++ runtime binaries (`usbip.exe` and
 `libusbip.dll`) require the Visual C++ 2015-2022 Redistributable (x64),
 specifically `msvcp140_atomic_wait.dll` (`>= 14.40.0.0`). `EtherBus.Service.exe`,
 `EtherBus.UI.exe`, `usbip2_ude.sys`, and the bundled `HIDMaestro.Core.dll`
-(which installs its own self-signed UMDF2 driver on first virtual gamepad mount)
+(whose self-signed UMDF2 driver is installed by the elevated installer in the same
+`--install-driver` step as the USB/IP drivers)
 have zero user-mode VC++ runtime dependencies.
 
 Windows installation uses Microsoft's recommended central-deployment model:
@@ -203,8 +204,9 @@ References: [Restart Manager integration](https://learn.microsoft.com/windows/wi
 - **Builder**: `packaging/debian/build-deb.sh <version> <amd64|arm64> <publish-dir> <out-dir>`
 - **FHS & Merged-`/usr` Layout**:
   - `/usr/lib/etherbus/EtherBus.Service` (daemon binaries, PDBs stripped)
-  - `/usr/lib/systemd/system/etherbus.service` (hardened `systemd` unit running as `root` for kernel `usbip` and `/dev/uinput` access, sandboxed with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `RuntimeDirectory=etherbus`, `StateDirectory=etherbus`, `ConfigurationDirectory=etherbus`)
-  - `/usr/share/doc/etherbus-service/copyright` (DEP-5 machine-readable copyright crediting `EtherBus` & `USBAnywhere` under GPL-3.0+)
+  - `/usr/lib/systemd/system/etherbus.service` (`systemd` unit running as `root` for kernel `usbip` and `/dev/uinput` access, sandboxed with `ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `NoNewPrivileges=true`, `RestrictSUIDSGID=true`, `RestrictNamespaces=true`, `ProtectHostname=true`, `RestrictAddressFamilies`, `RuntimeDirectory=etherbus`, `StateDirectory=etherbus`, `ConfigurationDirectory=etherbus`; review the remaining exposure with `systemd-analyze security etherbus.service`. `ProtectClock=` is not set because it implies a `DeviceAllow=` rule that would close the device policy around `/dev/uinput`)
+  - `/usr/share/doc/etherbus-service/copyright` (DEP-5 machine-readable copyright crediting `EtherBus` & `USBAnywhere` under GPL-3.0+, plus the bundled OpenTelemetry and Microsoft.Extensions assemblies)
+  - `/usr/share/doc/etherbus-service/THIRD-PARTY-NOTICES.md` (third-party license texts; the Windows packages install the same file next to `LICENSE`)
   - `/usr/share/doc/etherbus-service/changelog.Debian.gz`
 - **Maintainer Scripts**: POSIX `#!/bin/sh` with `set -e` (`postinst` enables only on fresh install and honors `policy-rc.d`; `prerm` stops cleanly; `postrm` relies solely on Essential packages and removes `/var/lib/etherbus` and `/etc/etherbus` only on `purge`).
 

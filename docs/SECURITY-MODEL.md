@@ -20,7 +20,12 @@
 - Reconnect favorite resolution fails closed if an Android Bus ID is recycled by a different `VID:PID` (`HardwareId`) or if multiple identical devices make matching ambiguous.
 - Android Adopted Storage / Mass Storage (`0x08`) devices require explicit local approval for each attachment. Unapproved storage is excluded from listings and remote `BIND`; detach, identity changes, and unshare revoke approval.
 - TCP `3241` is read-only discovery (client `LIST` reads are bounded to 64 KiB, and Android UDP `3241` discovery honors explicit bind addresses when configured). TLS control on TCP `3246` requires pairing
-  for mutations and retains the private-LAN/tunnel restriction. Android listeners
+  for mutations and retains the private-LAN/tunnel restriction on Android. The Linux Hub
+  checks the source address of every `3240` and `3246` connection against
+  `allowedClientCidrs` in `hub.json`: a configured list is enforced, and without one
+  sources outside the private ranges are accepted and logged as warnings. Android logs
+  USB/IP clients outside the private ranges. Interface-aware firewall rules remain the
+  access boundary for the unauthenticated USB/IP data plane. Android listeners
   share 32 client permits, 8 KiB requests and a 2.5-second deadline covering
   handshake, request and response; Linux Hub listeners enforce 32 concurrent
   TLS `3246` clients and 16 concurrent USB/IP `3240` clients with bounded
@@ -56,3 +61,17 @@
 - Release builds load HIDMaestro only from installation paths and verify its
   pinned SHA-256 before loading. Developer paths are compiled only in Debug.
   XInput native imports are restricted to System32.
+- The virtual gamepad driver and its signing certificate are installed by the
+  elevated Windows installer (`--install-driver`). At runtime the service installs the
+  driver only for `ConfigureGamepadSlots` requests from an elevated Administrator pipe
+  client. Standard requests, service startup and host-migration remounts use an
+  installed driver and report `DRIVER_INSTALL_ADMIN_REQUIRED` on the slot when it is
+  missing.
+- Android release downloads accept asset names matching
+  `[A-Za-z0-9][A-Za-z0-9._-]*.apk`, resolve them inside the updater cache directory,
+  and enforce a 256 MiB APK limit and a 64 KiB checksum limit before verifying SHA-256.
+  The boot and USB-attach receivers are not exported; they receive system broadcasts only.
+- A Hub whose `hub-peers.json` cannot be read answers authenticated requests with
+  `HUB_STATE_ERROR`. Clients keep their stored pairing and report the error, so a damaged
+  host file never causes tokens to be discarded. Peer enrollment and revocation write the
+  peers file first and update memory afterwards.
