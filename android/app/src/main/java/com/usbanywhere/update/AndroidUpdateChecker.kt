@@ -2,7 +2,10 @@ package com.usbanywhere.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
@@ -314,8 +317,66 @@ object AndroidUpdateChecker {
         }
     }
 
+    /**
+     * True when the installed and candidate signing certificate sets (SHA-256 hex of the encoded
+     * certificate) share at least one entry. Each set should hold the full signing certificate
+     * history for a single-signer app, or the content signers for a multi-signer app, so a rotated
+     * key still overlaps through the lineage.
+     */
+    fun signersOverlap(installed: List<String>, candidate: List<String>): Boolean {
+        val installedSet =
+            installed.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        if (installedSet.isEmpty()) return false
+        return candidate.any { it.trim().lowercase() in installedSet }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    @Suppress("DEPRECATION")
+    private fun signerHashes(info: PackageInfo?): List<String>? {
+        val signingInfo = info?.signingInfo ?: return null
+        val certs =
+            if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+            else signingInfo.signingCertificateHistory
+        if (certs.isNullOrEmpty()) return null
+        return certs.map { sha256Hex(it.toByteArray()) }
+    }
+
+    /**
+     * Returns a user-facing refusal reason, or null when the APK may be handed to the installer.
+     * API 26-27 have no SigningInfo, so the platform installer alone enforces the same-signer rule.
+     */
+    @Suppress("DEPRECATION")
+    internal fun signerPreflightError(context: Context, apk: File): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return try {
+            val pm = context.packageManager
+            val flags = PackageManager.GET_SIGNING_CERTIFICATES
+            val installed = signerHashes(pm.getPackageInfo(context.packageName, flags))
+            val candidate = signerHashes(pm.getPackageArchiveInfo(apk.absolutePath, flags))
+            when {
+                candidate == null ->
+                    "The downloaded update could not be parsed or has no signing certificate."
+                installed == null -> "The installed app signing certificate could not be read."
+                !signersOverlap(installed, candidate) ->
+                    "The downloaded update is signed by a different key than the installed app."
+                else -> null
+            }
+        } catch (e: Exception) {
+            "The downloaded update signature could not be checked: ${e.message ?: "unknown error"}"
+        }
+    }
+
     fun launchApkInstaller(context: Context, verifiedApk: File): ApkInstallResult {
         return try {
+            signerPreflightError(context, verifiedApk)?.let { reason ->
+                try {
+                    verifiedApk.delete()
+                } catch (_: Exception) {}
+                return ApkInstallResult.Failed(reason)
+            }
             if (
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     !context.packageManager.canRequestPackageInstalls()
