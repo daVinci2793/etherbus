@@ -1,0 +1,38 @@
+# Vendored usbip-win2 binaries
+
+Upstream: https://github.com/vadimgrn/usbip-win2
+Release: `v.0.9.8.1` (file version `0.9.8.1`)
+License: BSD-2-Clause (upstream `LICENSE.txt`; the full text is in `THIRD-PARTY-NOTICES.md` at the repository root)
+
+The files below are shipped in the Windows packages. Each row records the SHA-256 of the file as vendored
+and the Authenticode status observed when the manifest was written.
+
+| File | SHA-256 | Authenticode |
+|---|---|---|
+| `usbip.exe` | `817da219fa153b4b37c3bc1aa8fcc63f33e046188c57cc3dd2c60a6ef0883c56` | Valid (Cloudyne Systems) |
+| `libusbip.dll` | `f123ef5d288b817a890cbe39a3c2d212b3d8b1765c691c8703ccb76c7337986c` | Not signed by upstream |
+| `resources.dll` | `4bfc862e5891d9b4c12a8ebd43d3ba871ebf94b65f7a00c22527c905949e0fff` | Not signed by upstream |
+| `usb.ids` | `fbb2663bbe543c2d871f68555b3437cc00f4675d3a9fa611b9b4e916d24ec689` | Data file |
+| `drivers/usbip2_ude.sys` | `abd4fc43dce40e027e4acc884cbfe92433e026206f6565c5ee5284a39441169a` | Valid (Microsoft Windows Hardware Compatibility Publisher) |
+| `drivers/usbip2_ude.inf` | `1ae9e8dc497929de1a6be1291ae1dca6a19e7fd6c0351e8c266f65dd91f15073` | Driver package metadata |
+| `drivers/usbip2_ude.cat` | `84dd6cc5985857adf1514a9ee202210ff3ee1384c9be40fd49d6810e23e25f3a` | Valid (Microsoft Windows Hardware Compatibility Publisher) |
+| `drivers/usbip2_filter.sys` | `b93a5fc3c23d56f9b49634742374e32f269e53f764caa2d5fcb43e3259f7eced` | Valid (Microsoft Windows Hardware Compatibility Publisher) |
+| `drivers/usbip2_filter.inf` | `b7fe01b04793d2f83cf3407601f2c835f1a10c2618e32a52c8fdef1da6b79bff` | Driver package metadata |
+| `drivers/usbip2_filter.cat` | `f259d60bdb5ad9d7a976418bfc9156b788dfcec9b67c8d05d036eb03fb18ffe1` | Valid (Microsoft Windows Hardware Compatibility Publisher) |
+
+`usb.ids` is the USB vendor and product name table. Current upstream copies are published at
+http://www.linux-usb.org/usb.ids and carry a dual GPL-2.0-or-later / BSD-3-Clause grant.
+
+## Verifying a file
+
+```powershell
+Get-FileHash windows\vendor\usbip-win2\usbip.exe -Algorithm SHA256
+Get-AuthenticodeSignature windows\vendor\usbip-win2\usbip.exe | Format-List Status, SignerCertificate
+```
+
+## Updating
+
+1. Download the `USBip-<version>-x64.exe` installer from the upstream release page and extract the files above.
+2. Replace the vendored copies, then update the version, hashes and signature columns in this file.
+3. Re-run the driver install acceptance on a clean Windows 11 machine, because the installer custom action hashes these
+   files into the MSI.

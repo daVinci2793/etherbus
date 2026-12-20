@@ -248,4 +248,4 @@ Further reading: [Architecture](docs/ARCHITECTURE.md) · [Control pairing](docs/
 
 ## License & Attribution
 
-Licensed under **GNU GPL v3.0** (see [LICENSE](LICENSE)). Fork and architectural continuation of [USBAnywhere](https://github.com/oscarlosu-lab/USBAnywhere) and [USBAnywhere-Android](https://github.com/oscarlosu-lab/USBAnywhere-Android) by SnakeFoxu (`oscarlosu-lab`). Uses [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) (MIT), `usbip-win2` (GPL v3.0), and WPF-UI (MIT).
+Licensed under **GNU GPL v3.0** (see [LICENSE](LICENSE)). Third-party components and their license texts are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Fork and architectural continuation of [USBAnywhere](https://github.com/oscarlosu-lab/USBAnywhere) and [USBAnywhere-Android](https://github.com/oscarlosu-lab/USBAnywhere-Android) by SnakeFoxu (`oscarlosu-lab`). Uses [HIDMaestro](https://github.com/hifihedgehog/HIDMaestro) (MIT), `usbip-win2` (BSD-2-Clause), and WPF-UI (MIT).
