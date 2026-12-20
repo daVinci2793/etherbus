@@ -37,7 +37,21 @@ if (OperatingSystem.IsWindowsVersionAtLeast(6) && args.Any(arg =>
         }
         if (args.Contains("--install-driver", StringComparer.OrdinalIgnoreCase))
         {
-            return await WindowsInstallation.InstallDriverAsync(CancellationToken.None);
+            int driverExit = await WindowsInstallation.InstallDriverAsync(CancellationToken.None);
+            if (driverExit is 0 or 3010)
+            {
+                // The virtual gamepad driver ships with the product; installing it here keeps machine-wide
+                // driver changes inside the elevated installer. A failure is reported and does not fail setup.
+                await using var gamepadBackend = new EtherBus.Service.Gamepads.HidMaestroBackend(
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<EtherBus.Service.Gamepads.HidMaestroBackend>.Instance);
+                var gamepadDriver = gamepadBackend.InstallDriver();
+                if (!gamepadDriver.IsSuccess)
+                {
+                    Console.Error.WriteLine($"Virtual gamepad driver installation deferred: {gamepadDriver.ErrorCode}: {gamepadDriver.ErrorMessage}");
+                }
+            }
+
+            return driverExit;
         }
         if (args.Contains("--uninstall", StringComparer.OrdinalIgnoreCase))
         {

@@ -18,7 +18,8 @@ public sealed class GamepadSlotWorker : BackgroundService
 {
     private const int LeaseRenewalIntervalSeconds = 10;
     private const int LeaseTtlMs = 35_000;
-
+    private const int UdpReceiveErrorBurst = 3;
+    private static readonly TimeSpan UdpReceiveErrorBackoff = TimeSpan.FromMilliseconds(100);
     private static readonly JsonSerializerOptions LeaseJsonOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
@@ -141,8 +142,12 @@ public sealed class GamepadSlotWorker : BackgroundService
         return Result<bool>.Ok(true);
     }
 
-    public async Task<Result<GamepadSlotsResponse>> ConfigureSlotsAsync(IReadOnlyList<GamepadSlotConfig> slots, CancellationToken ct)
+    public async Task<Result<GamepadSlotsResponse>> ConfigureSlotsAsync(
+        IReadOnlyList<GamepadSlotConfig> slots,
+        CancellationToken ct,
+        GamepadMountOptions? mountOptions = null)
     {
+        mountOptions ??= new GamepadMountOptions();
         var validated = GamepadSlotRouter.ValidateSlotSet(slots);
         if (!validated.IsSuccess)
         {
@@ -196,7 +201,7 @@ public sealed class GamepadSlotWorker : BackgroundService
                         continue;
                     }
 
-                    var mountRes = await _backend.MountSlotAsync(slot, transitionCt).ConfigureAwait(false);
+                    var mountRes = await _backend.MountSlotAsync(slot, mountOptions, transitionCt).ConfigureAwait(false);
                     if (mountRes.IsSuccess)
                     {
                         _router.RegisterMountedSlot(slot, mountRes.Value, supportsRumble: slotSupportsRumble);
@@ -574,16 +579,25 @@ public sealed class GamepadSlotWorker : BackgroundService
     {
         byte[] recvBuffer = new byte[256];
         EndPoint anyRemote = new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+        int consecutiveSocketErrors = 0;
         while (!ct.IsCancellationRequested)
         {
             SocketReceiveFromResult recv;
             try
             {
                 recv = await udp.Client.ReceiveFromAsync(recvBuffer, SocketFlags.None, anyRemote, ct).ConfigureAwait(false);
+                consecutiveSocketErrors = 0;
             }
             catch (SocketException ex)
             {
                 EtherBusLog.GamepadUdpTransientError(_logger, ex, GamepadUdpCodec.DefaultUdpPort);
+                // A lone error (for example an ICMP port-unreachable reset) retries immediately;
+                // a persistent fault backs off instead of spinning a core.
+                if (++consecutiveSocketErrors > UdpReceiveErrorBurst)
+                {
+                    await Task.Delay(UdpReceiveErrorBackoff, ct).ConfigureAwait(false);
+                }
+
                 continue;
             }
             await _routingLock.WaitAsync(ct).ConfigureAwait(false);
