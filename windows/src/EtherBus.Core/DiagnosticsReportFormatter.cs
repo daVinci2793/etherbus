@@ -66,6 +66,7 @@ public static partial class DiagnosticsReportFormatter
     [
         "ok",
         "accepted",
+        "redundant_disconnect",
         "invalid_hmac",
         "malformed",
         "unmapped_slot",

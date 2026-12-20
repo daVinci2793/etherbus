@@ -614,10 +614,13 @@ public sealed class GamepadSlotWorker : BackgroundService
                 var decision = _router.ApplyFrame(frame, _clock.GetUtcNow(), _clock.GetElapsedTime(_startedAt));
                 if (!decision.Accepted)
                 {
-                    _telemetry?.RecordGamepadPacket(
-                        decision.DropReason is not null && decision.DropReason.Contains("slot", StringComparison.OrdinalIgnoreCase)
-                            ? "unmapped_slot"
-                            : "replay");
+                    string dropOutcome = decision.DropReason switch
+                    {
+                        "REDUNDANT_DISCONNECT" => "redundant_disconnect",
+                        string r when r.Contains("slot", StringComparison.OrdinalIgnoreCase) => "unmapped_slot",
+                        _ => "replay"
+                    };
+                    _telemetry?.RecordGamepadPacket(dropOutcome);
                     continue;
                 }
 

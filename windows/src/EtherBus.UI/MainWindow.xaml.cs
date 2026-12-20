@@ -14,6 +14,7 @@ public partial class MainWindow : FluentWindow
     private readonly CancellationTokenSource _windowLifetime = new();
     private bool _closing;
     private bool _readyToClose;
+    private volatile bool _isSessionLocked;
     private ServiceSnapshot? _lastSnapshot;
     private ServiceHealth? _lastHealth;
     private DriverStatus? _lastDriverStatus;
@@ -53,7 +54,8 @@ public partial class MainWindow : FluentWindow
 
         _autoRefreshTimer.Tick += async (_, _) => await AutoRefreshTickAsync();
         _gamepadTesterTimer.Tick += async (_, _) => await PollGamepadTesterTickAsync();
-        _diagnosticsRefreshTimer.Tick += async (_, _) => await RefreshDiagnosticsAsync();
+        _diagnosticsRefreshTimer.Tick += async (_, _) => await OnDiagnosticsAutoRefreshTickAsync();
+        Microsoft.Win32.SystemEvents.SessionSwitch += OnSystemSessionSwitch;
         StateChanged += (_, _) =>
         {
             UpdateGamepadTesterPolling();
@@ -76,13 +78,19 @@ public partial class MainWindow : FluentWindow
             _autoRefreshTimer.Stop();
             _gamepadTesterTimer.Stop();
             _diagnosticsRefreshTimer.Stop();
+            CancelInFlightDiagnosticsPoll();
             await _windowLifetime.CancelAsync();
             await _sidecar.StopAsync();
             _readyToClose = true;
             // Cleanup can complete synchronously; let the canceled Closing event return first.
             _ = Dispatcher.BeginInvoke(new Action(Close));
         };
-        Closed += (_, _) => _windowLifetime.Dispose();
+        Closed += (_, _) =>
+        {
+            Microsoft.Win32.SystemEvents.SessionSwitch -= OnSystemSessionSwitch;
+            _diagnosticsPollCts?.Dispose();
+            _windowLifetime.Dispose();
+        };
         Loaded += async (_, _) =>
         {
             await ConnectOrStartSidecarAsync();
@@ -112,9 +120,35 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    private void OnSystemSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+    {
+        if (e.Reason is not (Microsoft.Win32.SessionSwitchReason.SessionLock or Microsoft.Win32.SessionSwitchReason.SessionUnlock))
+        {
+            return;
+        }
+
+        bool locked = e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock;
+        _isSessionLocked = locked;
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (_closing)
+            {
+                return;
+            }
+
+            if (locked)
+            {
+                CancelInFlightDiagnosticsPoll();
+            }
+
+            UpdateGamepadTesterPolling();
+            UpdateDiagnosticsPolling();
+        });
+    }
+
     private async Task AutoRefreshTickAsync()
     {
-        if (_isAutoPolling || WindowState == WindowState.Minimized)
+        if (_isAutoPolling || _isSessionLocked || WindowState == WindowState.Minimized)
         {
             return;
         }
@@ -385,7 +419,7 @@ public partial class MainWindow : FluentWindow
     private async void NavDiagnostics_Click(object sender, RoutedEventArgs e)
     {
         SetActiveView(viewDiagnostics, navDiagnostics);
-        await RefreshDiagnosticsAsync();
+        await RefreshDiagnosticsAsync(forceProbe: false);
         UpdateDiagnosticsPolling();
     }
 

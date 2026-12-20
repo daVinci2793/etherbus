@@ -999,6 +999,58 @@ public class GamepadSlotTests
         Assert.Equal((1, (byte)0, (byte)0), sent[^1]);
     }
 
+    [Fact]
+    public void GamepadSlotRouter_ClassifiesBoundedRedundantDisconnectBurst_WithoutWeakeningReplayProtection()
+    {
+        var router = new GamepadSlotRouter();
+        var cfg = new GamepadSlotConfig(1, "P1", VirtualGamepadProfile.Xbox360, "192.0.2.10", "1234:5678");
+        router.RegisterMountedSlot(cfg, observedOsSlotIndex: 0, supportsRumble: true);
+
+        var t0 = DateTimeOffset.UtcNow;
+        var e0 = TimeSpan.FromSeconds(10);
+        Assert.True(router.ApplyFrame(new(GamepadUdpMessageType.State, 1, 500UL, 10, GamepadInputState.Neutral), t0, e0).Accepted);
+
+        // 1st Disconnect retires epoch 500 and anchors BaseSeq = 11.
+        var firstDisc = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 500UL, 11, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromMilliseconds(10));
+        Assert.True(firstDisc.Accepted);
+        Assert.True(firstDisc.ZeroRumble);
+
+        // Out-of-order unseen follow-up Disconnects within +1..+4 and <= 2s classify as REDUNDANT_DISCONNECT.
+        var disc13 = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 500UL, 13, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromMilliseconds(15));
+        Assert.False(disc13.Accepted);
+        Assert.Equal("REDUNDANT_DISCONNECT", disc13.DropReason);
+
+        var disc12 = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 500UL, 12, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromMilliseconds(20));
+        Assert.False(disc12.Accepted);
+        Assert.Equal("REDUNDANT_DISCONNECT", disc12.DropReason);
+
+        // Replaying the SAME sequence (12) again MUST be rejected as RETIRED_EPOCH (replay), not REDUNDANT_DISCONNECT.
+        var replay12 = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 500UL, 12, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromMilliseconds(25));
+        Assert.False(replay12.Accepted);
+        Assert.Equal("RETIRED_EPOCH", replay12.DropReason);
+
+        // State frame on the retired epoch MUST still be rejected as RETIRED_EPOCH.
+        var stateOnRetired = router.ApplyFrame(new(GamepadUdpMessageType.State, 1, 500UL, 14, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromMilliseconds(30));
+        Assert.False(stateOnRetired.Accepted);
+        Assert.Equal("RETIRED_EPOCH", stateOnRetired.DropReason);
+
+        // Beyond +4 anchored burst (seq 16) MUST be rejected as RETIRED_EPOCH (window never slides!).
+        var beyondBurst = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 500UL, 16, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromMilliseconds(35));
+        Assert.False(beyondBurst.Accepted);
+        Assert.Equal("RETIRED_EPOCH", beyondBurst.DropReason);
+
+        // After >2s window expires, even an unseen delta (+3 -> seq 14) MUST be rejected as RETIRED_EPOCH.
+        var expiredWindow = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 500UL, 14, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromSeconds(3));
+        Assert.False(expiredWindow.Accepted);
+        Assert.Equal("RETIRED_EPOCH", expiredWindow.DropReason);
+
+        // Overflow safety near uint.MaxValue.
+        var highBase = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 501UL, uint.MaxValue - 1, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromSeconds(5));
+        Assert.True(highBase.Accepted);
+        var highFollowup = router.ApplyFrame(new(GamepadUdpMessageType.Disconnect, 1, 501UL, uint.MaxValue, GamepadInputState.Neutral), t0, e0 + TimeSpan.FromSeconds(5.1));
+        Assert.Equal("REDUNDANT_DISCONNECT", highFollowup.DropReason);
+    }
+
     private sealed class SteppingTimerClock(long maxStepMs) : TimeProvider
     {
         private long _timestampMs;

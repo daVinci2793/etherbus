@@ -596,7 +596,7 @@ public sealed class LinuxEvdevGamepadSenderWorker(
 
     private void SendFrame(ActiveSlotStream stream, GamepadUdpMessageType msgType, GamepadInputState state)
     {
-        (ulong epoch, uint seq) = stream.NextSequence();
+        (ulong epoch, uint seq) = stream.NextSequence(allowEpochRollover: msgType != GamepadUdpMessageType.Disconnect);
         var encoded = GamepadUdpCodec.EncodeInputFrame(
             new GamepadUdpInputFrame(msgType, stream.SlotIndex, epoch, seq, state),
             stream.SharedKey);
@@ -675,10 +675,10 @@ public sealed class LinuxEvdevGamepadSenderWorker(
         public long PacketsSent;
         public long RumbleApplied;
 
-        public (ulong Epoch, uint Seq) NextSequence()
+        public (ulong Epoch, uint Seq) NextSequence(bool allowEpochRollover = true)
         {
             using var guard = _seqLock.EnterScope();
-            if (_sequenceNumber >= SequenceRolloverThreshold)
+            if (allowEpochRollover && _sequenceNumber >= SequenceRolloverThreshold)
             {
                 _sessionEpoch = GenerateNonZeroEpoch();
                 _sequenceNumber = 0;

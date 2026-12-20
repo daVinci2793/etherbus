@@ -193,11 +193,13 @@
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Diagnostics" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource FgPrimary}" VerticalAlignment="Center" Margin="0,0,16,0"/>
                                     <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,4,12,4">
-                                            <TextBlock Text="Auto-refresh (3s)" FontSize="12" Foreground="{DynamicResource FgSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                            <ui:ToggleSwitch x:Name="tglDiagnosticsAutoRefresh" Click="TglDiagnosticsAutoRefresh_Click"
-                                                             ToolTip="Poll local and paired host telemetry every 3 seconds while this tab is visible"/>
-                                        </StackPanel>
+                                        <ComboBox x:Name="cboDiagnosticsRefresh" Height="34" MinWidth="166" SelectedIndex="0" Margin="0,2,8,2"
+                                                  SelectionChanged="CboDiagnosticsRefresh_SelectionChanged"
+                                                  ToolTip="Choose manual refresh, 3s polling with 15-minute auto-pause, or continuous 3s polling (pauses automatically when Windows locks; unreachable hosts back off exponentially up to 60s)">
+                                            <ComboBoxItem Content="Auto-refresh: Off"/>
+                                            <ComboBoxItem Content="Auto: 3s (15 min)"/>
+                                            <ComboBoxItem Content="Auto: 3s (Continuous)"/>
+                                        </ComboBox>
                                         <ui:Button x:Name="btnRefreshDiagnostics" Appearance="Secondary" Icon="{ui:SymbolIcon ArrowClockwise24}" Content="Refresh" Height="34" Margin="0,2,8,2" Click="BtnRefreshDiagnostics_Click"/>
                                         <ui:Button x:Name="btnCopyRedactedDiagnostics" Appearance="Primary" Icon="{ui:SymbolIcon Copy24}" Content="Copy Redacted Diagnostics" Height="34" Margin="0,2,0,2" Click="BtnCopyRedactedDiagnostics_Click"
                                                    ToolTip="Copy a support-safe telemetry snapshot with all IPs, nicknames, fingerprints, and serial numbers stripped"/>
