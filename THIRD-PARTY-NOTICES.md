@@ -11,7 +11,7 @@ depend on the components below, each used under its own license. The license tex
 | .NET runtime and base class libraries | 10.x | MIT | Windows packages (self-contained); Linux packages use the installed `dotnet-runtime-10.0` |
 | Microsoft.Extensions.* (Hosting, Hosting.Systemd, Hosting.WindowsServices, Logging, DependencyInjection) | 10.0.x | MIT | Windows and Linux packages |
 | OpenTelemetry .NET (`OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.OpenTelemetryProtocol`) | 1.22.0 | Apache-2.0 | Windows and Linux packages |
-| USB ID Repository (`usb.ids`) | see `windows/vendor/usbip-win2/PROVENANCE.md` | GPL-2.0-or-later or BSD-3-Clause (current upstream releases) | Windows packages |
+| USB ID Repository (`usb.ids`) | 2026.11.25 | GPL-2.0-or-later or BSD-3-Clause (project statement at http://www.linux-usb.org/usb-ids.html; EtherBus uses the BSD-3-Clause option) | Windows packages |
 | Microsoft Visual C++ 2015-2022 Redistributable (x64) | downloaded by Setup.exe | Microsoft Software License Terms (shown by its installer) | Windows Setup.exe only |
 
 Sources and provenance for the vendored usbip-win2 binaries are recorded in
@@ -36,6 +36,40 @@ modification, are permitted provided that the following conditions are met:
 2. Redistributions in binary form must reproduce the above copyright notice,
    this list of conditions and the following disclaimer in the documentation
    and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## BSD 3-Clause License (USB ID Repository, `usb.ids`)
+
+The Linux USB ID Repository states at http://www.linux-usb.org/usb-ids.html that it is available under the terms of
+either the GNU General Public License (version 2 or later) or the 3-clause BSD License. The `usb.ids` file header
+carries no license text, and the GitHub mirror https://github.com/usbids/usbids ships a GPL-3.0 `LICENSE` file that
+differs from the project page. EtherBus redistributes `usb.ids` under the 3-clause BSD option, which is compatible
+with the EtherBus GPLv3 license. The project page names no copyright holder, so none is listed here; the file is
+maintained by Stephen J. Gowdy and contributors.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
 AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
@@ -254,3 +288,61 @@ Copyright The OpenTelemetry Authors
 
    END OF TERMS AND CONDITIONS
 ```
+
+## Android app libraries
+
+The Android app resolves the libraries below on its `releaseRuntimeClasspath`
+(`gradlew :app:dependencies --configuration releaseRuntimeClasspath`). Every artifact declares
+the Apache License, Version 2.0 in its POM, and the full text is reproduced in the section above. R8 shrinking may remove unused
+parts of these libraries from the release APK. POM-only BOM artifacts (Compose BOM, kotlinx
+coroutines BOM, kotlinx serialization BOM) contain no code and are omitted. A plain-text copy of
+this section ships in the APK as `assets/third_party_notices.txt`.
+
+| Library | Version | License | Link |
+|---|---|---|---|
+| AndroidX Activity (`activity`, `activity-compose`, `activity-ktx`) | 1.13.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/activity |
+| AndroidX Annotation (`annotation`, `annotation-jvm`) | 1.9.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/annotation |
+| AndroidX Annotation Experimental | 1.4.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/annotation |
+| AndroidX Arch Core (`core-common`, `core-runtime`) | 2.2.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/arch-core |
+| AndroidX Autofill | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/autofill |
+| AndroidX Collection (`collection`, `collection-jvm`, `collection-ktx`) | 1.5.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/collection |
+| AndroidX Compose Animation (`animation`, `animation-core`) | 1.10.6 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/compose-animation |
+| AndroidX Compose Foundation (`foundation`, `foundation-layout`) | 1.10.6 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/compose-foundation |
+| AndroidX Compose Material Icons (`material-icons-core`, `material-icons-extended`) | 1.7.8 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/compose-material |
+| AndroidX Compose Material Ripple | 1.10.6 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/compose-material |
+| AndroidX Compose Material3 | 1.4.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/compose-material3 |
+| AndroidX Compose Runtime (`runtime`, `runtime-annotation`, `runtime-retain`, `runtime-saveable`) | 1.10.6 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/compose-runtime |
+| AndroidX Compose UI (`ui`, `ui-geometry`, `ui-graphics`, `ui-text`, `ui-tooling-preview`, `ui-unit`, `ui-util`) | 1.10.6 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/compose-ui |
+| AndroidX Concurrent Futures | 1.1.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/concurrent |
+| AndroidX Core (`core`, `core-ktx`) | 1.18.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/core |
+| AndroidX Core ViewTree | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/core |
+| AndroidX CustomView PoolingContainer | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/customview |
+| AndroidX DocumentFile | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/documentfile |
+| AndroidX DynamicAnimation | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/dynamicanimation |
+| AndroidX Emoji2 | 1.4.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/emoji2 |
+| AndroidX Graphics Path | 1.0.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/graphics |
+| AndroidX Interpolator | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/interpolator |
+| AndroidX Legacy Support Core Utils | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/legacy |
+| AndroidX Lifecycle (`lifecycle-common`, `lifecycle-livedata`, `lifecycle-process`, `lifecycle-runtime`, `lifecycle-viewmodel` and their `-ktx`, `-compose`, `-savedstate`, `-core` variants) | 2.10.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/lifecycle |
+| AndroidX Loader | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/loader |
+| AndroidX LocalBroadcastManager | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/localbroadcastmanager |
+| AndroidX NavigationEvent (`navigationevent`, `navigationevent-compose`) | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/navigationevent |
+| AndroidX Print | 1.0.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/print |
+| AndroidX ProfileInstaller | 1.4.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/profileinstaller |
+| AndroidX SavedState (`savedstate`, `savedstate-compose`, `savedstate-ktx`) | 1.4.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/savedstate |
+| AndroidX Startup Runtime | 1.1.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/startup |
+| AndroidX Tracing | 1.2.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/tracing |
+| AndroidX Transition | 1.6.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/transition |
+| AndroidX VersionedParcelable | 1.1.1 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/versionedparcelable |
+| AndroidX Window (`window`, `window-core`) | 1.5.0 | Apache-2.0 | https://developer.android.com/jetpack/androidx/releases/window |
+| Guava ListenableFuture (`com.google.guava:listenablefuture`) | 1.0 | Apache-2.0 | https://github.com/google/guava |
+| JetBrains Annotations | 23.0.0 | Apache-2.0 | https://github.com/JetBrains/java-annotations |
+| Kotlin Standard Library (`kotlin-stdlib`, `kotlin-stdlib-common`) | 2.4.21 | Apache-2.0 | https://github.com/JetBrains/kotlin |
+| kotlinx.coroutines (`kotlinx-coroutines-core`, `kotlinx-coroutines-android`) | 1.9.0 | Apache-2.0 | https://github.com/Kotlin/kotlinx.coroutines |
+| kotlinx.serialization (`kotlinx-serialization-core`) | 1.7.3 | Apache-2.0 | https://github.com/Kotlin/kotlinx.serialization |
+| JSpecify | 1.0.0 | Apache-2.0 | https://github.com/jspecify/jspecify |
+
+The Apache License, Version 2.0 applies to every library above. Its full text appears under
+"Apache License 2.0 (OpenTelemetry .NET)" earlier in this file. The copyright holders are the
+respective authors named in each project's source repository (The Android Open Source Project,
+JetBrains s.r.o. and Kotlin contributors, Google Inc., and the JSpecify authors).
