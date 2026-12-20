@@ -73,12 +73,12 @@ On .NET, `IpcTransportListener` owns the Windows Named Pipe and Linux Unix Domai
 Socket accept loops (keeping an owned listener open across client saturation and
 bounding per-command dispatch), `ServiceSnapshotStore` manages thread-safe
 snapshot and normalized slot state, and `NamedPipeIpcServer` routes IPC commands.
-`GamepadSlotWorker` groups paired Android leases by certificate fingerprint and
+`GamepadSlotWorker` groups paired Linux and Android leases by certificate fingerprint and
 delegates rate-limited, order-preserving rumble transmission to `RumbleDispatcher`,
-which serializes limiter decisions, UDP sends, and ownership revocation under one
+which serializes limiter decisions, per-slot test-rumble generation arbitration, UDP sends, and ownership revocation under one
 lock. `EtherBus.UI` splits sidecar lifecycle into `SidecarManager` and view logic
 into focused partial files (`MainWindow.Devices.cs`, `MainWindow.Gamepads.cs`,
-`MainWindow.Settings.cs`).
+`MainWindow.Diagnostics.cs`, `MainWindow.Settings.cs`, `GamepadTesterPanel.cs`, `TextInputDialog.cs`).
 
 The worker serializes native remounts, incoming frames and neutralization through
 one routing semaphore. Slow TLS renewals use a separate configuration semaphore.
