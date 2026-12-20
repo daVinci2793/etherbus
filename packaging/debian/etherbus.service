@@ -30,6 +30,13 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/etherbus /run/etherbus /run/vhci_hcd
 NoNewPrivileges=true
+# Every privileged operation uses root ownership of the sysfs, /dev/uinput, /dev/input and state paths,
+# so the bounding set is intentionally empty. ProtectClock= is deliberately not used: it injects a
+# DeviceAllow= rule that would close the device policy without admitting /dev/uinput.
+CapabilityBoundingSet=
+DevicePolicy=closed
+DeviceAllow=/dev/uinput rw
+DeviceAllow=char-input rw
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictRealtime=true
 RestrictSUIDSGID=true
