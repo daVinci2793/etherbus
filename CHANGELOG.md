@@ -1,5 +1,34 @@
 # Changelog
 
+## [2.6.0](https://github.com/daVinci2793/etherbus/compare/v2.5.0...v2.6.0) (2026-12-20)
+
+
+### Features
+
+* **android:** signer preflight before install and Gradle dependency verification ([0735c11](https://github.com/daVinci2793/etherbus/commit/0735c111c0a85826f599a9ede6bd61c464da5653))
+* **debian:** empty capability bounding set and closed device policy ([1617181](https://github.com/daVinci2793/etherbus/commit/1617181338f86a8eb4ab05d5b05d71b78e1cb3aa))
+* **hub:** classify match_busid capacity and warn once per change ([6f22fcb](https://github.com/daVinci2793/etherbus/commit/6f22fcba6a3b77b8a3da7ad00239ff9df974d51d))
+* **hub:** enforce allowedClientCidrs and harden hub pairing state ([518b942](https://github.com/daVinci2793/etherbus/commit/518b94294ff56a81d6f95d736d3b798d0dd543bc))
+* **ui:** PerMonitorV2 DPI awareness and UI Automation names ([959708e](https://github.com/daVinci2793/etherbus/commit/959708eac140c3e3c63cfdf3aef349481c573013))
+* **windows:** install the gamepad driver from the elevated installer and gate runtime installs ([fbbc118](https://github.com/daVinci2793/etherbus/commit/fbbc118e64e6cab5b8d3b6d2f9c0f510e27c1205))
+* **windows:** verify pipe servers, trim service privileges, secure state dir without following links ([af0bb79](https://github.com/daVinci2793/etherbus/commit/af0bb79607f4427cafc660d15f1059c028549128))
+
+
+### Bug Fixes
+
+* **android:** validate update asset names, bound downloads, unexport receivers ([b8fb1cd](https://github.com/daVinci2793/etherbus/commit/b8fb1cd80d2b5da9c47d49fc6c0c5bb51931a815))
+* **android:** verify the Linux and macOS aapt2 artifacts ([48abf9a](https://github.com/daVinci2793/etherbus/commit/48abf9a80557625e8f4d54da7c89fabe9c589427))
+* **diagnostics:** classify redundant disconnect bursts and add per-peer backoff ([#39](https://github.com/daVinci2793/etherbus/issues/39)) ([ec23cbc](https://github.com/daVinci2793/etherbus/commit/ec23cbca0c7d034454ba4670e6a94b4815c1212d))
+* **service:** bound IPC replies and harden state persistence and receive loops ([7db16dc](https://github.com/daVinci2793/etherbus/commit/7db16dc5f3c6a186ab3539ac225db1de1e45c9a3))
+* **windows:** enable SeRestorePrivilege before assigning the state directory owner ([1c7fbb4](https://github.com/daVinci2793/etherbus/commit/1c7fbb4e55976fa93b4ad9f323f132648c59171e))
+
+
+### Documentation
+
+* document the hardened trust boundaries and installer driver step ([7171864](https://github.com/daVinci2793/etherbus/commit/71718642d37fb0f9df6b882489c9679b1f8dab95))
+* refresh README, topology schematics, and v2.5.0 screenshots ([#37](https://github.com/daVinci2793/etherbus/issues/37)) ([46c7399](https://github.com/daVinci2793/etherbus/commit/46c7399d75f06aad6b9c8b10cef8385e575c6d30))
+* **security:** document pipe identity, service privileges, state dir handling and Android port trust ([65a613a](https://github.com/daVinci2793/etherbus/commit/65a613a90472a5872974ec87ff46f18d4df377a7))
+
 ## [2.5.0](https://github.com/daVinci2793/etherbus/compare/v2.4.1...v2.5.0) (2026-12-19)
 
 
