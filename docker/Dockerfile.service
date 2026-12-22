@@ -43,7 +43,7 @@ RUN test -n "$ETHERBUS_TEST_RUN_ID" && \
 FROM scratch AS publish-export
 COPY --from=build /app/publish/ /
 
-FROM mcr.microsoft.com/dotnet/runtime:10.0@sha256:fd9f0ef6eebba5a6b277dc9bdc035f0e026b01cd76b7f31ebb589fae2ed552b6 AS runtime
+FROM mcr.microsoft.com/dotnet/runtime:10.0@sha256:3060a8127b75c80630db14cd7387cab7edab7dd8f51468baf37e03f7aceda7f8 AS runtime
 ARG ETHERBUS_EPHEMERAL=false
 LABEL org.opencontainers.image.source="https://github.com/daVinci2793/etherbus" \
       com.etherbus.project="etherbus" \
