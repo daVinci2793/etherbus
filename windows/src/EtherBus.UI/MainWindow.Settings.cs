@@ -47,7 +47,7 @@ public partial class MainWindow
         {
             panelPairedHosts.Children.Add(new System.Windows.Controls.TextBlock
             {
-                Text = "No paired hosts yet. Pair an Android host by IP above or from a discovered host card.",
+                Text = "No paired hosts yet. Pair a Linux or Android TV host by IP above or from a discovered host card.",
                 FontSize = 12,
                 Foreground = fgSecondary,
                 TextWrapping = TextWrapping.Wrap,

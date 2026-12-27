@@ -115,7 +115,7 @@ internal sealed class PairHostDialog : FluentWindow
         _step1Panel = new StackPanel();
         _step1Panel.Children.Add(new System.Windows.Controls.TextBlock
         {
-            Text = "On Android TV, open Settings > Control Pairing > Pair a PC. Compare the entire fingerprint below with the TV screen before continuing.",
+            Text = "On the host, open Settings > Pair a PC (Android TV) or run 'sudo etherbus-cli pair' (Linux). Compare the entire fingerprint below with the host before continuing.",
             FontSize = 12.5,
             Foreground = fgSecondary,
             TextWrapping = TextWrapping.Wrap,
@@ -201,7 +201,7 @@ internal sealed class PairHostDialog : FluentWindow
         var codeCardStack = new StackPanel();
         codeCardStack.Children.Add(new System.Windows.Controls.TextBlock
         {
-            Text = "Enter the six-digit pairing code shown on Android:",
+            Text = "Enter the six-digit pairing code shown on the host:",
             FontSize = 12.5,
             Foreground = fgSecondary,
             Margin = new Thickness(0, 0, 0, 10)
@@ -454,7 +454,7 @@ internal sealed class PairHostDialog : FluentWindow
 
             SetSubmitting(false);
             ShowError(string.IsNullOrWhiteSpace(result.ErrorMessage)
-                ? "Pairing failed. Check the code on Android and try again."
+                ? "Pairing failed. Check the code on the host and try again."
                 : result.ErrorMessage);
             _codeInput.Focus();
             _codeInput.SelectAll();

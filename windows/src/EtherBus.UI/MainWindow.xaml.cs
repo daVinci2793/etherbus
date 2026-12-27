@@ -201,7 +201,7 @@ public partial class MainWindow : FluentWindow
                 : $"v{uiVer} (svc v{h.Version})";
             txtVersion.ToolTip = $"EtherBus UI v{uiVer} · Service v{h.Version} (PID {h.Pid})";
             txtAboutSubtitle.Text = $"EtherBus v{uiVer} · Service v{h.Version} · .NET {Environment.Version.Major}.{Environment.Version.Minor}";
-            txtAboutDetails.Text = $"UI Version: {uiVer}\nService Version: {h.Version} ({(h.IsWindowsService ? "Windows Service" : "App-Only Sidecar")})\nRuntime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})\nLicense: MIT";
+            txtAboutDetails.Text = $"UI Version: {uiVer}\nService Version: {h.Version} ({(h.IsWindowsService ? "Windows Service" : "App-Only Sidecar")})\nRuntime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})\nLicense: GNU GPL v3.0";
             if (h.IsWindowsService)
             {
                 txtServiceBadge.Text = "Windows Service";
@@ -246,7 +246,7 @@ public partial class MainWindow : FluentWindow
             txtServiceModeTitle.Text = "Background Engine Offline";
             txtServiceDetails.Text = health.ErrorMessage;
             txtAboutSubtitle.Text = $"EtherBus v{uiVer} · Service offline";
-            txtAboutDetails.Text = $"UI Version: {uiVer}\nService Version: Offline\nRuntime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})\nLicense: MIT";
+            txtAboutDetails.Text = $"UI Version: {uiVer}\nService Version: Offline\nRuntime: {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})\nLicense: GNU GPL v3.0";
         }
     }
 

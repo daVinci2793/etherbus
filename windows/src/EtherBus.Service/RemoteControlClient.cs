@@ -35,7 +35,7 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
     {
         if (!IsFingerprint(payload.Fingerprint) || !PairingCodeRegex().IsMatch(payload.Code ?? ""))
         {
-            return Result<PairedHost>.Fail("PAIRING_INPUT", "Confirm the displayed fingerprint and enter the six-digit Android code.");
+            return Result<PairedHost>.Fail("PAIRING_INPUT", "Confirm the displayed fingerprint and enter the six-digit host pairing code.");
         }
 
         var existing = credentials.Find(payload.Host.Trim(), payload.Fingerprint);
@@ -61,7 +61,7 @@ public sealed partial class RemoteControlClient(ControlCredentialStore credentia
 
             var saved = credentials.Save(new(result.Value.Fingerprint, clientId, token, [], DateTimeOffset.UtcNow), payload.Host.Trim());
             return saved.IsSuccess ? saved : Result<PairedHost>.Fail(saved.ErrorCode,
-                "Pairing succeeded on Android, but local saving failed. Revoke this PC on Android before retrying.");
+                "Pairing succeeded on the host, but local saving failed. Revoke this PC on the host before retrying.");
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException)
         {

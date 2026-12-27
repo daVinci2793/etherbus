@@ -783,7 +783,7 @@ public partial class MainWindow
             if (!result.IsSuccess && ConfirmDialog.Show(
                 this,
                 "Host Unreachable",
-                $"{result.ErrorMessage}\n\nRevoke this PC in Android Settings when the host is back online. Remove only the local credentials from this PC now?",
+                $"{result.ErrorMessage}\n\nRevoke this PC on the host when it is back online. Remove only the local credentials from this PC now?",
                 SymbolRegular.Warning24,
                 "Remove Locally",
                 ControlAppearance.Danger))

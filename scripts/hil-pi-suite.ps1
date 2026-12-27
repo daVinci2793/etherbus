@@ -370,11 +370,13 @@ try {
     $pairLines = $pairCheck.StdOut -split "`n", 2
     if ($pairLines[0].Trim() -eq "0") { throw "Non-root '$sshUser' unexpectedly succeeded on root-only 'etherbus-cli pair'." }
 
-    # Root-level check: /var/lib/etherbus 0700, secrets 0600, unrelated user 'nobody' rejected by IPC socket/SO_PEERCRED (not a su usage error).
+    # Root-level check: /var/lib/etherbus 0700, hub TLS identity and secrets 0600, unrelated user 'nobody' rejected by IPC socket/SO_PEERCRED (not a su usage error).
     $secScript = @'
 set -e
 [ "$(stat -c %a /var/lib/etherbus)" = "700" ]
-for f in /var/lib/etherbus/gamepad.key /var/lib/etherbus/hub-key.pem; do
+[ -f /var/lib/etherbus/hub-tls.pfx ]
+[ "$(stat -c %a /var/lib/etherbus/hub-tls.pfx)" = "600" ]
+for f in /var/lib/etherbus/gamepad.key /var/lib/etherbus/controllers.json /var/lib/etherbus/hub-peers.json; do
   [ ! -e "$f" ] || [ "$(stat -c %a "$f")" = "600" ]
 done
 nobody_out="$(su -s /bin/sh nobody -c 'etherbus-cli status --json' 2>&1)" && exit 99

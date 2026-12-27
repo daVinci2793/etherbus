@@ -9,7 +9,7 @@ USB/IP imports on TCP 3240 work independently of pairing. Use the host firewall 
 First, get the certificate fingerprint and single-use pairing code from the host:
 
 - **Android TV:** Open **Settings > Pair a PC**. Leave the dialog open because closing it cancels the code, which otherwise expires after five minutes.
-- **Linux:** Run `sudo etherbus-cli pair` on the host. Use the fingerprint and code it prints even if the PC's prompt mentions Android. The code expires after two minutes by default.
+- **Linux:** Run `sudo etherbus-cli pair` on the host. The code expires after two minutes by default.
 
 On a Windows PC, enter the host address under **Settings** and select **Pair Host**, or select **Pair** on a discovered host under **Devices**. Compare the entire fingerprint with the one on the host before confirming the match and entering the six-digit code. You can then save gamepad slots or device policies and check the host's authorization and lease status.
 

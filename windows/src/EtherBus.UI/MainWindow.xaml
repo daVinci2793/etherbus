@@ -284,9 +284,9 @@
                                         </Grid.ColumnDefinitions>
                                         <ui:TextBox Grid.Column="0" x:Name="txtPairHostAddress" AutomationProperties.Name="Host to pair" Height="34" VerticalContentAlignment="Center" Margin="0,0,10,0"
                                                     PlaceholderText="Host IP or hostname (e.g. 192.168.1.50)" KeyDown="TxtPairHostAddress_KeyDown"
-                                                    ToolTip="Enter an Android host IP or hostname to pair for encrypted control"/>
+                                                    ToolTip="Enter a host IP or hostname to pair for encrypted control"/>
                                         <ui:Button Grid.Column="1" x:Name="btnSettingsPairHost" Appearance="Primary" Icon="{ui:SymbolIcon LockClosed24}" Content="Pair Host" Height="34" Click="BtnSettingsPairHost_Click"
-                                                   ToolTip="Confirm the Android host fingerprint and pair for encrypted control"/>
+                                                   ToolTip="Confirm the host fingerprint and pair for encrypted control"/>
                                     </Grid>
                                     <StackPanel x:Name="panelPairedHosts" Margin="0,12,0,0"/>
                                 </StackPanel>

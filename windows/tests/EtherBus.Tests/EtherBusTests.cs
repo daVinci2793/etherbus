@@ -888,7 +888,7 @@ public class EtherBusTests
         var result = PairingDisplay.NormalizePairingCode(raw);
         Assert.False(result.IsSuccess);
         Assert.Equal("INVALID_PAIRING_CODE", result.ErrorCode);
-        Assert.Equal("Enter the six-digit code shown on Android.", result.ErrorMessage);
+        Assert.Equal("Enter the six-digit code shown on the host.", result.ErrorMessage);
     }
 
     [Fact]

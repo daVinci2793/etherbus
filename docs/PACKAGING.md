@@ -113,7 +113,7 @@ Build the package with `packaging/debian/build-deb.sh <version> <amd64|arm64> <p
 
 - `/usr/lib/etherbus/EtherBus.Service`: daemon binaries, with PDBs stripped.
 - `/usr/lib/systemd/system/etherbus.service`: the `systemd` unit, whose sandbox is described below.
-- `/usr/share/doc/etherbus-service/copyright`: DEP-5 machine-readable copyright crediting `EtherBus` & `USBAnywhere` under GPL-3.0+, plus the bundled OpenTelemetry and Microsoft.Extensions assemblies.
+- `/usr/share/doc/etherbus-service/copyright`: DEP-5 machine-readable copyright crediting `EtherBus` & `USBAnywhere` under GPL-3.0, plus the bundled OpenTelemetry and Microsoft.Extensions assemblies.
 - `/usr/share/doc/etherbus-service/THIRD-PARTY-NOTICES.md`: third-party license texts. The Windows packages install the same file next to `LICENSE`.
 - `/usr/share/doc/etherbus-service/changelog.Debian.gz`
 

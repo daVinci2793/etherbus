@@ -94,7 +94,7 @@ The package loads `vhci-hcd` and `uinput` at boot through `/usr/lib/modules-load
 
 Both hosts require pairing for virtual gamepads and remote configuration. The Windows app also needs to pair before it can list devices on a Linux host, even for USB/IP. If you're using the Linux `usbip` tools directly, skip to [step 4](#4-share-a-device-and-check-that-it-works).
 
-On the host, open **Settings > Pair a PC** on Android TV or run `sudo etherbus-cli pair` on Linux. Keep the SHA-256 certificate fingerprint and single-use, six-digit code in view. Compare all 64 hex digits of the fingerprint on the PC with the host's copy before entering the code. When pairing a Linux host, enter the fingerprint and code from `etherbus-cli pair` even if the client prompt mentions Android.
+On the host, open **Settings > Pair a PC** on Android TV or run `sudo etherbus-cli pair` on Linux. Keep the SHA-256 certificate fingerprint and single-use, six-digit code in view. Compare all 64 hex digits of the fingerprint on the PC with the host's copy before entering the code.
 
 - **Windows:** In **Settings**, enter the host's IP and click **Pair Host**. After pairing, enter the address under **Devices** and click **Query Host**, even if an earlier query showed the host with an empty list. For Android TV, you can also use **Scan LAN** and click **Pair** on the host card.
 - **Linux:** Run `sudo etherbus-service --pair 192.0.2.10` with your host's address (omit `sudo` if you're in the `etherbus` group). Type `MATCH` after verifying the fingerprint, then enter the code.

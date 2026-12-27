@@ -97,6 +97,7 @@ Tier 0 always runs and needs no USB peripherals. Tier 1 tests only the fixtures 
 | USB 2.0 (black) | Full-Speed / HID | Wired gamepad or USB mouse | Interrupt endpoint enumeration and clean teardown |
 
 ### Setup & Execution
+
 1. Copy `scripts/hil-profile.example.json` to `.hil-profile.local.json`, which git ignores. Fill in your Pi's IP, SSH user and key, the DPAPI sudo secret path, and the test fixtures you explicitly opt into.
    - Never commit `.hil-profile.local.json`. Committed examples should use RFC 5737 documentation IPs (`192.0.2.x`).
    - Mass Storage write verification runs only with `"allowDestructiveWriteTest": true` set explicitly and a dedicated scratch volume, which you can pin with `"expectedVolumeLabel"`.
@@ -112,6 +113,7 @@ Tier 0 always runs and needs no USB peripherals. Tier 1 tests only the fixtures 
 ```
 
 ### What `hil-pi-suite.ps1` asserts
-- **Tier 0:** Checks SSH, `etherbus-cli --version`, and `hostActive`. It records a journald cursor and `boot_id` baseline for the post-run gate. It verifies the `/var/lib/etherbus` (`0700`) directory and `gamepad.key` (`0600`) permissions, plus `SO_PEERCRED` authorization (`etherbus` group read allowed, root-only `pair` denied, `nobody` denied). It also confirms that Windows `EtherBus.Service` and `usbip2_filter` are active. The remaining checks call `QueryRemoteMetrics` over live certificate-pinned TLS on `3246` and check `/dev/uinput`.
+
+- **Tier 0:** Checks SSH, `etherbus-cli --version`, and `hostActive`. It records a journald cursor and `boot_id` baseline for the post-run gate. It verifies the `/var/lib/etherbus` (`0700`) directory and secret file permissions (`hub-tls.pfx` required at `0600`, plus `gamepad.key`, `controllers.json`, and `hub-peers.json` at `0600` when present), along with `SO_PEERCRED` authorization (`etherbus` group read allowed, root-only `pair` denied, `nobody` denied). It also confirms that Windows `EtherBus.Service` and `usbip2_filter` are active. The remaining checks call `QueryRemoteMetrics` over live certificate-pinned TLS on `3246` and check `/dev/uinput`.
 - **Tier 1:** Runs an explicit attach, verify, clean-detach, and re-attach cycle for each fixture. It leaves active sessions alone unless you pass `-ForceDetachExisting`.
 - **Post-run kernel gate:** Scans the Pi's `journalctl -k --after-cursor=<startCursor>` output. The gate fails on unexpected `invalid epnum`, soft lockup (`blocked for more than`), `BUG:`, `Oops:`, or `Call Trace` lines, and on an unexpected reboot, which shows up as a `boot_id` change.
