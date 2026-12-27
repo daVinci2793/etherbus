@@ -28,7 +28,7 @@ Administrator-authored opt-in external OTLP export configuration loaded strictly
 | `ServiceInstanceId` | `string?` | Optional stable node name; defaults to machine hostname |
 | `TraceSamplingRatio` | `double` | `[0.0, 1.0]`, default `1.0` |
 | `MetricExportIntervalSeconds` | `int` | `[5, 300]`, default `15` (used by `PeriodicExportingMetricReaderOptions`) |
-| `ExportTimeoutSeconds` | `int` | `[1, 5]`, default `2` (fits cleanly inside the 5-second total shutdown budget) |
+| `ExportTimeoutSeconds` | `int` | `[1, 5]`, default `2` (fits inside the 5-second total shutdown budget) |
 | `MaxQueueSize` | `int` | `[128, 8192]`, default `2048` (used by trace/log `BatchExportProcessorOptions`) |
 
 ### `TelemetryConfigValidationResult` (Phase 2)
@@ -89,7 +89,7 @@ Singleton registered in DI holding:
 Sealed `EventSource` (`[EventSource(Name = "EtherBus-Service")]`) emitting native ETW (Windows) and EventPipe (Linux) events with `if (!IsEnabled()) return;` fast-path guards, strict `[Event]`/`WriteEvent` ID and parameter parity, and `[NonEvent]` on all wrapper helpers.
 
 ### `EtherBusLog` (`static partial class`)
-Compile-time `[LoggerMessage]` source-generated logging methods grouped by subsystem (`1000` Service/Lifecycle, `2000` IPC/Auth, `3000` USB/IP Client & Reconciler, `4000` Linux USB/IP Host & Netlink, `5000` Virtual Gamepad & Rumble). Uses allowlisted structured fields and fixed domain `Result.ErrorCode` values; never logs raw protocol lines, auth headers, credentials, or untrusted exception strings containing raw wire input.
+Compile-time `[LoggerMessage]` source-generated logging methods grouped by subsystem (`1000` Service/Lifecycle, `2000` IPC/Auth, `3000` USB/IP Client & Reconciler, `4000` Linux USB/IP Host & Netlink, `5000` Virtual Gamepad & Rumble). It uses allowlisted structured fields and fixed domain `Result.ErrorCode` values. It never logs raw protocol lines, auth headers, credentials, or untrusted exception strings containing raw wire input.
 
 ### `LocalMetricsCollector` (`IDisposable`)
 In-process `MeterListener` subscribed solely to `"EtherBus.Service"` instruments and started eagerly before workers launch. Uses preallocated fixed metric slots updated via `Interlocked` operations (zero per-packet heap allocation and zero shared lock contention at 1000 Hz); calls `RecordObservableInstruments()` outside locks before copying a bounded snapshot for `GET_METRICS`.

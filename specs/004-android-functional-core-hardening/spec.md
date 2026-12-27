@@ -1,8 +1,10 @@
 # Feature Specification: Android Functional-Core Refactor & Security Hardening
 
 **Feature Branch**: `004-android-functional-core-hardening`
+
 **Created**: 2026-12-10
-**Status**: Source implementation and local JVM/native/R8 gates complete; Android Keystore, navigation and physical-device acceptance remain open in `tasks.md`.
+
+**Status**: Implemented. Source, JVM/native/R8, Keystore TLS (`T005a`), and TV navigation (`T019`) checks are complete; only physical Adopted Storage hotplug acceptance (`T013`) remains open in `tasks.md`.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -14,15 +16,17 @@ A user runs EtherBus on an NVIDIA Shield TV / Android TV box on their home netwo
 
 ### User Story 2 - Pure Kotlin JVM Functional Core (`android:core`) (Priority: P1)
 
-A developer adds or modifies gamepad protocol codecs, XInput parsers, lease state transitions, or USB storage/category safety rules on Android without needing an Android emulator, mocked `Context`, or mocked `UsbManager`. All pure domain logic lives in a standalone Kotlin JVM Gradle module (`android:core`) with zero `android.*` dependencies and explicit `CoreResult<T>` discriminated return types (Constitution Article I.1, I.2).
+A developer can test a gamepad codec, XInput parser, lease transition, or USB storage rule on the JVM without an Android emulator or mocks of `Context` and `UsbManager`. The Kotlin module `android:core` has no `android.*` dependencies and returns `CoreResult<T>` for operations that can fail (Constitution Article I.1, I.2).
 
 **Independent Test**: Run `./gradlew :core:test` on any JVM host without an Android SDK emulator and confirm all pure codec, parser, lease reducer, serial matcher, and storage-safety policy unit tests pass in under 5 seconds.
 
 ### User Story 3 - Prune Dead Upstream Surface & Modernize Imperative Shell (Priority: P2)
 
-A user opens EtherBus on their TV and sees only working, purposeful tabs (`Server`, `Gamepad`, `Settings`) with zero broken legacy tabs (`ClientTab` dummy byte-discarding loop), zero dead upstream bloat (`IsochronousJitterBuffer`, `FfbJitterGuard`), lifecycle-bound `SupervisorJob` coroutine scopes, explicit constructor-injected dependencies (`AppContainer`), and tighter R8 shrinking rules.
+The TV app has three tabs: `Server`, `Gamepad`, and `Settings`. The old `ClientTab` discarded incoming data, so it offered a connection the app couldn't use.
 
-**Independent Test**: Build Release APK (`.\dev.ps1 android-publish`), verify `ClientTab` is retired from navigation, confirm zero unstructured `CoroutineScope(Dispatchers.IO)` leaks remain in active code, confirm APK size shrinks or holds steady, and verify live Shield TV UI via ADB/`scrcpy`.
+Remove the unused `IsochronousJitterBuffer` and `FfbJitterGuard` classes and narrow the R8 keep rules. Pass dependencies through `AppContainer` and tie `SupervisorJob` scopes to the lifetimes of the activity and service.
+
+**Independent Test**: Build the release APK with `.\dev.ps1 android-publish` and check that its size has not increased. Inspect active code for unowned `CoroutineScope(Dispatchers.IO)` instances. On a Shield, use ADB and `scrcpy` to confirm the three tabs work and `ClientTab` is absent.
 
 ## Edge Cases
 
@@ -38,9 +42,9 @@ A user opens EtherBus on their TV and sees only working, purposeful tabs (`Serve
 - **FR-002**: Credential-bearing control connections MUST validate the confirmed TLS certificate pin before sending application data (`OWASP MASVS-NETWORK-1`, `RFC 8446`). Identity inspection may display an untrusted certificate fingerprint and MUST send no application request.
 - **FR-003**: System MUST acquire USB device handles atomically (`tryAcquireExclusiveDevice`) so concurrent `OP_REQ_IMPORT` workers cannot share or close the same `UsbDeviceConnection`.
 - **FR-004**: System MUST register gamepad stream jobs lazily (`CoroutineStart.LAZY`) before starting, neutralize stale held inputs when a USB device detaches or stalls, and call `shutdown()` + reset `leaseState` on `UsbIpServerService.stopServer()`.
-- **FR-005**: System MUST isolate pure domain logic (`CoreResult<T>`, `GamepadUdpCodec`, `XInputReportParser`, `GamepadLeaseReducer`, `UsbCategoryPolicy`) inside a pure Kotlin JVM module (`android:core`) with zero `android.*` imports (Constitution Article I.1, I.2).
+- **FR-005**: System MUST isolate pure domain logic (`CoreResult<T>`, `GamepadUdpCodec`, `XInputReportParser`, `GamepadLeaseReducer`, `UsbStoragePolicy`) inside a pure Kotlin JVM module (`android:core`) with zero `android.*` imports (Constitution Article I.1, I.2).
 - **FR-006**: Pure domain operations in `android:core` MUST return explicit discriminated `CoreResult<T>` values for expected validation/parse failures rather than throwing unchecked exceptions.
-- **FR-007**: System MUST retire the broken `ClientTab` (dummy byte-discarding loop) from `AppNavHost.kt` and delete dead orphaned upstream files (`IsochronousJitterBuffer.kt`, `FfbJitterGuard.kt`, `DualSenseAndSimRacingTest.kt`).
+- **FR-007**: System MUST retire the broken `ClientTab` (a dummy byte-discarding loop) from `AppNavHost.kt` and delete the dead orphaned upstream files (`IsochronousJitterBuffer.kt`, `FfbJitterGuard.kt`, `DualSenseAndSimRacingTest.kt`).
 - **FR-008**: All active Android coroutine scopes MUST use `SupervisorJob` (or `lifecycleScope` / `viewModelScope`) and cancel deterministically on lifecycle teardown.
 - **FR-009**: Global mutable runtime state in active server/UI paths MUST be consolidated behind an explicit `AppContainer` (or explicitly documented as a scoped Phase 4 follow-up where legacy settings/catalog remain).
 - **FR-010**: Release APK MUST tighten `proguard-rules.pro` (removing wholesale `-keep class com.usbanywhere.gaming.**` / `audio.**` wildcards where unused) and pass full `:core:test`, `:app:testDebugUnitTest`, and live Shield verification (Constitution Article V.2).

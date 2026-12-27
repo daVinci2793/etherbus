@@ -2,8 +2,8 @@
 
 ## Prerequisites
 
-- Windows 11 with `EtherBusService` installed (and `HIDMaestro` UMDF2 backend installed, or Linux with `/dev/uinput` write access).
-- Android TV / Shield paired using [fingerprint-confirmed TLS control](../../docs/CONTROL-PAIRING.md) (Moonlight's built-in USB driver disabled; Sunshine `gamepad = disabled`).
+- Windows 11 with `EtherBusService` and the `HIDMaestro` UMDF2 backend installed, or Linux with `/dev/uinput` write access.
+- An Android TV box or Shield [paired with the PC](../../docs/CONTROL-PAIRING.md). If you stream the game, disable Moonlight's Xbox USB driver on Android and set `controller = disabled` in Sunshine so only EtherBus forwards the controllers.
 - Two physical controllers (e.g., Purple 8BitDo Ultimate 2 `2dc8:310b` and White 8BitDo Ultimate Wireless `2dc8:3106`).
 
 ## Validation Scenarios

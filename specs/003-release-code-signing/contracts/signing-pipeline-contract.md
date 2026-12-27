@@ -13,11 +13,11 @@
 
 ## 2. SignPath Artifact Configurations Contract
 
-Three SignPath XML artifact configurations are registered in the SignPath project, all standardized on `<zip-file>` root elements to match `actions/upload-artifact@v7`'s default reliable ZIP upload behavior:
+Three SignPath XML artifact configurations are registered in the SignPath project, all standardized on `<zip-file>` root elements to match `actions/upload-artifact@v7`'s default ZIP upload behavior:
 
 1. **`etherbus-pe-zip`** (Stage 1: `<zip-file>` containing first-party PE files and install scripts):
    - Signs strictly: `EtherBus.Service.exe`, `EtherBus.UI.exe`, `EtherBus.CustomActions.CA.dll`, `Install-EtherBus.ps1`, `Uninstall-EtherBus.ps1`.
-   - File metadata restriction on PE files: `ProductName == "EtherBus"`.
+   - PE files carry a file metadata restriction: `ProductName == "EtherBus"`.
    - Explicitly excludes all third-party OSS binaries (`HIDMaestro.Core.dll`, `usbip.exe`, `libusbip.dll`, `resources.dll`, `drivers/*`).
 2. **`etherbus-msi`** (Stage 2: `<zip-file>` wrapping `<msi-file>`):
    - Signs `EtherBus-vX.Y.Z-win-x64.msi` with SHA-256 Authenticode + RFC 3161 timestamp.

@@ -1,290 +1,141 @@
 # Audit remediation
 
-This register tracks the 36 findings from the v1.2.2 audit against baseline
-`0901625`. A source change is not a release sign-off. Installation, hardware,
-and release-publishing evidence are recorded separately.
+This register records the project's audit of v1.2.2 (commit `0901625`) and the work that followed. The 36 findings are numbered so other documents can refer to them, with priorities from P1 (most urgent) to P3.
 
-Status meanings: **Open** requires implementation or an explicit design decision;
-**Partial** has changes but outstanding acceptance criteria; **Verified** has
-passed the applicable local checks; **External** requires an authorized release
-or access to target hardware. Optional recommendations may be closed by a
-documented decision with its rationale.
+The Status column uses four values. **Open** needs implementation or an explicit design decision. **Partial** has changes but unmet acceptance criteria. **Verified** passed the applicable local checks. **External** needs an authorized release or access to target hardware. A documented decision with its rationale can close an optional recommendation.
 
-Every finding now has a source change or a documented disposition. Applicable
-local checks are complete. Windows installation and Android emulator acceptance
-have begun; their observed results are recorded below. Physical-device, repair,
-recovery and hosted release gates remain separate.
+The status column distinguishes implementation from testing on specific releases and machines. [Existing verification](#existing-verification) records what ran on each target. [External acceptance](#external-acceptance) lists the checks that needed additional hardware or a release run.
 
 | Item | Priority | Finding | Status | Acceptance criteria / evidence |
 |---|---|---|---|---|
-| 1 | P1 | Durable, validated slot configuration | Verified | Validated load/update Results, visible configuration health, stale-caller protection and save-before-mount behavior. Corrupt state leaves mounted slots and the rejected source intact. |
-| 2 | P1 | CI-owned signed releases | Partial | Exact tag/SHA gates, atomic Draft-then-Publish, immutable releases, and public SLSA Build L2 `actions/attest` verified live on public `v2.1.0` (`gh attestation verify` passed on MSI, Burn Setup EXE, and signed Android APK). Windows Authenticode and Debian APT signing remain deferred in Spec 003. |
-| 3 | P1 | Silent-host reconnect isolation | Verified | Internal timeout fallback, explicit failed snapshots, and per-favorite error boundaries implemented. |
-| 4 | P1 | Android USB descriptor ownership | External | Worker-coordinated unshare/detach, shared raw/gamepad ownership, and deferred cleanup retain handles until users stop; physical-device teardown remains external. |
+| 1 | P1 | Durable, validated slot configuration | Verified | Implemented validated load and update Results, visible configuration health, stale-caller protection and save-before-mount behavior. Corrupt state leaves mounted slots and the rejected source intact. |
+| 2 | P1 | CI-owned signed releases | Partial | Exact tag and SHA gates, atomic Draft-then-Publish and immutable releases are in place. Public SLSA Build L2 provenance from `actions/attest` was verified live on public `v2.1.0`, where `gh attestation verify` passed for the MSI, the Burn Setup EXE and the signed Android APK. Windows Authenticode and Debian APT signing are deferred to [Spec 003](../specs/003-release-code-signing/spec.md). |
+| 3 | P1 | Silent-host reconnect isolation | Verified | Implemented an internal timeout fallback, explicit failed snapshots and per-favorite error boundaries. |
+| 4 | P1 | Android USB descriptor ownership | External | The worker coordinates unshare and detach, raw and gamepad ownership is shared, and deferred cleanup holds handles until their users stop. Teardown on a physical device is still an external check. |
 | 5 | P1 | Protected service state | Verified | Upgrade and both startup-mode repairs preserve private machine state. The protected root is SYSTEM-owned, existing files retain trusted Administrators ownership, and non-elevated reads of state and key are denied. |
-| 6 | P1 | Bounded SCM recovery | Verified | Native query confirms restart after five seconds, restart after five seconds, then NONE, with a one-day reset. Verified on both the main PC (single recovery in 5.42 s) and a disposable Windows 11 IoT Enterprise LTSC VM (strikes 1 and 2 recovered automatically in ~6 s; strike 3 exhausted the budget and stayed Stopped). |
-| 7 | P1 | Serialized gamepad backend lifetimes | Verified | Both adapters serialize complete operations; HIDMaestro caches its report writer, uinput owns a SafeHandle, and frame failures are rate-limited warnings. Fake-device concurrency tests pass. |
-| 8 | P1 | USB/IP unlink ordering | External | Pending transitions and responses serialized; deterministic JVM regression passes; hardware conformance pending. |
-| 9 | P1 | Bounded Android network work | Verified | TCP 3241 and TLS 3246 share 32 clients, 8 KiB/2.5 s requests. USB/IP: 16 clients, 5 s frames, 32 queued controls, 8 MiB data-URB budget. Per-run socket ownership closes blocked clients and rejects late sockets after stop. JVM regressions, native APK and lint pass. |
-| 10 | P1 | Explicit usbip process failures | Verified | Failed snapshots prevent planning; 15 s process deadline kills the owned tree on timeout/cancellation and awaits root exit. Real child-process regression tests pass. |
-| 11 | P1 | Identity-safe storage exclusion | External | Identity-bound sharing and current export policy cover raw USB/gamepad acquisition. Core/JVM tests, native APK and lint pass. Physical hotplug/storage acceptance remains. |
-| 12 | P1 | Trusted privileged DLL loading | Verified | Release builds use install paths; HIDMaestro is checked against the release-pinned SHA-256 before loading, and XInput uses System32. |
-| 13 | P1 | Android lint and Linux execution | Verified | CI includes Android lint, portable Linux tests, live IPC smoke, shellcheck, lintian and systemd unit validation. All applicable local gates pass. |
-| 14 | P2 | Control-channel trust model | Partial | Pinned TLS control, one-use local pairing, private credentials, desktop/Linux pairing and symmetric revocation implemented. Pure authorization/JVM and real .NET TLS tests pass, including host isolation, VERIFY auto-clear and re-pair alias preservation. Keystore TLS runs on API 26 and TV API 36, including signed-release listeners, pass. Physical Shield cold-start fingerprint confirmation, pairing, and Shield-side revocation with automatic Windows cleanup passed; multi-PC lease contention remains. |
-| 15 | P2 | Unused Sunshine listener | Verified | Removed TCP 3242, inert handoff state and key interception. Device policy values remain compatible. Android tests, native APK and lint pass. |
-| 16 | P2 | Honest controls and update status | External | Removed inactive controls; updater reports actual permission/handoff results. Android tests, native APK and lint pass. TV interaction and actual APK installation require a device. |
+| 6 | P1 | Bounded SCM recovery | Verified | A native query confirms the Service Control Manager (SCM) recovery policy: restart after five seconds, restart again after five seconds, then NONE, with a one-day reset. On the primary test PC, a single recovery took 5.42 s. On a disposable Windows 11 IoT Enterprise LTSC VM, the first two failures recovered automatically in about 6 s; the third exhausted the budget and the service stayed Stopped. |
+| 7 | P1 | Serialized gamepad backend lifetimes | Verified | Both adapters serialize complete operations. HIDMaestro caches its report writer, uinput owns a SafeHandle, and frame failures produce rate-limited warnings. Concurrency tests against fake devices pass. |
+| 8 | P1 | USB/IP unlink ordering | External | Pending transitions and responses are serialized, and a deterministic JVM regression test passes. Conformance testing on hardware is pending. |
+| 9 | P1 | Bounded Android network work | Verified | TCP 3241 and TLS 3246 share a pool of 32 clients, and each request is limited to 8 KiB and 2.5 s. USB/IP allows 16 clients, 5 s frames, 32 queued controls and an 8 MiB data-URB budget. Per-run socket ownership closes blocked clients and rejects sockets that arrive after stop. JVM regression tests, the native APK build and lint pass. |
+| 10 | P1 | Explicit usbip process failures | Verified | A failed snapshot prevents planning. A 15 s process deadline kills the owned process tree on timeout or cancellation, then waits for the root process to exit. Regression tests with real child processes pass. |
+| 11 | P1 | Identity-safe storage exclusion | External | Identity-bound sharing and the current export policy cover raw USB and gamepad acquisition. Core and JVM tests, the native APK build and lint pass. Physical hotplug and storage acceptance is still open. |
+| 12 | P1 | Trusted privileged DLL loading | Verified | Release builds load DLLs from install paths. HIDMaestro is checked against the release-pinned SHA-256 before loading, and XInput loads from System32. |
+| 13 | P1 | Android lint and Linux execution | Verified | CI includes Android lint, portable Linux tests, a live IPC smoke test, shellcheck, lintian and systemd unit validation. All applicable local gates pass. |
+| 14 | P2 | Control-channel trust model | Partial | Implemented pinned TLS control, one-use local pairing, private credentials, desktop and Linux pairing, and symmetric revocation. Pure authorization and JVM tests and real .NET TLS tests pass, covering host isolation, VERIFY auto-clear and alias preservation on re-pair. Keystore TLS passes on API 26 and TV API 36, including the signed release build's listeners. On a physical NVIDIA Shield, cold-start fingerprint confirmation, pairing, and Shield-side revocation with automatic Windows cleanup passed. Lease contention between multiple PCs is still open. |
+| 15 | P2 | Unused Sunshine listener | Verified | Removed TCP 3242, the inert handoff state and key interception. Device policy values remain compatible. Android tests, the native APK build and lint pass. |
+| 16 | P2 | Honest controls and update status | External | Removed inactive controls, and the updater reports actual permission and handoff results. Android tests, the native APK build and lint pass. TV interaction and actual APK installation require a physical device. |
 | 17 | P2 | Delayed Windows service startup | Verified | The service starts automatically after reboot and restores both saved slots. Late failure restores the original SCM configuration. Manual repair preserves Manual and starts the service; Disabled repair preserves Disabled and leaves it stopped. |
-| 18 | P2 | Firewall exposure | Partial | Upgrade and repair preserve the exact routed-peer override for installer-owned Private/Domain UDP 3245 rules; forced rollback restores the original firewall. The separately managed Public exception is active only for the Shield-to-PC gamepad flow and installed service. Other historical upgrade paths remain. |
-| 19 | P2 | Maintainer-specific defaults | Verified | Product host fields start empty and point to discovery; deployment/mirroring require an explicit device address. .NET tests and Release build pass. |
-| 20 | P2 | UI polling and startup | Verified | Meaningful versions, cached probes, bounded readiness and owned sidecar shutdown implemented; edits retain focus. Installed navigation, single-backend use, Fluent two-step pairing, Gamepads slot management, and live editing under controller traffic passed. Queuing the final Close on the dispatcher fixes reentrant shutdown; installed builds pass repeated immediate and polling close cycles with exit code zero and no crash events. |
-| 21 | P2 | Functional boundaries | Verified | Pure protocol/policy decisions and explicit adapters retained. Architecture documents the bounded synchronized slot router and separate effect/renewal locks instead of a broad actor rewrite. |
-| 22 | P2 | Linux service packaging | Verified | Kernel peer authorization, private state migration, bounded IPC and hardened packaging implemented. Linux suites, live authorization, lintian/shellcheck and installed-unit validation pass. Real Debian 12 (kernel 6.1, systemd) Hyper-V acceptance passed: `.deb` install, `ProtectSystem=strict`, `/etc/etherbus` migration + `0644->0600` legacy key tightening, `/usr/bin/etherbus-service` CLI, supplementary `etherbus` group IPC + key denial, live `/dev/uinput` Xbox 360 device creation (`js1`/`event2`), `usbip port`, disable-preserving reinstall, and `apt purge`. Native `arm64` acceptance passed on a physical Raspberry Pi 4B Rev 1.4 (Debian 13 `aarch64`, kernel `6.18.65+rpt-rpi-v8`, `systemd`): `arm64` `.deb` install and upgrade, `ProtectSystem=strict`, `SO_PEERCRED` root vs `etherbus`-group enforcement, `0700`/`0600` key denial, live `usbip-host` export to Windows 11 (`usbip-win2`) across HID mouse, XInput gamepad with rumble, and FT232R USB UART (`COM`), Mass Storage `0x08` device-swap denial (`STUB_BUSID_REMOV`), physical Ethernet pull/restore keepalive recovery, full reboot stability (`usbip-host`/`vhci-hcd`/`uinput` autoload), and live `aarch64` `/dev/uinput` (`EV_FF` + batched 20-event `write()`). |
-| 23 | P2 | Linux rumble claims | Verified | IPC exposes SupportsRumble; UI reports availability. Linux `/dev/uinput` now implements `EV_FF` (`FF_RUMBLE`) upload/erase/playback backed by pure `UinputForceFeedbackState` with Clang-verified `x86_64`/`aarch64` UAPI structs, and spec/docs match. |
-| 24 | P2 | Android service lifecycle | External | Notification-based Android 12+ entry, restartable gamepad scopes and per-run socket cleanup implemented. JVM regressions, native APK and lint pass; real notification/TV lifecycle acceptance remains. |
-| 25 | P2 | Obsolete upstream code and names | Verified | Removed unused Android client/discovery, simulated-input, multiplayer/profile/audio/WAN paths and ViGEm stub, plus stub-only tests. Preserve application/component/JNI IDs, stored settings and discovery compatibility; avoid a migration with no runtime benefit. |
-| 26 | P2 | Suspend handling | External | UI and operation docs explicitly describe best-effort detach and post-resume reconciliation. Clean-release requirements call for explicit disconnect; suspend/resume acceptance needs hardware. |
-| 27 | P2 | Documentation and metadata drift | Verified | Reconciled control/storage contracts, spec status and hardware claims, runtime/toolchain documentation and installer lifecycle. Removed the invalid WinGet template; generate current multi-file manifests from an approved public release using wingetcreate. |
-| 28 | P2 | Supply-chain hygiene | Verified | Verified SHA Action/image pins, Dependabot across all 4 ecosystems, multi-language CodeQL (`csharp`, `java-kotlin`, `c-cpp` all passing on public `main`), Secret Scanning + Push Protection, Private Vulnerability Reporting, Immutable Releases, `Protect main` + `Protect release tags` rulesets, and `CODEOWNERS` active and verified on `daVinci2793/etherbus`. |
-| 29 | P2 | Style gates | Verified | Shared EditorConfig/LF policy, dotnet format for solution and MSI shim, pinned Spotless/ktfmt, Android lint and existing shellcheck gates. Local style-check/style-fix restore the caller's environment. |
-| 30 | P3 | Targeted analyzer modernization | Verified | Native lifetimes/signatures hardened; elapsed-time dead-man/PPS/rumble/lease and warning limits, thread-safe limiter, ordered rumble revocation and routing-serialized neutralization implemented. UTC-jump/concurrent-limit regressions pass. Broad JSON/logging generation deferred with rationale. |
-| 31 | P3 | Test infrastructure | Verified | Supported test SDK/adapter, ephemeral listener ports, bounded waits, real child-process termination, state corruption and lifetime regressions. |
-| 32 | P3 | Release footprint | Verified | Built and measured self-contained single-file, framework-dependent and shared-directory candidates. Three non-identical binary overlaps need explicit resolution. Retain the current packaging design and helper hash boundary; measurements and tradeoffs are in PACKAGING.md. |
-| 33 | P3 | Repository layout | Verified | Root global.json now governs root/Docker SDK selection. Replaced F# scripts with a bounded read-only C# monitor; old key-injection/global-pktmon helpers retired. Historical windows/ paths retained with explicit platform scope. |
-| 34 | P3 | Android conventions | External | JDK 21/JVM 17, dependency cleanup, entries, saveable tab state, TV focus/Back behavior and brand-aligned Material 3 theme implemented. JVM/native/R8/lint gates pass. API 26 and TV API 36 instrumentation passes after fixing the initial rail-focus request to wait for layout; D-pad selection, Back-to-rail and restored focus are covered. Physical TV lifecycle acceptance remains. |
-| 35 | P3 | Protocol conformance | External | USB/IP framing/errors and random epochs/unsigned rumble sequencing corrected. Per-host runtime keys invalidate old captures across reconfiguration/restart; monotonic lease expiry and authorization revocation reject stale input. Regression tests pass; physical USB conformance remains external. |
-| 36 | P3 | Linux config/state placement | Verified | Constitution 1.1.0 separates /etc configuration from /var/lib mutable state and specifies private migration. Source/key preservation, conflict rejection and interrupted migration regressions pass. |
+| 18 | P2 | Firewall exposure | Partial | Upgrade and repair preserve the exact routed-peer override for the installer-owned Private/Domain UDP 3245 rules. A forced rollback restores the original firewall. The separately managed Public exception is active only for the Shield-to-PC gamepad flow and the installed service. Other historical upgrade paths remain open. |
+| 19 | P2 | Maintainer-specific defaults | Verified | Product host fields start empty and point to discovery. Deployment and mirroring require an explicit device address. .NET tests and the Release build pass. |
+| 20 | P2 | UI polling and startup | Verified | Implemented meaningful snapshot versions, cached probes, bounded readiness and owned sidecar shutdown, and edits keep focus. On installed builds, navigation, single-backend use, Fluent two-step pairing, Gamepads slot management and live editing under controller traffic passed. Queuing the final Close on the dispatcher fixes reentrant shutdown. Installed builds pass repeated immediate and polling close cycles with exit code zero and no crash events. |
+| 21 | P2 | Functional boundaries | Verified | Pure protocol and policy decisions and explicit adapters are retained. [Architecture](ARCHITECTURE.md) documents the bounded synchronized slot router and the separate effect and renewal locks, chosen instead of a broad actor rewrite. |
+| 22 | P2 | Linux service packaging | Verified | Implemented kernel peer authorization, private state migration, bounded IPC and hardened packaging. Linux suites, live authorization, lintian, shellcheck and installed-unit validation pass. A real Debian 12 Hyper-V VM (kernel 6.1, systemd) passed `.deb` install, `ProtectSystem=strict`, `/etc/etherbus` migration with `0644->0600` legacy key tightening, and the `/usr/bin/etherbus-service` CLI. On the same VM, the supplementary `etherbus` group could use IPC but not read the key, `/dev/uinput` created a live Xbox 360 device (`js1`/`event2`), `usbip port` ran, a reinstall preserved the disabled state, and `apt purge` completed. Native `arm64` acceptance passed on a physical Raspberry Pi 4B Rev 1.4 running Debian 13 `aarch64` with kernel `6.18.65+rpt-rpi-v8` and `systemd`. It covered `arm64` `.deb` install and upgrade, `ProtectSystem=strict`, `SO_PEERCRED` enforcement for root versus the `etherbus` group, and `0700`/`0600` key denial. Live `usbip-host` export to Windows 11 (`usbip-win2`) worked for a HID mouse, an XInput gamepad with rumble, and an FT232R USB UART (`COM`). The Pi also denied a Mass Storage `0x08` device swap (`STUB_BUSID_REMOV`), recovered keepalive after a physical Ethernet pull and restore, and stayed stable through a full reboot with `usbip-host`, `vhci-hcd` and `uinput` autoloading. Live `aarch64` `/dev/uinput` handled `EV_FF` and a batched 20-event `write()`. |
+| 23 | P2 | Linux rumble claims | Verified | IPC exposes `SupportsRumble` to the UI. The Linux `/dev/uinput` backend implements `EV_FF` (`FF_RUMBLE`) upload, erase, and playback with `UinputForceFeedbackState`. Clang verified the `x86_64` and `aarch64` UAPI structs. See [T022 and the separate hardware checks](../specs/001-persistent-gamepad-slots/tasks.md#implementation-for-user-story-3). |
+| 24 | P2 | Android service lifecycle | External | Implemented a notification-based entry point for Android 12+, restartable gamepad scopes and per-run socket cleanup. JVM regression tests, the native APK build and lint pass. Real notification and TV lifecycle acceptance is still open. |
+| 25 | P2 | Obsolete upstream code and names | Verified | Removed unused Android client/discovery, simulated-input and multiplayer/profile/audio/WAN paths, the ViGEm stub and stub-only tests. Application, component and JNI IDs, stored settings and discovery compatibility are kept, which avoids a migration with no runtime benefit. |
+| 26 | P2 | Suspend handling | External | The UI and operation docs describe best-effort detach and reconciliation after resume. Clean-release requirements call for an explicit disconnect. Suspend and resume acceptance needs hardware. |
+| 27 | P2 | Documentation and metadata drift | Verified | Reconciled control/storage contracts, spec status and hardware claims, runtime/toolchain documentation and installer lifecycle. Removed the invalid WinGet template. Current multi-file manifests should be generated with wingetcreate from an approved public release. |
+| 28 | P2 | Supply-chain hygiene | Verified | Actions and images are pinned to verified SHAs. Dependabot covers all 4 ecosystems, and multi-language CodeQL passes for `csharp`, `java-kotlin` and `c-cpp` on public `main`. Secret Scanning and Push Protection, Private Vulnerability Reporting, Immutable Releases, the `Protect main` and `Protect release tags` rulesets, and `CODEOWNERS` are active and verified on `daVinci2793/etherbus`. |
+| 29 | P2 | Style gates | Verified | Gates cover the shared EditorConfig and LF policy, dotnet format for the solution and MSI shim, pinned Spotless/ktfmt, Android lint and the existing shellcheck checks. The local style-check and style-fix tasks restore the caller's environment. |
+| 30 | P3 | Targeted analyzer modernization | Verified | Hardened native lifetimes and signatures. Dead-man, packets-per-second (PPS), rumble, lease and warning limits use elapsed time. The limiter is thread-safe, rumble revocation is ordered, and neutralization is serialized with routing. Regression tests for UTC clock jumps and concurrent limits pass. Compile-time `[LoggerMessage]` logging was later adopted (`EtherBusLog.cs`, `CA1873`); source-generated JSON remains deferred, with a recorded rationale. |
+| 31 | P3 | Test infrastructure | Verified | Tests use a supported SDK and adapter, ephemeral listener ports and bounded waits. Regressions cover real child-process termination, state corruption and lifetimes. |
+| 32 | P3 | Release footprint | Verified | Built and measured three candidates: self-contained single-file, framework-dependent and shared-directory. Three non-identical binary overlaps need explicit resolution. The current packaging design and helper hash boundary are retained; [Packaging](PACKAGING.md) has the measurements and tradeoffs. |
+| 33 | P3 | Repository layout | Verified | The root `global.json` governs SDK selection for root and Docker builds. A bounded, read-only C# monitor replaced the F# scripts, and the old key-injection and global-pktmon helpers are retired. Historical `windows/` paths stay, with explicit platform scope. |
+| 34 | P3 | Android conventions | External | Implemented JDK 21 with JVM 17 bytecode, dependency cleanup, entries, saveable tab state, TV focus and Back behavior, and a brand-aligned Material 3 theme. JVM, native, R8 and lint gates pass. Instrumentation passes on API 26 and TV API 36, with the initial rail-focus request waiting for layout. It covers D-pad selection, Back-to-rail and restored focus. Physical TV lifecycle acceptance is still open. |
+| 35 | P3 | Protocol conformance | External | Corrected USB/IP framing and errors, random epochs and unsigned rumble sequencing. Per-host runtime keys invalidate old captures across reconfiguration and restart. Monotonic lease expiry and authorization revocation reject stale input. Regression tests pass; conformance with physical USB devices is still pending. |
+| 36 | P3 | Linux config/state placement | Verified | [Project constitution](../.specify/memory/constitution.md) 1.1.0 separates `/etc` configuration from `/var/lib` mutable state and specifies a private migration. Regression tests for source and key preservation, conflict rejection and interrupted migration pass. |
 
 ## Existing verification
 
-- Windows: 75 tests passed; Release solution and installer shim builds have zero
-  warnings/errors. The rebuilt MSI passes WiX validation. Its database confirms
-  rollback registration, late old-product removal, subsequent repair/shortcut/start
-  actions and the exact helper payload hash. Read-only native device enumeration,
-  .NET Framework firewall COM lookup and script `-WhatIf` checks pass.
-- Actual Windows setup exposed two custom-action bootstrap defects: legacy CLR
-  activation failed before the transaction, followed by an x86 native wrapper
-  loading x64 managed actions. The shim now explicitly enables CLR 4 activation
-  and packages the x64 DTF wrapper. Embedded MSI architecture and runtime
-  configuration were checked before repeating setup.
-- A deliberate deferred failure after service startup exercised rollback from
-  the published v1.2.2 installation. Original application/state hashes, SCM
-  configuration, product registration, firewall rules and shortcut bytes were
-  restored. Driver inventory, pending file-renames and VM states were unchanged.
-- The clean v1.2.2.1 acceptance upgrade committed and returned `3010`
-  (`ERROR_SUCCESS_REBOOT_REQUIRED`), with automatic reboot suppressed.
-  All 15 installed payload files match the candidate. The service is running in
-  Session 0, uses delayed automatic startup, and answers non-elevated IPC with
-  both configured Xbox 360 slots ready and idle. Protected state denies
-  non-elevated reads. The installer rules are restricted to Private/Domain and
-  the approved peer; the existing Public network classification is unchanged.
-  Pending file-renames, driver inventory and VM states still match the baseline.
-  Native SCM inspection confirms the bounded three-action recovery policy; the
-  advertised Start menu shortcut resolves through MSI to the installed UI.
-  Installer event 1038 attributes the restart request to files in use, while the
-  driver action's reboot marker is zero. After the manual restart all 15 files
-  still match, the service reports both slots ready, and standard-user state
-  reads remain denied. The installed desktop opens and navigates all three
-  pages without elevation or spawning a second backend. Its close operation
-  subsequently proved faulty: the process-exit check accepted an unhandled
-  exception as successful shutdown. Runtime events identify a reentrant
-  `Close()` call while the first `Closing` event is still executing.
-- Desktop shutdown now queues the final close on the dispatcher, allowing the
-  canceled `Closing` event to return even when cleanup completes synchronously.
-  The lifecycle regression rejects the original installed build with exit code
-  `-532462766`. The corrected build and self-contained publish pass immediate
-  and polling-active close checks. The replacement v1.2.2.2 acceptance MSI
-  installs with exit zero, preserves state and routed-peer firewall scope, and
-  leaves driver inventory, VM states and pending file-renames unchanged.
-  Ten closes of the corrected installed UI exit zero within 247 ms, with no
-  matching crash events; the existing service and both slots remain healthy.
-  Reproduce with `windows\scripts\Test-DesktopLifecycle.ps1` as documented in
-  [Packaging](PACKAGING.md).
-- Android: JVM/core suites passed, including submit/unlink ordering and bounded
-  TCP request regressions; debug APK built with all four configured native ABIs;
-  unsigned R8 Release APK and instrumentation APK built; lint has no errors.
-  Keystore/navigation instrumentation executed on API 26 and Android TV API 36
-  emulators. API 26 passed TLS 1.2 and both navigation tests; unsupported TLS 1.3
-  was skipped. TV API 36 passed all four tests, including TLS 1.3. Navigation
-  covers initial focus, D-pad selection, Back-to-rail and saved-state restoration.
-  The initial focus request now runs once after rail layout; the earlier request
-  returned false even with a focused window and keyboard input mode.
-- The signed, minified Android release also launched and started its foreground
-  service on API 26 and TV API 36. A .NET client completed TLS 1.2 against both
-  real control listeners and TLS 1.3 against TV API 36. TV service stop rejected
-  the next handshake; restart accepted both protocols with the same Keystore
-  certificate. These checks used isolated emulators without physical USB devices.
-- Linux: portable tests, including the pinned TLS and key-lifecycle regressions,
-  pass in the Linux test container. Container smoke accepted a supplementary
-  `etherbus` group member, rejected an unrelated user, and confirmed the group
-  could not read the pairing key.
-- Debian package, shellcheck, lintian error gate and installed systemd unit
-  validation pass. Lintian retains the informational initial-upload/no-bug warning.
+Four-part versions such as 1.2.2.1 and 1.2.2.9 identify unreleased test builds. The counts below belong to those builds, not to the latest release.
+
+### Windows installation and rollback
+
+- Windows: 75 tests passed, and the Release solution and installer shim builds have zero warnings and errors. The MSI passes WiX validation. Its database confirms rollback registration, late removal of the old product, the repair, shortcut and start actions that follow, and the exact helper payload hash. Read-only native device enumeration, the .NET Framework firewall COM lookup and script `-WhatIf` checks pass.
+- Running the real Windows setup exposed two custom-action bootstrap defects. Legacy CLR activation failed before the transaction, and an x86 native wrapper then loaded x64 managed actions. The shim enables CLR 4 activation explicitly and packages the x64 DTF wrapper. Setup was repeated only after the embedded MSI architecture and runtime configuration were checked.
+- A deliberate deferred failure after service startup tested rollback from the published v1.2.2 installation. Rollback restored the original application and state hashes, SCM configuration, product registration, firewall rules and shortcut bytes. Driver inventory, pending file renames and VM states did not change.
+- An upgrade to test build 1.2.2.1 committed cleanly and returned `3010` (`ERROR_SUCCESS_REBOOT_REQUIRED`) with automatic reboot suppressed. All 15 installed payload files matched the build. The service ran in Session 0 with delayed automatic startup and answered non-elevated IPC with both configured Xbox 360 slots ready and idle. Protected state denied non-elevated reads. The installer's firewall rules were restricted to Private/Domain and the approved peer, and the existing Public network classification did not change. Pending file renames, driver inventory and VM states still matched the baseline.
+- On the same build, native SCM inspection confirmed the bounded three-action recovery policy, and the advertised Start menu shortcut resolved through MSI to the installed UI. Installer event 1038 attributed the restart request to files in use, while the driver action's reboot marker was zero. After a manual restart, all 15 files still matched, the service reported both slots ready, and standard-user state reads were still denied.
+- The installed desktop app opened and navigated all three pages without elevation or spawning a second backend. Closing the app exposed a fault: the process-exit check had accepted an unhandled exception as a successful shutdown. Runtime events showed a reentrant `Close()` call while the first `Closing` event was still running.
+- Desktop shutdown queues the final close on the dispatcher, so the canceled `Closing` event can return even when cleanup completes synchronously. The lifecycle regression test rejects the original installed build, which exits with code `-532462766`. The corrected build and its self-contained publish pass both the immediate and the polling-active close checks. Test build 1.2.2.2 installed with exit code zero, preserved state and the routed-peer firewall scope, and left driver inventory, VM states and pending file renames unchanged. Ten closes of its installed UI exited zero within 247 ms with no matching crash events, and the existing service and both slots stayed healthy. To reproduce, run `windows\scripts\Test-DesktopLifecycle.ps1` as documented in [Packaging](PACKAGING.md).
+
+### Android emulators and Linux containers
+
+- Android JVM and core suites passed, including regressions for submit/unlink ordering and bounded TCP requests. The Debug APK built for all four configured native ABIs. The unsigned R8 Release APK and instrumentation APK also built, and lint reported no errors.
+- Keystore and navigation instrumentation ran on API 26 and Android TV API 36 emulators. API 26 passed TLS 1.2 and both navigation tests, and skipped TLS 1.3, which it does not support. TV API 36 passed all four tests, including TLS 1.3. The navigation tests cover initial focus, D-pad selection, Back-to-rail and saved-state restoration. The initial focus request runs once after rail layout; a request made before layout returned false even with a focused window and keyboard input mode.
+- The signed, minified Android release build also launched and started its foreground service on API 26 and TV API 36. A .NET client completed TLS 1.2 handshakes against both real control listeners and a TLS 1.3 handshake against TV API 36. After the TV service stopped, the next handshake was rejected; once restarted, the service accepted both protocols with the same Keystore certificate. These checks ran on isolated emulators without physical USB devices.
+- Linux: portable tests, including the pinned TLS and key-lifecycle regressions, pass in the Linux test container. The container smoke test accepted a supplementary `etherbus` group member, rejected an unrelated user and confirmed that the group could not read the pairing key.
+- Debian package, shellcheck, lintian error gate and installed systemd unit validation pass. Lintian's informational initial-upload/no-bug warning remains.
 - `git diff --check` and actionlint passed.
-- Both .NET formatting gates and the local `dev.ps1 style-check` pass. Android
-  tests, native debug APK, lint and Spotless pass with the aligned toolchain.
-- The C# monitor compiles, prints help and reads all four XInput slots for a bounded
-  one-second smoke check. It does not inject controller state or change capture settings.
-- Physical Shield gamepad acceptance captured 16,764 peer-scoped UDP datagrams
-  during the controller exercise. The Shield sent 7,561 state frames, two
-  heartbeats and one disconnect for slot 1; slot 2 sent 8,983 state frames,
-  214 heartbeats and one disconnect. For each slot, the observed sequence was
-  continuous from 1 through the final packet, with no gaps, duplicates or
-  backwards transitions. Windows sent two rumble frames, one per slot.
-  Npcap and interface drop counters were both zero. Windows XInput slots 0 and 1
-  recorded 452 and 418 state transitions. After translating XInput button flags
-  to EtherBus's canonical mask, every recorded XInput state value appeared in
-  the corresponding UDP slot's captured input frames. The user observed both
-  controllers' startup vibration when undocking and the white controller
-  indicating Player 1. Startup vibration was not a dedicated routed-rumble
-  test; the two outgoing rumble frames were captured, one per slot. This
-  confirms the exercised input path through the Windows capture and XInput
-  state, not delivery beyond those points. The PCAP and XInput log remain in the
-  session-local acceptance folder and are not repository artifacts.
-- A live Shield stream showed routed rumble failing on the PC side.
-  `XInputSetState` succeeded on both virtual controllers, but no rumble frames
-  left UDP 3245. HIDMaestro reports XInput vibration as a 5-byte XUSB packet
-  with the motors at bytes 2 and 3, while the backend accepted only the 8-byte
-  USB output layout. The backend now decodes each output source by its own
-  layout and logs the first unrecognized output per slot. Installed v1.2.2.3
-  then sent rumble frames to the correct slots, but the 30 Hz limiter dropped
-  a start command arriving within 33 ms of the preceding stop. The limiter now
-  coalesces updates within each interval and sends the latest level when the
-  interval elapses; stops are sent immediately and discard pending levels.
-  Installed v1.2.2.4 passed its upgrade checks, and an announced pattern of
-  three Player 1 pulses, one Player 2 low-frequency pulse and one simultaneous
-  pulse produced exactly the expected on/off frames, with the first pulse
-  delayed 40 ms. A follow-up isolated test sent two full-strength pulses only
-  to slot 2 and one long pulse only to slot 1. Each player felt only their own
-  controller's pattern: slot 1 is an 8BitDo Ultimate Wireless (`2dc8:3106`)
-  and slot 2 an 8BitDo Ultimate 2 for PC (`2dc8:310b`). Repeating the original
-  pattern with both controllers in hand confirmed every step, including the
-  low-frequency-only pulse on slot 2.
-- On the same-clock acceptance capture, the time from a frame reaching the PC
-  to its state appearing in Windows XInput had a median of 5.1 ms (slot 1) and
-  3.0 ms (slot 2), with a 99th percentile of 16 ms and 14 ms. The observer
-  polled XInput every 10 ms, so these values are dominated by sampling
-  resolution; the fastest observations were 1.8 ms and 2.0 ms. HMAC-SHA256
-  verification of one frame costs 0.83 µs on the acceptance PC, about 0.08% of
-  one core at 1,000 frames per second. Its 16-byte tag adds 0.13 µs of
-  serialization time per frame at 1 Gbit/s.
-- Second-pass remediation, Fluent/Material 3 pairing & Gamepads UX overhaul,
-  and live acceptance on `feature/audit-remediation` resolved additional
-  edge-case defects and split oversized imperative shells: `.NET` IPC
-  transport, snapshot state, and rumble dispatch were extracted from
-  `NamedPipeIpcServer` and `GamepadSlotWorker`; `MainWindow.xaml.cs` was split
-  into `SidecarManager`, `UiElementFactory`, `PairHostDialog`, `ConfirmDialog`,
-  and partial view files; Android discovery/control listeners, ownership
-  coordination, stream orchestration, and URB helpers were extracted from
-  `UsbIpServerService` and `UrbSession`. Symmetric revocation (`VERIFY` over
-  pinned TLS + `ForgetIfTokenMatches`, EOF-safe TLS inspection, dismissible
-  and auto-expiring rejection banners) and explicit Gamepad slot management
-  (`+ Add Slot`, Move Up/Down, targeted Remove, Devices one-click opt-in) were
-  verified live end to end on Windows (`1.2.2.9` MSI upgrade) and the physical
-  NVIDIA Shield (`versionCode=10202`). Final local gates pass: 134 Windows
-  `.NET` tests, 129 Linux container `.NET` tests, Android JVM tests,
-  `dev.ps1 style-check` (dotnet format, Spotless, Android lint), 0-warning
-  `.NET` Release + ReadyToRun publish, WiX v5 MSI build/ICE validation,
-  Debian `shellcheck`/`lintian`/`systemd-analyze` checks, live Linux Unix IPC
-  authorization smoke, signed R8 Android Release APK assembly, and Android TV
-  API 36 emulator instrumentation (`ControlTlsIdentityTest` and
-  `AppNavigationTest`). Installed `1.2.2.9` confirmed Session 0 delayed
-  auto-start, bounded 2x 5s SCM recovery, non-elevated denial on `state.json`,
-  `gamepad.key`, and `controllers.json`, and intact Private/Domain/Public
-  firewall rules with zero leftover backups. Hosted CI/CodeQL, disposable
-  v1.2.0/v1.2.1 MSI upgrade/recovery exhaustion, real Linux host acceptance,
-  and optional USB drive/mouse hotplug remain tracked as external gates.
-- Real Debian 12 (`6.1.0-58-amd64`) Hyper-V VM acceptance verified the `.deb`
-  package end to end on real `systemd` and Linux kernel modules (`uinput`,
-  `vhci-hcd`): `dotnet-runtime-10.0` (`10.0.16`) per `docs/LINUX.md`, legacy
-  `/etc/etherbus` migration to `/var/lib/etherbus` (`0700`/`0600`) with SHA-256
-  completion record and `0644->0600` legacy key tightening, active `systemd`
-  service under `ProtectSystem=strict`, `/usr/bin/etherbus-service` CLI,
-  supplementary `etherbus` group acceptance vs unrelated-user rejection and key
-  confidentiality, live `/dev/uinput` virtual gamepad creation (`EtherBus
-  Virtual Pad 1` on `js1`/`event2`, `supportsRumble: false`), live `usbip port`
-  via `GetSnapshot` (`portEnumerationError: null`), disable-preserving
-  reinstall, and clean `apt purge`.
-- Disposable Windows 11 IoT Enterprise LTSC 2024 (`10.0.26100`) Hyper-V VM
-  acceptance caught that `usbip-win2` (`devnode.exe`, `usbip.exe`,
-  `libusbip.dll`) dynamically requires Microsoft Visual C++ 2015-2022
-  Redistributable (x64, including `msvcp140_atomic_wait.dll`), failing cold
-  installs with `0xC0000135` when absent. `Package.wxs` now validates the
-  VC++ x64 runtime upfront in a `<Launch>` condition with install guidance,
-  and WinGet docs declare `Microsoft.VCRedist.2015+.x64`. With VC++ x64
-  installed (`v14.44.35211.00`), all five disposable Windows 11 suites passed:
-  cold first-time `1.2.2.9` install (exit `0`, delayed Session 0 service
-  running, `USBip 3.X Emulated Host Controller` created in PnP, Private and
-  Domain firewall rules, protected `%ProgramData%\EtherBus` SDDL), clean
-  uninstall retaining `%ProgramData%\EtherBus`, historical `v1.2.0` ->
-  `1.2.2.9` upgrade (exit `0`, zero leftover firewall backups), historical
-  `v1.2.1` -> `1.2.2.9` upgrade (exit `0`, zero leftover firewall backups),
-  and full 3-strike SCM recovery exhaustion (strikes 1 and 2 recovered in ~6 s;
-  strike 3 stayed `Stopped`). Native `arm64` `.deb` execution and physical USB
-  storage/mouse hotplug remain tracked as external gates.
+- Both .NET formatting gates and the local `dev.ps1 style-check` pass. Android tests, native debug APK, lint and Spotless pass with the aligned toolchain.
+
+### Controller input and rumble on the Shield
+
+- The C# monitor compiled, printed help, and read all four XInput slots for one second without injecting controller state or changing capture settings.
+- A gamepad test with the physical NVIDIA Shield captured 16,764 peer-scoped UDP datagrams during the controller exercise. For slot 1, the Shield sent 7,561 state frames, two heartbeats and one disconnect; slot 2 sent 8,983 state frames, 214 heartbeats and one disconnect. For each slot, the observed sequence ran continuously from 1 through the final packet, with no gaps, duplicates or backwards transitions. Windows sent two rumble frames, one per slot, and both the Npcap and interface drop counters were zero.
+- Windows XInput slots 0 and 1 recorded 452 and 418 state transitions. After XInput button flags were translated to EtherBus's canonical mask, every recorded XInput state value appeared in the captured input frames of the matching UDP slot. The tester observed both controllers' startup vibration when undocking and saw the white controller indicate Player 1. Startup vibration was not a dedicated routed-rumble test, although the capture did contain both outgoing rumble frames, one per slot. This confirms the exercised input path through the Windows capture and XInput state, not delivery beyond those points. The PCAP and XInput log are kept locally, outside the repository.
+- A live Shield stream showed routed rumble failing on the PC side. `XInputSetState` succeeded on both virtual controllers, but no rumble frames left UDP 3245. HIDMaestro reports XInput vibration as a 5-byte XUSB packet with the motors at bytes 2 and 3, while the backend accepted only the 8-byte USB output layout. The backend decodes each output source by its own layout and logs the first unrecognized output per slot.
+- With that decoding fix, test build 1.2.2.3 sent rumble frames to the correct slots, but its 30 Hz limiter dropped a start command that arrived within 33 ms of the preceding stop. The limiter coalesces updates within each interval and sends the latest level when the interval elapses. Stops go out immediately and discard pending levels.
+- Test build 1.2.2.4 passed its upgrade checks. An announced pattern of three Player 1 pulses, one Player 2 low-frequency pulse and one simultaneous pulse produced exactly the expected on/off frames, with the first pulse delayed 40 ms. A follow-up isolated test sent two full-strength pulses only to slot 2 and one long pulse only to slot 1. Each player felt only their own controller's pattern. Slot 1 is an 8BitDo Ultimate Wireless (`2dc8:3106`) and slot 2 an 8BitDo Ultimate 2 for PC (`2dc8:310b`). Repeating the original pattern with both controllers in hand confirmed every step, including the low-frequency-only pulse on slot 2.
+- In the same-clock capture, the time from a frame reaching the PC to its state appearing in Windows XInput had a median of 5.1 ms (slot 1) and 3.0 ms (slot 2), with a 99th percentile of 16 ms and 14 ms. The observer polled XInput every 10 ms, so sampling resolution dominates these values; the fastest observations were 1.8 ms and 2.0 ms. HMAC-SHA256 verification of one frame costs 0.83 µs on the test PC, about 0.08% of one core at 1,000 frames per second. Its 16-byte tag adds 0.13 µs of serialization time per frame at 1 Gbit/s.
+
+### Pairing and slot management in build 1.2.2.9
+
+- The Fluent and Material 3 pairing and Gamepads changes were tested on a Windows MSI upgrade to `1.2.2.9` and a physical NVIDIA Shield (`versionCode=10202`). Tests covered revocation from either end, `+ Add Slot`, Move Up/Down, removing a specific slot, and assigning a slot from Devices.
+- Revocation uses `VERIFY` over pinned TLS and `ForgetIfTokenMatches`. The client handles an unexpected EOF during TLS inspection and shows a rejection banner that can be dismissed or left to expire.
+- The following checks passed:
+  - 134 Windows `.NET` tests and 129 Linux container `.NET` tests
+  - Android JVM tests
+  - `dev.ps1 style-check` (dotnet format, Spotless, Android lint)
+  - A 0-warning `.NET` Release build and ReadyToRun publish
+  - WiX v5 MSI build and ICE validation
+  - Debian `shellcheck`, `lintian` and `systemd-analyze` checks
+  - Live Linux Unix IPC authorization smoke test
+  - Signed R8 Android Release APK assembly
+  - Android TV API 36 emulator instrumentation (`ControlTlsIdentityTest` and `AppNavigationTest`)
+- The Windows service started in Session 0 with delayed automatic startup. SCM was set to restart it after 5 seconds on each of the first two failures. Non-elevated users could not read `state.json`, `gamepad.key`, or `controllers.json`. The Private, Domain, and Public firewall rules were intact, with no leftover backups.
+
+### Debian and Windows installation tests in Hyper-V
+
+- The Debian 12 VM (`6.1.0-58-amd64`) ran the `.deb` under `systemd` with `uinput`, `vhci-hcd`, and `dotnet-runtime-10.0` (`10.0.16`). Legacy `/etc/etherbus` state migrated to `/var/lib/etherbus` (`0700`/`0600`) with a SHA-256 completion record. The migration tightened the legacy key's permissions from `0644` to `0600`. The service ran under `ProtectSystem=strict`, and `/usr/bin/etherbus-service` accepted a supplementary `etherbus` group member, rejected an unrelated user, and kept the key private. A reinstall preserved the disabled state, and `apt purge` completed.
+- The VM created `EtherBus Virtual Pad 1` through `/dev/uinput` on `js1`/`event2` and ran `usbip port` through `GetSnapshot` (`portEnumerationError: null`). That build reported `supportsRumble: false`, so this run verified device creation only. Item 23 records the `EV_FF` implementation.
+- A disposable Windows 11 IoT Enterprise LTSC 2024 (`10.0.26100`) Hyper-V VM showed that `usbip-win2` (`devnode.exe`, `usbip.exe`, `libusbip.dll`) dynamically requires the Microsoft Visual C++ 2015-2022 Redistributable (x64, including `msvcp140_atomic_wait.dll`). Without it, cold installs fail with `0xC0000135`. `Package.wxs` checks for the VC++ x64 runtime up front in a `<Launch>` condition with install guidance, and the WinGet docs declare `Microsoft.VCRedist.2015+.x64`.
+- With VC++ x64 installed (`v14.44.35211.00`), all five disposable Windows 11 suites passed:
+  - Cold first-time `1.2.2.9` install: exit `0`, the delayed Session 0 service running, `USBip 3.X Emulated Host Controller` created in PnP, Private and Domain firewall rules, and protected `%ProgramData%\EtherBus` SDDL.
+  - Clean uninstall that keeps `%ProgramData%\EtherBus`.
+  - Historical `v1.2.0` -> `1.2.2.9` upgrade: exit `0`, zero leftover firewall backups.
+  - Historical `v1.2.1` -> `1.2.2.9` upgrade, also with exit `0` and zero leftover firewall backups.
+  - Full 3-strike SCM recovery exhaustion: strikes 1 and 2 recovered in ~6 s, and strike 3 stayed `Stopped`.
+- Item 22 records the separate `arm64` installation and physical USB tests on a Raspberry Pi.
 
 ## Implementation decisions
 
-- USB ownership remains with the active worker until control transfers and the
-  reaper stop. A slow shutdown retains exclusive ownership and finishes cleanup
-  on a daemon thread instead of freeing resources still in use.
-- Storage approval is scoped to the current USB attachment, rather than a
-  remembered bus ID or an automatically restored storage preference. Remote
-  unsharing revokes that approval.
-- The former Android Sunshine listener changed an isolated UI state; it did
-  not control forwarding. Streaming handoff continues through the desktop
-  service's implemented policy and stream-state path.
-- The Android updater requests permission to hand a verified APK to the system
-  installer. Its success state confirms that handoff, not installation success.
-- `Process.Kill(entireProcessTree: true)` followed by `WaitForExitAsync` confirms
-  root-process termination. .NET does not guarantee that the wait covers every
-  descendant; EtherBus's supported USB/IP commands are foreground CLI tools.
-- USB/IP `CLEAR_HALT` uses the native ioctl, which also resets the host toggle.
-  Without native support it returns `EOPNOTSUPP`; a raw control request cannot
-  safely stand in for the host-side reset.
-- Linux IPC uses kernel-snapshotted supplementary groups rather than PID-based
-  `/proc` inspection. Runtime feeds, migration and package behavior are documented
-  in [Linux operation](LINUX.md).
-- MSI owns Windows servicing; a second PowerShell copy/rollback engine would
-  duplicate that responsibility. Script wrappers and UI use a local release MSI.
-  The installer-only Framework 4.8 shim preserves SCM/firewall rollback state and
-  bounds child-process ownership; product code remains .NET 10.
-- Late upgrade sequencing preserves all five component identities and file key
-  paths found in the authored v1.2.0, v1.2.1 and v1.2.2 packages. Earlier local tags
-  contain no package at that path. Binary upgrade acceptance is still required.
-- WiX 5.0.2 updates firewall rules by name but its rollback removes the installed
-  rule rather than restoring its previous native configuration. EtherBus stages
-  the original rule under a disabled backup name to preserve it completely.
-- Snapshot versions represent device/configuration changes. Query timestamps and
-  latency observations remain fresh without replacing unchanged UI trees.
-- Kotlin formatting uses the pinned ktfmt Kotlin style through Spotless. Compiler
-  toolchains use JDK 21 while Java and Kotlin emit JVM 17 bytecode. Unused
-  Navigation3 and serialization-plugin declarations have been removed.
-- Control mutations use standard TLS with certificate pinning and individual
-  bearer credentials. Fingerprints are confirmed before a pairing code is sent;
-  inspection itself sends no application data. Plaintext discovery never acts as
-  a trust anchor, and legacy hosts receive no plaintext mutation fallback.
-- Credentials live separately from public configuration. Android stores token
-  digests and a non-exportable Keystore identity. PC credentials use the protected
-  state directory; local IPC exposes public pairing metadata only.
-- Per-host gamepad keys rotate at runtime boundaries and after pairing changes.
-  They are delivered only over TLS and expire with their authenticated lease.
-  Network renewal is separate from the short input-routing critical section.
+- On .NET, IPC transport, snapshot state, and rumble dispatch moved out of `NamedPipeIpcServer` and `GamepadSlotWorker`. `MainWindow.xaml.cs` was split into `SidecarManager`, `UiElementFactory`, `PairHostDialog`, `ConfirmDialog`, and partial view files. On Android, discovery and control listeners, ownership coordination, stream orchestration, and URB helpers moved out of `UsbIpServerService` and `UrbSession`.
+- USB ownership remains with the active worker until control transfers and the reaper stop. A slow shutdown retains exclusive ownership and finishes cleanup on a daemon thread instead of freeing resources still in use.
+- Storage approval is scoped to the current USB attachment, rather than a remembered bus ID or an automatically restored storage preference. Remote unsharing revokes that approval.
+- The former Android Sunshine listener changed an isolated UI state; it did not control forwarding. Streaming handoff continues through the desktop service's implemented policy and stream-state path.
+- The Android updater requests permission to hand a verified APK to the system installer. Its success state confirms that handoff, not installation success.
+- `Process.Kill(entireProcessTree: true)` followed by `WaitForExitAsync` confirms root-process termination. .NET does not guarantee that the wait covers every descendant; EtherBus's supported USB/IP commands are foreground CLI tools.
+- USB/IP `CLEAR_HALT` uses the native ioctl, which also resets the host toggle. Without native support it returns `EOPNOTSUPP`; a raw control request cannot safely stand in for the host-side reset.
+- Linux IPC uses kernel-snapshotted supplementary groups rather than PID-based `/proc` inspection. [Linux operation](LINUX.md) documents runtime feeds, migration and package behavior.
+- MSI owns Windows servicing; a second PowerShell copy/rollback engine would duplicate that responsibility. Script wrappers and UI use a local release MSI. The installer-only Framework 4.8 shim preserves SCM/firewall rollback state and bounds child-process ownership; product code remains .NET 10.
+- Late upgrade sequencing preserves all five component identities and file key paths found in the authored v1.2.0, v1.2.1 and v1.2.2 packages. Earlier local tags contain no package at that path. The disposable Windows 11 suites above exercised the v1.2.0 and v1.2.1 binary upgrades.
+- WiX 5.0.2 updates firewall rules by name but its rollback removes the installed rule rather than restoring its previous native configuration. EtherBus stages the original rule under a disabled backup name to preserve it completely.
+- Snapshot versions represent device/configuration changes. Query timestamps and latency observations remain fresh without replacing unchanged UI trees.
+- Kotlin formatting uses the pinned ktfmt Kotlin style through Spotless. Compiler toolchains use JDK 21 while Java and Kotlin emit JVM 17 bytecode. Unused Navigation3 and serialization-plugin declarations were removed.
+- Control mutations use standard TLS with certificate pinning and individual bearer credentials. Fingerprints are confirmed before a pairing code is sent; inspection itself sends no application data. Plaintext discovery never acts as a trust anchor, and legacy hosts receive no plaintext mutation fallback.
+- Credentials live separately from public configuration. Android stores token digests and a non-exportable Keystore identity. PC credentials use the protected state directory; local IPC exposes public pairing metadata only.
+- Per-host gamepad keys rotate at runtime boundaries and after pairing changes. They are delivered only over TLS and expire with their authenticated lease. Network renewal is separate from the short input-routing critical section.
 
 ## External acceptance
 
-- Verify full recovery-budget exhaustion on a disposable Windows target and
-  desktop editing with live device traffic. Manual and Disabled repair and
-  the first live SCM recovery restart passed on the installed candidate.
-- Exercise upgrade and forced failure from each previously shipped MSI, including
-  disabled/manual startup, shortcut retention, firewall restoration, locked files,
-  reboot-required driver setup and uninstall state retention.
-- Physical USB teardown, Android TV interaction, suspend/resume, and Linux
-  uinput behavior require the corresponding devices and operating systems.
-- Verify physical-device credential revocation and lease ownership. Shield
-  fingerprint-before-code confirmation and pairing have passed.
-  See [Control pairing](CONTROL-PAIRING.md) for the protocol and acceptance scope.
-- CI publication requires reviewed commits and an authorized release. Local
-  code changes do not constitute publication or deployment.
+The Windows 11 VM covered upgrades from v1.2.0 and v1.2.1 and exhausted the full SCM restart budget. The installed build passed repair with both Manual and Disabled startup and recovered from its first live service failure. The broader acceptance criteria for the audit were:
+
+- Desktop editing while devices carry live traffic.
+- Upgrade and forced failure from every shipped MSI, including disabled or manual startup, shortcut retention, firewall restoration, locked files, reboot-required driver setup and uninstall state retention.
+- Physical USB teardown, Android TV interaction, suspend/resume, and Linux uinput behavior, which need the corresponding devices and operating systems.
+- Physical-device credential revocation and lease ownership. The Shield tests covered fingerprint confirmation before sending the code and revocation from either end. See [Control pairing](CONTROL-PAIRING.md) for the protocol.
+- Publication from reviewed commits through the [release workflow](RELEASE.md), including hosted CI and CodeQL.
 
 ## Primary references
 
@@ -296,7 +147,7 @@ recovery and hosted release gates remain separate.
 - [Compose layout-position callback](https://developer.android.com/reference/kotlin/androidx/compose/ui/layout/OnGloballyPositionedModifier)
 - [Windows service hosting and recovery](https://learn.microsoft.com/dotnet/core/extensions/windows-service)
 - [Windows Installer reboot results](https://learn.microsoft.com/windows/win32/msi/system-reboots)
-- [Windows Installer reboot logging](https://learn.microsoft.com/windows/win32/msi/logging-of-reboot-requests)
+- [Logging of Windows Installer reboot requests](https://learn.microsoft.com/windows/win32/msi/logging-of-reboot-requests)
 - [Windows Installer event definitions](https://learn.microsoft.com/windows/win32/msi/event-logging)
 - [WPF Closing and reentrant Close restrictions](https://learn.microsoft.com/dotnet/api/system.windows.window.closing)
 - [WPF dispatcher asynchronous invocation](https://learn.microsoft.com/dotnet/api/system.windows.threading.dispatcher.begininvoke)

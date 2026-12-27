@@ -46,7 +46,7 @@ All metric names follow OpenTelemetry dot-separated lowercase naming (`etherbus.
 
 ## 2. Trace Span Catalog (`ActivitySource = "EtherBus.Service"`)
 
-All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` values are validated via `CorrelationIdPolicy` before attaching to spans or log scopes; raw `bus_id` values are omitted from exported trace attributes by default (retained only in local structured logs after `ValidateBusId`). Cross-node spans propagate optionally over authenticated TLS `3246` in Phase 2 (`TRACE <traceparent>` for compatible peers); fixed USB/IP TCP `3240` frames carry no trace context and produce independent server/client spans linked by session metadata.
+All span attributes are strictly allowlisted and bounded. Untrusted `RequestId` values are validated via `CorrelationIdPolicy` before attaching to spans or log scopes; raw `bus_id` values are omitted from exported trace attributes by default (retained only in local structured logs after `ValidateBusId`). Cross-node spans propagate optionally over authenticated TLS `3246` in Phase 2 (`TRACE <traceparent>` for compatible peers). Fixed USB/IP TCP `3240` frames carry no trace context, so the server and client produce independent spans there, linked by session metadata.
 
 | Span Name | Kind | Key Bounded Attributes | Parent / Trigger |
 | --- | --- | --- | --- |

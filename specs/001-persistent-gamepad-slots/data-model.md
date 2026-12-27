@@ -11,14 +11,12 @@ All entities live as immutable `sealed record` types in `EtherBus.Core` (zero OS
 
 ### `GamepadSlotConfig`
 
-Persisted inside `ServiceConfig` in the protected service state directory
-(`%ProgramData%\EtherBus` / `/var/lib/etherbus`) or the per-user portable/XDG state
-directory. Pairing credentials are stored separately.
+Persisted inside `ServiceConfig` in the protected service state directory (`%ProgramData%\EtherBus` / `/var/lib/etherbus`) or the per-user portable/XDG state directory. Pairing credentials are stored separately.
 
 - `SlotIndex` (`int`, 1..4)
 - `Label` (`string`, 1..40 chars, e.g. `"Player 1 - Purple Ultimate 2"`)
 - `Profile` (`VirtualGamepadProfile`, default `Xbox360`)
-- `BoundHostIp` (`string?`, validated host/IP)
+- `BoundHostIp` (`string?`, a validated host or IP)
 - `BoundHardwareId` (`string?`, normalized `vid:pid` lowercase)
 - `BoundSerial` (`string?`, optional USB serial for disambiguating identical models)
 - `DeadManTimeoutMs` (`int`, 200..5000, default `500`)
@@ -68,7 +66,7 @@ Any       --(SlotCount < N / Service Stop)----> Unmounted
 ## 4. Validation Rules
 
 - `SlotIndex` MUST be in `1..4`.
-- `DeadManTimeoutMs` MUST be in `200..5000`.
+- `DeadManTimeoutMs` MUST be in the range `200..5000`.
 - `BoundHardwareId` (when non-null) MUST match `^[0-9a-f]{4}:[0-9a-f]{4}$`.
 - No two slots may bind the exact same `(BoundHostIp, BoundHardwareId, BoundSerial)` tuple.
 - Any `(BoundHostIp, BoundHardwareId)` bound to a persistent slot MUST be excluded from raw USB/IP auto-attach in `DeviceLifecycleEngine.Reconcile(...)`.

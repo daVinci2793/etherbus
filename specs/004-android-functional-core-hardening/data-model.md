@@ -11,8 +11,8 @@
 - `slotIndex: Int`: constrained to `1..4`
 - `hardwareId: String`: lowercase `vid:pid` (4 hex digits each)
 - `label: String`: non-blank, default `"Virtual Pad $slotIndex"`
-- `profile: String`: non-blank, default `"Xbox360"`
-- `serial: String?`: optional USB serial for disambiguating identical controllers (`FR-010`)
+- `profile: String`: non-blank, defaults to `"Xbox360"`
+- `serial: String?`: optional USB serial for distinguishing identical controllers (`FR-010` in the [gamepad slot spec](../001-persistent-gamepad-slots/spec.md#functional-requirements))
 
 ## GamepadLeaseSnapshot
 

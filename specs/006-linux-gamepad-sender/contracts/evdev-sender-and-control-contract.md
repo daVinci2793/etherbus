@@ -55,7 +55,7 @@ Retains the existing `"devices"` array (USB/IP exported devices) unchanged for a
 }
 ```
 
-- **Windows client compatibility**: `UsbIpBackend.ParseControlApiDevices` continues parsing `"devices"` as before and also parses optional `"gamepads"` into `DiscoveredHost.Gamepads` (default empty for Android / older hosts), allowing `EtherBus.UI`'s Gamepads tab to list both USB and Bluetooth gamepads from paired Linux hubs!
+- **Windows client compatibility**: `UsbIpBackend.ParseControlApiDevices` continues parsing `"devices"` as before and also parses optional `"gamepads"` into `DiscoveredHost.Gamepads` (default empty for Android / older hosts). `EtherBus.UI`'s Gamepads tab can then list both USB and Bluetooth gamepads from paired Linux hubs.
 
 ### 1c. `METRICS` (Backwards-Compatible Extension)
 
@@ -82,7 +82,7 @@ Adds optional fields to `RemoteHostMetricsSummary` (defaulting to `0` on older h
 
 - `HubStatusSnapshot` adds:
   - `DetectedGamepads` (`IReadOnlyList<PhysicalGamepadSummary>`)
-  - `GamepadLease` (`GamepadLeasePublicStatus?`: `Status`, `OwnerClientId`, `DestinationIp`, `ExpiresInSeconds`, `Slots[]`; never includes `keyBase64`!)
+  - `GamepadLease` (`GamepadLeasePublicStatus?`: `Status`, `OwnerClientId`, `DestinationIp`, `ExpiresInSeconds`, `Slots[]`; never includes `keyBase64`)
 - `etherbus-cli status` (human-readable) displays a concise summary line when gamepads or a gamepad lease are present:
   - `Gamepads: 1 detected | Lease: Synced (1/1 streaming -> 192.0.2.50:3245)`
 - `etherbus-cli status --json` includes full structured `detectedGamepads` and `gamepadLease` fields.

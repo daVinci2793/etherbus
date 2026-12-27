@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-09
 
-**Status**: Implemented with local regression coverage; current hardware and installation acceptance pending. Linux rumble is deferred. See [audit remediation](../../docs/AUDIT-REMEDIATION.md).
+**Status**: Implemented with local regression coverage. See the [audit register](../../docs/AUDIT-REMEDIATION.md) for installation and hardware results and [T027](tasks.md#phase-6-polish--cross-cutting-concerns) for the remaining paired-device tests.
 
 **Input**: User description: "Persistent virtual gamepad slots that remain mounted while the background service runs, allow deterministic Player 1 / Player 2 slot assignment and custom labels, and allow physical remote controllers to take over their assigned slot seamlessly across sleep/wake cycles without hotplug re-indexing."
 
@@ -12,9 +12,9 @@
 
 ### User Story 1 - Stable Player Slot Ownership Across Sleep and Wake (Priority: P1)
 
-A player keeps two wireless controllers docked near a living-room streaming box. Whenever the background service is running on the gaming computer, two virtual gamepads ("Player 1" and "Player 2") remain continuously present in the operating system and inside games. When either physical controller wakes up, sleeps, or reconnects after a brief drop, it seamlessly resumes driving its reserved virtual slot without unplugging the virtual gamepad, shifting player numbers, or requiring a game restart.
+A player leaves two wireless controllers in their charging docks by the TV. The service on the gaming PC keeps both virtual gamepads connected, so the game can open them at launch. If the player wakes the second controller first, it sends input to slot 2. After a brief disconnect or another sleep cycle, it returns to that slot without restarting the game.
 
-**Why this priority**: Eliminating mid-game player-slot reshuffling and sleep/wake disconnect breaks is the primary user pain point motivating this feature.
+**Why this priority**: A game that checks for controllers only at launch can lose a player for the rest of the session when a controller disconnects.
 
 **Independent Test**: Start a two-player game, verify both virtual slots appear as Player 1 and Player 2, power off the Player 1 physical controller for 10 seconds, power it back on, and confirm Player 1 regains control of the exact same character without the game showing a disconnect dialog or moving the controller to Player 3.
 
@@ -30,7 +30,7 @@ A player keeps two wireless controllers docked near a living-room streaming box.
 
 A user opens the desktop app to configure how many persistent gamepad slots (0 to 4) should be mounted, give each slot a recognizable custom label (such as "Purple Ultimate 2 - P1" and "White Ultimate - P2"), choose a controller profile (such as standard Xbox-style or PlayStation-style), and bind each physical remote controller to a specific slot.
 
-**Why this priority**: Players with multiple controllers need explicit, predictable control over which physical controller drives which player slot instead of relying on plug-in order.
+**Why this priority**: Players need to choose which controller belongs to each person before either controller wakes up.
 
 **Independent Test**: Configure 2 slots with custom names, bind two physical controllers to Slot 1 and Slot 2, restart the background service, and verify both slot configurations and controller bindings persist and restore accurately.
 
@@ -44,14 +44,11 @@ A user opens the desktop app to configure how many persistent gamepad slots (0 t
 
 ### User Story 3 - Force Feedback (Rumble) & Safe Disconnect Neutralization (Priority: P3)
 
-**Platform scope**: rumble forwarding is implemented for the Windows HIDMaestro
-backend. Linux uinput currently provides input only and exposes that capability
-through IPC. Linux force-feedback support is deferred under T022; the rumble
-acceptance scenarios below apply to a rumble-capable backend.
+**Platform scope**: Windows uses HIDMaestro for rumble. The Linux `/dev/uinput` backend implements `EV_FF` upload, erase, and playback ([T022](tasks.md#implementation-for-user-story-3)). The tests below require a physical controller with rumble support.
 
 While playing, in-game rumble effects directed at a virtual slot are delivered back to the bound physical controller with no noticeable delay. If the remote host disconnects unexpectedly or the network drops mid-action, the virtual slot immediately returns all sticks, triggers, buttons, and vibration motors to neutral so characters do not spin out or run off cliffs.
 
-**Why this priority**: Responsive rumble completes the native-controller feel, and automatic neutralization prevents stuck-input hazards during unexpected wireless drops.
+**Why this priority**: If the connection drops while a player holds a stick or the motors are running, the receiver needs to clear the last input and stop the vibration.
 
 **Independent Test**: Hold an analog stick at full deflection while triggering rumble, abruptly disconnect the remote host network, and verify both stick deflection and vibration motors return to zero within the configured safety window.
 
@@ -65,7 +62,7 @@ While playing, in-game rumble effects directed at a virtual slot are delivered b
 ### Edge Cases
 
 - **Identical controllers without unique serial numbers**: If two connected controllers share the exact same hardware model ID and report no distinguishing serial number, the system MUST NOT silently guess their slot assignment; it MUST flag the ambiguity and let the user assign them explicitly.
-- **Simultaneous generic forwarding conflict**: A physical controller actively bound to a persistent virtual gamepad slot MUST NOT also be simultaneously forwarded as a raw generic peripheral, preventing double-input on the same character.
+- **Simultaneous generic forwarding conflict**: A physical controller bound to a persistent slot MUST NOT also be forwarded over raw USB/IP, since a game could receive the same input twice.
 - **Service crash or slot count change**: If the background service restarts or the user changes the number of configured slots, virtual slots may briefly reset; the desktop app MUST surface this state clearly rather than hiding it.
 - **Unauthenticated network senders**: Any device on the local network that has not been explicitly paired MUST be unable to inject controller inputs or trigger rumble on any virtual slot.
 - **TV remotes and non-gamepad input devices**: Living-room remote controls and phone companion remotes MUST be excluded from gamepad slot assignment.
@@ -110,4 +107,4 @@ While playing, in-game rumble effects directed at a virtual slot are delivered b
 - Generic peripheral forwarding (for non-gamepad devices such as 3D printers, storage, or cameras) remains available alongside Persistent Virtual Gamepad Slots.
 - On hosts that also run a game-streaming server, users can disable the streaming server's built-in virtual gamepad creation when using EtherBus persistent slots to avoid duplicate controllers.
 - Initial scope covers 0 to 4 persistent slots matching standard four-player local co-op conventions.
-- Spec 001 physical USB-to-UDP capture on Android supports standard USB XInput controllers (`Class=255, Subclass=93, Protocol=1`, including wired Xbox 360, Xbox 360 wireless receivers, and compatible controllers in X-Input mode). Native USB decoders for DualSense/DS4, Switch Pro, and Xbox One GIP remain in Spec 002. Runtime-key provisioning uses paired TLS control as documented in the protocol contract.
+- Spec 001 physical USB-to-UDP capture on Android supports standard USB XInput controllers (`Class=255, Subclass=93, Protocol=1`, including wired Xbox 360, Xbox 360 wireless receivers, and compatible controllers in X-Input mode). Native USB decoders for DualSense/DS4, Switch Pro, and Xbox One GIP are deferred to a later spec. Runtime-key provisioning uses paired TLS control as documented in the protocol contract.

@@ -6,10 +6,10 @@
 
 ## Summary
 
-Deliver two-phase Observability Engineering across EtherBus while preserving strict Functional Core / Imperative Shell boundaries, zero default network egress, and native OS integration:
+Keep instrumentation in the service and its platform adapters so the domain code stays independent of the logging and telemetry libraries. A default installation must work offline and send no telemetry.
 
-- **Phase 1 (Zero-Dependency Local-First Observability)**: Instrument `EtherBus.Service` using `.NET 10` BCL primitives (`IMeterFactory`/`Meter`, `ActivitySource`, `[LoggerMessage]` compile-time source generation, and `EtherBusEventSource` for native ETW/EventPipe), configure dedicated Windows Event Log reporting (`SourceName = "EtherBusService"`, Service mode only so ephemeral non-elevated runs stay error-free), add container JSON logging and runtime verbosity controls, enforce error-storm rate limiting and secret redaction, and expose `GET_METRICS` / `etherbus-cli metrics` via an in-process `MeterListener`.
-- **Phase 2 (Opt-In Fleet Telemetry & Cross-Node Counters)**: Add strictly opt-in OpenTelemetry OTLP export (metrics, traces, logs) activated only when an administrator explicitly configures an endpoint, bounded by drop-on-overload batch queues and validated fail-closed; add authenticated `AUTH <token> METRICS` counter snapshots on pinned TLS `3246` for both Linux hubs and Android TV hosts.
+- **Phase 1: Local diagnostics.** Instrument `EtherBus.Service` with `.NET 10` primitives: `IMeterFactory`/`Meter`, `ActivitySource`, `[LoggerMessage]` source generation, and `EtherBusEventSource` for ETW/EventPipe. An in-process `MeterListener` supplies `GET_METRICS` and `etherbus-cli metrics`. Reserve Windows Event Log (`SourceName = "EtherBusService"`) for the installed service because the portable app runs without elevation. Support JSON output for containers and runtime log levels on all platforms. Redact secrets and rate-limit repeated errors.
+- **Phase 2: Optional export and remote counters.** Export metrics, traces, and logs over OTLP only when an administrator enables OpenTelemetry and provides a valid endpoint. Drop excess batches if the queue fills. Let paired clients request counter snapshots from Linux and Android TV hosts with `AUTH <token> METRICS` over pinned TLS on TCP `3246`.
 
 ## Technical Context
 
@@ -17,7 +17,7 @@ Deliver two-phase Observability Engineering across EtherBus while preserving str
 
 **Primary Dependencies**:
 - **Phase 1**: Zero new NuGet packages; uses existing `.NET 10` BCL (`System.Diagnostics.ActivitySource`, `System.Diagnostics.Metrics`, `System.Diagnostics.Tracing.EventSource`), `Microsoft.Extensions.Logging` (`[LoggerMessage]`), `Microsoft.Extensions.Hosting.WindowsServices` (`EventLogLoggerProvider`), and `Microsoft.Extensions.Hosting.Systemd`.
-- **Phase 2 (Opt-In)**: `OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.OpenTelemetryProtocol` (centralized in `windows/Directory.Packages.props`, gated strictly on explicit OTLP endpoint config; zero new Android dependencies).
+- **Phase 2 (Opt-In)**: `OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.OpenTelemetryProtocol` (centralized in `windows/Directory.Packages.props` and gated strictly on explicit OTLP endpoint config; zero new Android dependencies).
 
 **Storage**: N/A for telemetry persistence (OS-native log retention via Windows Event Log, Linux `systemd-journald`, and container stdout; optional administrator-owned `telemetry` config in `/etc/etherbus/` or `%ProgramData%\EtherBus\`).
 
@@ -28,7 +28,7 @@ Deliver two-phase Observability Engineering across EtherBus while preserving str
 **Project Type**: Cross-platform least-privilege system daemon (`EtherBus.Service`), pure functional domain library (`EtherBus.Core`), thin WPF desktop UI (`EtherBus.UI`), CLI (`etherbus-cli`), and Android TV host (`android/`).
 
 **Performance Goals**:
-- Idle Linux host 15s CPU `< 150 ms` (`< 1%` of 1 vCPU) and RSS delta `< 5 MB` with no external collector attached.
+- Idle Linux host 15s CPU `< 150 ms` (`< 1%` of 1 vCPU) and RSS delta `< 5 MB` while no external collector is attached.
 - Zero frame loss and zero per-packet log-formatting allocations at 1000 Hz UDP 3245 gamepad traffic under default Info logging.
 - Sub-millisecond `GET_METRICS` IPC snapshot generation.
 
@@ -50,7 +50,7 @@ Deliver two-phase Observability Engineering across EtherBus while preserving str
 | **Art. I (Functional Core, Imperative Shell)** | Pure models, validators, redaction, and rate-limiter logic must live in `EtherBus.Core` with zero logging/metrics side effects. | **PASS**: `TelemetryModels`, `TelemetryConfigValidator`, `LogRateLimiter`, and `TelemetryRedaction` are 100% pure in `EtherBus.Core`; all `Meter`, `ActivitySource`, `EventSource`, and `[LoggerMessage]` calls live strictly in `EtherBus.Service/Observability/`. |
 | **Art. II (Cross-Platform Least-Privilege Service)** | Windows Session 0 service, non-elevated ephemeral sidecar, Linux `systemd` (`Type=notify`), hardened IPC ACLs (`SO_PEERCRED` / Named Pipe ACLs). | **PASS**: `EventLog` source registration runs only in privileged `--install`; `EventLogLoggerProvider` activates only in Windows Service mode (avoiding `SecurityException` in `--ephemeral`). `GET_METRICS` is read-only and respects existing IPC ACLs and 256 KB frame limits. |
 | **Art. III (Safe Defaults & Fail-Closed Policies)** | Opt-in external export off by default; invalid endpoints fail closed; security rejections counted without leaking secrets. | **PASS**: Zero outbound traffic unless explicitly configured and validated by `TelemetryConfigValidator`; collector outages drop asynchronously inside bounded queues without disrupting USB/IP or gamepad workers. |
-| **Art. IV (Human-Centered UX/UI)** | Zero marketing fluff or cluttered UI charts; concise CLI output. | **PASS**: Exposes clean `etherbus-cli metrics [--json]` without cluttering the Windows/Android UIs. |
+| **Art. IV (Human-Centered UX/UI)** | Zero marketing fluff or cluttered UI charts; concise CLI output. | **PASS**: Exposes a concise `etherbus-cli metrics [--json]` command without cluttering the Windows/Android UIs. |
 | **Art. V (Deterministic DevX & Verification)** | `.NET 10 LTS`, `TreatWarningsAsErrors=true`, 0-warning builds, real-environment verification. | **PASS**: Migrating to `[LoggerMessage]` enables promoting `CA1873` to `warning`; quickstart covers Windows Event Viewer/ETW, Linux `journald`/VM idle-CPU gate, and OTLP collector blackhole testing. |
 
 ## Project Structure

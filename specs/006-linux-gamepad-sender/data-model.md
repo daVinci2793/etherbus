@@ -14,7 +14,7 @@ public sealed record EvdevAxisCalibration(
     int Flat = 0,
     int Fuzz = 0);
 ```
-- **Validation**: `Maximum > Minimum`; invalid/degenerate ranges fall back cleanly without divide-by-zero.
+- **Validation**: `Maximum > Minimum`; invalid/degenerate ranges fall back without a divide-by-zero.
 
 ### `PhysicalGamepadTransport`
 ```csharp
@@ -101,7 +101,7 @@ In-memory authoritative lease state held by `GamepadLeaseEngine` (never persiste
    - If `bindings.Count == 0`: return `Clear` -> `Status = Idle`, clear owner/key/bindings.
    - Clamps `leaseTtlMs` to `[10_000, 120_000]` (default `35_000`).
    - If `current.Status == Synced && current.OwnerClientId == ownerClientId && current.DestinationIp == destinationIp && current.UdpPort == udpPort && !empty(configHash) && current.ConfigHash == configHash && FixedTimeEquals(currentKey, keyBytes)`:
-     - Return `NoopRenew` (extends `LeaseExpiresAtMs = nowMs + clampedTtl` without disturbing live `evdev` streams!).
+     - Return `NoopRenew` (extends `LeaseExpiresAtMs = nowMs + clampedTtl` without disturbing live `evdev` streams).
    - Otherwise: return `Reconfigure` with new `Synced` snapshot and updated runtime key.
 2. **`TickExpiry(current, nowMs)`**:
    - If `Status == Synced && LeaseExpiresAtMs > 0 && nowMs >= LeaseExpiresAtMs`: transition to `Expired`, clear bindings & key, signal stream teardown.

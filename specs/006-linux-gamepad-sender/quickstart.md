@@ -19,7 +19,7 @@ dotnet test windows\EtherBus.slnx -c Release --verbosity minimal
 
 Using the existing `EtherBus-Linux-HIL` golden checkpoint (`etherbus-linux-clean`), verify:
 1. A locally mounted `/dev/uinput` receiver slot (`/sys/devices/virtual/input/...`) is **excluded** (0% loopback) by `LinuxEvdevEnumerator`.
-2. `SET_GAMEPAD_SLOTS` over pinned TLS `3246` creates an in-memory lease, rejects a second peer with `LEASE_BUSY`, honors `NOOP_RENEW`, expires cleanly after `leaseTtlMs`, and revokes immediately on `UNPAIR` / `etherbus-cli peers revoke`.
+2. `SET_GAMEPAD_SLOTS` over pinned TLS `3246` creates an in-memory lease, rejects a second peer with `LEASE_BUSY`, honors `NOOP_RENEW`, expires after `leaseTtlMs`, and revokes immediately on `UNPAIR` / `etherbus-cli peers revoke`.
 3. End-to-end `EBGP` input + `EBRB` rumble loopback between the sender worker and `GamepadSlotWorker` over localhost UDP `3245` with verified HMAC-SHA256 authentication.
 
 ---
@@ -31,11 +31,11 @@ Using the existing `EtherBus-Linux-HIL` golden checkpoint (`etherbus-linux-clean
 - One wired USB controller (e.g., 8BitDo Wired `2dc8:3106`) and/or a Bluetooth controller paired to the Pi via `bluetoothctl`.
 
 **Steps**:
-1. Plug the controller into the Pi (no `hub.json` edits required!).
+1. Plug the controller into the Pi (no `hub.json` edits are required).
 2. On the Pi, run `etherbus-cli status` and confirm the controller appears under `Gamepads: 1 detected`.
 3. On Windows 11, open **EtherBus -> Gamepads**, select Slot 1, choose the Pi host and detected controller, and save.
 4. Open a gamepad tester (e.g., `hardwaretester.com/gamepad` or Windows `joy.cpl`):
    - Verify all face buttons, shoulders, triggers (`0..255`), D-pad, and dual analog sticks (with proper UP/DOWN Y-axis polarity).
-   - Trigger heavy and light rumble tests and verify physical motor vibration starts immediately and stops cleanly when released.
+   - Trigger heavy and light rumble tests. Physical motor vibration should start immediately and stop when released.
 5. Unplug the controller for 3 seconds (confirm Slot 1 neutralizes immediately and rumble stops), then plug it back in (confirm streaming resumes within 3 seconds).
-6. Stop `EtherBusService` on Windows (or revoke the Windows peer on the Pi) and verify `etherbus-cli status` transitions the lease to `Idle`/`Expired` cleanly.
+6. Stop `EtherBusService` on Windows (or revoke the Windows peer on the Pi) and verify `etherbus-cli status` transitions the lease to `Idle`/`Expired`.

@@ -2,13 +2,13 @@
 
 ## 1. Read-Only Declarative Host Configuration (`/etc/etherbus/hub.json`)
 
-Administrator-edited configuration, read-only to the service. An **absent** `/etc/etherbus/hub.json` cleanly activates `role: "client"` with zero errors (preserving existing client-only upgrades). Service TLS certificate and paired client tokens live strictly in `$STATE_DIRECTORY` (`/var/lib/etherbus/`, mode `0600`).
+An administrator edits `/etc/etherbus/hub.json`; the service only reads it. If the file is absent, the service defaults to `role: "client"` so existing clients keep working after an upgrade. The service stores its TLS identity and peer credentials in `0600` files under `$STATE_DIRECTORY` (`/var/lib/etherbus/`, mode `0700`).
 
 ```json
 {
   "schemaVersion": 1,
   "role": "host",
-  "bindAddresses": ["10.100.0.2"],
+  "bindAddresses": ["192.0.2.10"],
   "tcpKeepAliveIdleSeconds": 10,
   "tcpKeepAliveIntervalSeconds": 3,
   "tcpKeepAliveRetryCount": 3,
@@ -17,7 +17,7 @@ Administrator-edited configuration, read-only to the service. An **absent** `/et
   "staticPeers": [
     {
       "name": "workshop-pi",
-      "host": "10.100.0.10"
+      "host": "192.0.2.7"
     }
   ],
   "allowlistRules": [
@@ -31,7 +31,7 @@ Administrator-edited configuration, read-only to the service. An **absent** `/et
     {
       "id": "zigbee-coordinator",
       "hardwareId": "10c4:ea60",
-      "serialNumber": "00124B0024C1",
+      "serialNumber": "EXAMPLE-001",
       "allowMassStorage": false,
       "label": "Zigbee-Stick"
     }
@@ -41,7 +41,7 @@ Administrator-edited configuration, read-only to the service. An **absent** `/et
 
 ## 2. Exact `v2` Pinned-TLS Control Plane Contract (`TCP 3246`)
 
-Matches `RemoteControlClient.cs:155-185` and `UsbIpBackend.cs:227` verbatim (UTF-8 `\n`-terminated lines <= 8192 B; server TLS certificate pinned by 64-hex SHA-256 fingerprint):
+`RemoteControlClient.cs` and `UsbIpBackend.cs` exchange UTF-8 lines terminated by `\n` (at most 8192 bytes). The client pins the server's TLS certificate by its 64-digit SHA-256 fingerprint.
 
 - **Pairing (`PAIR`)**:
   - Request: `PAIR {"code":"123456","name":"DESKTOP-WIN11"}\n`
@@ -57,7 +57,7 @@ Matches `RemoteControlClient.cs:155-185` and `UsbIpBackend.cs:227` verbatim (UTF
 
 ## 3. Linux USB/IP Data Plane Contract (`TCP 3240`)
 
-- **Honest security boundary**: `TCP 3240` (`OP_REQ_DEVLIST`/`OP_REQ_IMPORT`) carries unauthenticated raw USB/IP v1.1.1 (`0x0111`). `LinuxUsbIpHostListener` binds strictly to explicit non-wildcard IPv4 `BindAddresses` (rejecting `0.0.0.0`), and host firewall + trusted LAN or WireGuard/Tailscale overlay enforce network access. Revoking a `TCP 3246` token revokes control-plane access only.
+- **Network security boundary**: `TCP 3240` (`OP_REQ_DEVLIST`/`OP_REQ_IMPORT`) carries unauthenticated raw USB/IP v1.1.1 (`0x0111`). `LinuxUsbIpHostListener` binds strictly to explicit non-wildcard IPv4 `BindAddresses` (rejecting `0.0.0.0`), and host firewall + trusted LAN or WireGuard/Tailscale overlay enforce network access. Revoking a `TCP 3246` token revokes control-plane access only.
 - **`match_busid` lifecycle**: EtherBus registers `add <busid>` only when an enumerated physical device matches an `AllowlistRule` and immediately writes `del <busid>` on unbind, unplug, error rollback, and startup cleanup of unallowed EtherBus-owned bus IDs (never clobbering externally owned entries).
 - **Keepalive + `usbip_sockfd` handoff**: Before handing an accepted socket fd to `/sys/bus/usb/devices/<busid>/usbip_sockfd`, configure `SO_KEEPALIVE`, `TCP_KEEPIDLE`, `TCP_KEEPINTVL`, and `TCP_KEEPCNT` from `HubConfiguration`, transfer fd ownership per the proven `T001` sequence without `shutdown()`, record `ActiveRemoteIp`, and track async `-1` teardown until `usbip_status == 1` (`Available`) or `Error` quarantine.
 

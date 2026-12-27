@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-16
 
-**Status**: Draft
+**Status**: Implemented (shipped in v2.3.0; all tasks in [tasks.md](tasks.md) complete).
 
 **Input**: User description: "Logging, telemetry, trace, and instrumentation across two phases: Phase 1 local-first zero-egress structured logging, metrics, and tracing; Phase 2 strictly opt-in external telemetry export and remote host counter reporting."
 
@@ -12,9 +12,9 @@
 
 ### User Story 1 - Live Local Operational Metrics & Snapshot Inspection (Priority: P1, Phase 1)
 
-An operator running EtherBus on a workstation or headless Linux hub needs immediate visibility into live runtime health without installing external monitoring infrastructure. They want to query live operational counters and latency distributions locally to diagnose choppy virtual gamepad input, unexpected authentication rejections, stalled peripheral reclaims, or hotplug event drops.
+When a gamepad stutters, an operator needs to check whether packets went missing, failed authentication, or arrived too late to prevent a dead-man timeout. On a USB/IP host, counters and timing data help distinguish a slow device reclaim from a missed hotplug event.
 
-**Why this priority**: Operators currently lack quantitative visibility into packet drops, authentication failures, dead-man neutralizations, and peripheral reclaim timings. Local metrics deliver immediate troubleshooting value with zero network egress and zero external services.
+**Why this priority**: These checks need to work on a single workstation or headless hub without a monitoring service or an outbound network connection.
 
 **Independent Test**: Start the service under realistic gamepad, IPC, and USB/IP workloads, trigger known failure modes (an invalid authentication tag, a dead-man timeout, a hotplug cycle), and inspect both live local diagnostics and the CLI metrics snapshot to verify every expected counter, gauge, and latency distribution updates accurately.
 
@@ -30,7 +30,7 @@ An operator running EtherBus on a workstation or headless Linux hub needs immedi
 
 An operator or developer diagnosing a failed attach, pairing error, or slow reconnect wants every log entry and timing span produced during a single request or peripheral lifecycle operation to share a single correlation identifier. In containerized or automated environments, they also want structured machine-parseable log output and runtime log-level control without rebuilding the software.
 
-**Why this priority**: Today, tracing a single user action from local control dispatch through remote control handshakes and kernel driver handoff requires manually correlating timestamps across disconnected log lines. Structured events with stable event identifiers and correlation scopes make root-cause diagnosis deterministic.
+**Why this priority**: When two devices attach at once, timestamps alone can mix up their log entries. A correlation ID lets an operator follow one request from local dispatch through the remote handshake to the kernel driver.
 
 **Independent Test**: Issue a local control command that triggers a remote control call and peripheral state change, capture structured logs and local trace spans, and confirm every stage carries the same correlation identifier, stable event ID, accurate duration, and redacted sensitive fields.
 
@@ -45,9 +45,9 @@ An operator or developer diagnosing a failed attach, pairing error, or slow reco
 
 ### User Story 3 - Strictly Opt-In External Telemetry Export (Priority: P2, Phase 2)
 
-A homelab or infrastructure administrator running a centralized observability stack wants EtherBus nodes across Windows and Linux to export metrics, distributed traces, and structured logs using open industry wire standards so they can monitor fleets on unified dashboards and alert on anomalies.
+An administrator who already runs a collector wants to see Windows and Linux nodes on the same dashboard and alert on failures. The collector needs metrics, distributed traces, and structured logs in a standard format.
 
-**Why this priority**: Standard external telemetry export unlocks fleet-wide dashboards and alerting for advanced operators while staying completely inert for privacy-conscious local users. Separating it into Phase 2 keeps Phase 1 lean and self-contained.
+**Why this priority**: Local diagnostics must work before a collector is configured. Phase 2 adds export for administrators who choose to enable it.
 
 **Independent Test**: Start the service first with default settings and confirm zero outbound telemetry traffic; then configure an external collector endpoint pointing to a local test receiver and confirm metrics, traces, and logs arrive with correct service identity metadata, while stopping the receiver causes zero disruption to active USB/IP or gamepad sessions.
 
@@ -61,9 +61,9 @@ A homelab or infrastructure administrator running a centralized observability st
 
 ### User Story 4 - Cross-Node Remote Host Counter Inspection (Priority: P3, Phase 2)
 
-An operator managing paired remote hosts (including resource-constrained TV or embedded hosts) wants to inspect sanitized runtime counters from those remote hosts over the existing authenticated control channel so they can distinguish remote USB/network issues from local client issues without installing heavy collector agents on every remote host.
+From the PC, an operator compares local counters with a paired host's counters to see whether a fault is on the host, on the network, or on the PC. The host returns a sanitized snapshot over the existing authenticated control channel.
 
-**Why this priority**: Resource-constrained hosts benefit from lightweight, on-demand counter reporting over an already-authenticated control channel rather than running a full telemetry export pipeline on-device.
+**Why this priority**: An Android TV box or small Linux hub can answer a status query without running its own collector agent.
 
 **Independent Test**: Query a paired remote host over the authenticated control channel for its runtime counters, confirm unauthorized callers are rejected, and verify the returned snapshot includes bounded packet, session, and error counts without leaking device secrets or unbounded label sets.
 
@@ -95,7 +95,7 @@ An operator managing paired remote hosts (including resource-constrained TV or e
 - **FR-003**: Every metric name, unit, and attribute set MUST follow consistent naming conventions with strictly bounded label cardinality so process memory remains flat across multi-week uptimes.
 - **FR-004**: The service MUST emit timing spans for primary cross-boundary operations: local control command dispatch, periodic reconciliation passes, remote control requests, USB/IP device import handoffs, USB/IP hotplug reconciliations, and gamepad lease renewals.
 - **FR-005**: The service MUST propagate a shared correlation identifier across structured logs and timing spans for each local control request and peripheral session lifecycle.
-- **FR-006**: All service log events MUST use compile-time structured event definitions with stable numeric event identifiers and named fields rather than ad-hoc string interpolation, avoiding unnecessary argument evaluation when a log level is disabled.
+- **FR-006**: All service log events MUST use compile-time structured event definitions with stable numeric event identifiers and named fields rather than ad-hoc string interpolation, so arguments are not evaluated when a log level is disabled.
 - **FR-007**: High-frequency rejection and error paths (including malformed or unauthenticated UDP gamepad frames) MUST increment exact counters while rate-limiting warning log emission so error storms cannot flood OS logs.
 - **FR-008**: Operators MUST be able to configure minimum log verbosity and select between native OS/console formatting and single-line structured JSON formatting via configuration or environment settings without recompiling.
 - **FR-009**: Operators with read-only control socket access MUST be able to retrieve a local metrics snapshot via the CLI in human-readable and JSON formats.

@@ -11,7 +11,7 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 
 **Tests**: Unit, instrumentation, and integration tests are included per Constitution Article V (zero-warning builds, `MeterListener`/`ActivityListener`/`EventSource` verification, Windows Session 0 Event Log & ETW verification, and Linux VM idle-CPU regression gate).
 
-**Organization**: Tasks are grouped by user story so Phase 1 (US1 + US2, zero new NuGet packages) ships cleanly as Milestone A before Phase 2 (US3 + US4, opt-in OTLP and remote counters) ships as Milestone B.
+**Organization**: Tasks are grouped by user story so Phase 1 (US1 + US2, zero new NuGet packages) ships as Milestone A before Phase 2 (US3 + US4, opt-in OTLP and remote counters) ships as Milestone B.
 
 ## Format: `[ID] [P?] [Story] Description`
 
@@ -44,7 +44,7 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 - [X] T008 [P] Create `[EventSource(Name = "EtherBus-Service")]` (`EventId` `1..6` with `IsEnabled()` guards, `[NonEvent]` wrappers, and strict parameter parity per `contracts/telemetry-catalog.md` Section 4) in `windows/src/EtherBus.Service/Observability/EtherBusEventSource.cs`
 - [X] T009 Add pure unit tests covering `TelemetryConfigValidator`, `CorrelationIdPolicy`, `TelemetryRedaction`, `LogRateLimiter`, and `LogRuntimeOptions` in `windows/tests/EtherBus.Tests/TelemetryCoreTests.cs`
 
-**Checkpoint**: Foundation ready; Phase 1 user stories (`US1` and `US2`) can now proceed cleanly.
+**Checkpoint**: Foundation ready; Phase 1 user stories (`US1` and `US2`) can now proceed.
 
 ---
 
@@ -78,7 +78,7 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 - [X] T016 [US2] Wire `CorrelationIdPolicy` validation, `ILogger.BeginScope`, `etherbus.ipc.dispatch` `Activity` span, and `EtherBusEventSource.IpcCommandCompleted` emission in `windows/src/EtherBus.Service/NamedPipeIpcServer.cs`
 - [X] T017 [P] [US2] Wire remaining boundary `Activity` spans (`etherbus.control.tls.rpc`, `etherbus.usbip.client.op`, `etherbus.hub.import`, `etherbus.hub.reconcile`, `etherbus.reconciler.tick`, `etherbus.gamepad.lease_renew`) and `EtherBusEventSource` milestones (`UsbIpHandoff`, `HubReclaimCompleted`, `GamepadDeadManTriggered`, `SecurityRejection`) across `windows/src/EtherBus.Service/RemoteControlClient.cs`, `windows/src/EtherBus.Service/UsbIpBackend.cs`, `windows/src/EtherBus.Service/ReconcilerWorker.cs`, `windows/src/EtherBus.Service/Hub/LinuxUsbIpHostListener.cs`, `windows/src/EtherBus.Service/Hub/HubHostWorker.cs`, `windows/src/EtherBus.Service/Hub/HubControlPlaneServer.cs`, and `windows/src/EtherBus.Service/Gamepads/GamepadSlotWorker.cs`
 - [X] T018 [US2] Migrate all 109 `_logger.Log*` call sites across `windows/src/EtherBus.Service/` to compile-time `[LoggerMessage]` methods in `windows/src/EtherBus.Service/Observability/EtherBusLog.cs`, then promote `dotnet_diagnostic.CA1873.severity = warning` in `.editorconfig`
-- [X] T019 [US2] Register dedicated Windows Event Log source `"EtherBusService"` in `"Application"` log during privileged `--install` (handling existing-source conflicts without failing install and preserving source across upgrade/uninstall) in `windows/src/EtherBus.Service/WindowsInstallation.cs`
+- [X] T019 [US2] Register dedicated Windows Event Log source `"EtherBusService"` in `"Application"` log during privileged `--install` (handling existing-source conflicts without failing the install, and preserving the source across upgrade/uninstall) in `windows/src/EtherBus.Service/WindowsInstallation.cs`
 - [X] T020 [US2] Configure service-only Windows Event Log (`WindowsServiceHelpers.IsWindowsService() && !isConsole && !isEphemeral`, `SourceName = "EtherBusService"`, `EtherBus.* = Information`, removing `EventLogLoggerProvider` in `--ephemeral`/`--console`), retain `EventSourceLoggerProvider` for ETW/EventPipe, emit `EtherBusEventSource.ServiceLifecycle`, and wire `ETHERBUS_LOG_LEVEL` / `ETHERBUS_LOG_FORMAT=json` runtime options in `windows/src/EtherBus.Service/Program.cs`
 - [X] T021 [US2] Add `ActivityListener`, `EventSource` (`ThrowOnEventWriteErrors` + `ConstructionException` + event ID/payload decoding), correlation-ID injection rejection, secret non-leakage across logs/spans/metrics, and Windows EventLog provider gating tests in `windows/tests/EtherBus.Tests/ObservabilityInstrumentationTests.cs`
 
@@ -98,7 +98,7 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 - [X] T023 [US3] Implement administrator-owned `telemetry.json` loader (`/etc/etherbus/telemetry.json` on Linux, `%ProgramData%\EtherBus\telemetry.json` on Windows, regular-file + bounded-size guard) and fail-closed `OpenTelemetrySetup` (`OtlpExportProtocol.HttpProtobuf` default, per-signal endpoint validation rejecting URI credentials and unvalidated env overrides, `BatchExportProcessorOptions` for traces/logs, `PeriodicExportingMetricReaderOptions` for metrics, 2-second shutdown flush cap) in `windows/src/EtherBus.Service/Observability/OpenTelemetrySetup.cs` and wire into `windows/src/EtherBus.Service/Program.cs`
 - [X] T024 [US3] Add opt-in gating tests (default disabled, ephemeral sidecar ignores inherited `OTEL_EXPORTER_OTLP_*`, invalid/credentialed URI rejected, local HTTP OTLP receiver receives redacted metrics/traces/logs, blackholed collector completes shutdown within 5 seconds) in `windows/tests/EtherBus.Tests/OtlpExportAndRemoteMetricsTests.cs`
 
-**Checkpoint**: User Story 3 delivers production-grade opt-in fleet OTLP export without compromising zero-egress defaults.
+**Checkpoint**: User Story 3 delivers opt-in fleet OTLP export and keeps the zero-egress defaults intact.
 
 ---
 
@@ -134,10 +134,10 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 ### Phase Dependencies
 
 - **Phase 1 (Setup)**: Starts immediately.
-- **Phase 2 (Foundational)**: Depends on Phase 1; blocks all user stories (`US1`–`US4`).
+- **Phase 2 (Foundational)**: Depends on Phase 1; blocks all user stories (`US1` to `US4`).
 - **Phase 3 (`US1`, Phase 1 MVP)**: Depends on Phase 2; independently shippable.
-- **Phase 4 (`US2`, Phase 1 Complete)**: Depends on Phase 2 (and coordinates cleanly with `US1` on `NamedPipeIpcServer.cs` and `Program.cs`); completes Milestone A (zero new NuGet packages).
-- **Phase 5 (`US3`, Phase 2 Opt-In OTLP)**: Depends on Phase 3 + Phase 4 so all 17 metrics, 6 spans, and `[LoggerMessage]` logs flow cleanly through OTLP once enabled.
+- **Phase 4 (`US2`, Phase 1 Complete)**: Depends on Phase 2 (and coordinates with `US1` on `NamedPipeIpcServer.cs` and `Program.cs`); completes Milestone A (zero new NuGet packages).
+- **Phase 5 (`US3`, Phase 2 Opt-In OTLP)**: Depends on Phase 3 + Phase 4 so all 17 metrics, 6 spans, and `[LoggerMessage]` logs flow through OTLP once enabled.
 - **Phase 6 (`US4`, Phase 2 Cross-Node Counters)**: Depends on Phase 2 (and Phase 3 for Linux hub counters); parallelizable across `.NET` (`T025`) and Android (`T026`).
 - **Phase 7 (Polish & Verification)**: Depends on desired milestone completion (can run after Milestone A for a Phase 1 PR, then again after Milestone B for a Phase 2 PR).
 
@@ -156,10 +156,10 @@ description: "Executable task list for Local-First Observability & Opt-In Fleet 
 1. Complete Phase 1 (Setup) + Phase 2 (Foundational)
 2. Complete Phase 3 (`US1`: local metrics, lock-free `LocalMetricsCollector`, `GET_METRICS`, `etherbus-cli metrics`)
 3. Complete Phase 4 (`US2`: `[LoggerMessage]`, `CA1873 = warning`, `ActivitySource` spans, `CorrelationIdPolicy`, Windows Event Log `EtherBusService`, `EtherBus-Service` ETW, JSON/level env controls)
-4. Run `T029` (Phase 1 docs), `T030`, and `T031` (Windows Event Viewer/ETW + Linux VM idle CPU/RSS gate) -> Ship clean zero-dependency PR!
+4. Run `T029` (Phase 1 docs), `T030`, and `T031` (Windows Event Viewer/ETW + Linux VM idle CPU/RSS gate) -> ship the zero-dependency Phase 1 PR.
 
 ### Milestone B (Follow-Up PR: Phase 2 Opt-In Fleet Telemetry & Remote Counters)
 
 1. Complete Phase 5 (`US3`: opt-in admin `telemetry.json` OTLP export + binary-size verification + blackhole resilience tests)
 2. Complete Phase 6 (`US4`: authenticated TCP `3246` `AUTH <token> METRICS` on Linux + Android TV + legacy error disambiguation)
-3. Update docs (`T029`) and re-run `T030` + `T031` -> Ship clean opt-in Phase 2 PR!
+3. Update docs (`T029`) and re-run `T030` + `T031` -> ship the opt-in Phase 2 PR.

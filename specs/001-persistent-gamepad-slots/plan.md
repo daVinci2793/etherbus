@@ -6,7 +6,9 @@
 
 ## Summary
 
-Add opt-in Persistent Virtual Gamepad Slots (0 to 4 slots) to `EtherBus` so configured virtual controllers remain continuously mounted while `EtherBus.Service` runs. Deterministic slot routing, authenticated binary UDP framing and dead-man decisions live in `EtherBus.Core` (`net10.0`), while OS-native adapters implement `IVirtualGamepadBackend` (`HIDMaestro` UMDF2 on Windows, native `/dev/uinput` on Linux), fed by raw USB capture from the Android foreground service.
+`EtherBus.Service` keeps up to four virtual gamepads mounted while it runs. With the default of zero slots, USB/IP works as before. The Android foreground service reads physical controllers over USB and sends their input to the PC over UDP.
+
+`EtherBus.Core` (`net10.0`) handles slot routing, authenticated binary UDP frames, and the dead-man timeout. `EtherBus.Service` implements `IVirtualGamepadBackend` with `HIDMaestro` UMDF2 on Windows and `/dev/uinput` on Linux.
 
 ## Technical Context
 
@@ -14,7 +16,7 @@ Add opt-in Persistent Virtual Gamepad Slots (0 to 4 slots) to `EtherBus` so conf
 - **Primary Dependencies**: `EtherBus.Core` (zero external runtime deps), `EtherBus.Service` (`Microsoft.Extensions.Hosting.WindowsServices`, `Microsoft.Extensions.Hosting.Systemd`), `HIDMaestro` UMDF2 shared-memory interface (Windows), native Linux `/dev/uinput` `ioctl` (Linux), `WPF-UI 4.3.0` (`EtherBus.UI`)
 - **Storage**: Atomic JSON in protected `%ProgramData%\EtherBus` for Windows service mode, per-user `%LocalAppData%\EtherBus` for portable mode, and `/var/lib/etherbus` or XDG state on Linux. Pairing credentials are separate from public configuration. Android stores token digests privately and holds provisioned UDP keys in memory.
 - **Testing**: xUnit (`EtherBus.Tests`, `TreatWarningsAsErrors=true`) + Android JVM unit tests (`./gradlew testDebugUnitTest`) + Linux Docker smoke test (`./dev.ps1 linux-docker-test`)
-- **Target Platform**: Windows 11 (x64/ARM64), Linux (`systemd` x64/ARM64), Android TV (NVIDIA Shield / API 26+)
+- **Target Platform**: Windows 11 (x64/ARM64), Linux with `systemd` (x64/ARM64), Android TV (NVIDIA Shield / API 26+)
 - **Performance Goals**: < 2 ms LAN UDP frame processing, 100 ms idle heartbeats, < 600 ms dead-man neutralization on disconnect, <= 30 Hz rate-limited rumble
 - **Constraints**: 100% FOSS (GNU GPL v3.0, zero paid virtual HID drivers), non-elevated desktop UI (`asInvoker`), zero `USB_DEVICE_ATTACHED` contention with Moonlight, no unauthenticated UDP input injection
 - **Scale/Scope**: 0 to 4 persistent virtual gamepad slots per host; coexists cleanly with generic USB/IP for non-gamepad peripherals
@@ -26,7 +28,7 @@ Add opt-in Persistent Virtual Gamepad Slots (0 to 4 slots) to `EtherBus` so conf
 - [x] **Article I (Functional Core, Imperative Shell)**: `GamepadSlotRouter`, `GamepadUdpCodec` (HMAC-SHA256 + replay window), `GamepadInputState`, and `IVirtualGamepadBackend` live purely in `EtherBus.Core` with `Result<T>` error handling and zero OS/UI side effects.
 - [x] **Article II (Cross-Platform Least-Privilege Service)**: Virtual slot lifecycle runs strictly inside `EtherBus.Service` (Windows Session 0 / Linux `systemd`); `EtherBus.UI` remains 100% non-elevated (`asInvoker`) communicating only over hardened local IPC.
 - [x] **Article III (Safe Defaults & Fail-Closed Policies)**: Feature is opt-in (default `slotCount = 0`), excludes bound controllers from raw USB/IP export to prevent double-input, rejects unauthenticated/replayed UDP frames, and neutralizes inputs/rumble on disconnect.
-- [x] **Article IV (Human-Centered UX/UI)**: Clean `Gamepads` section in `EtherBus.UI` with custom slot labels, live status badges (`Idle`, `Active`, `Disconnected`, `Conflict`), and zero developer jargon.
+- [x] **Article IV (Human-Centered UX/UI)**: The `Gamepads` page in `EtherBus.UI` shows each slot's custom label and current status (`Idle`, `Active`, `Disconnected`, `Conflict`).
 - [x] **Article V (Deterministic DevX & Verification)**: Full unit coverage via `NullVirtualGamepadBackend` in `EtherBus.Tests` (`TreatWarningsAsErrors=true`) plus live validation steps in `quickstart.md`.
 
 ## Project Structure

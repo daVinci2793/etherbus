@@ -1,6 +1,7 @@
 # Implementation Plan: Android Functional-Core Refactor & Security Hardening
 
 **Spec**: `specs/004-android-functional-core-hardening/spec.md`
+
 **Branch**: `004-android-functional-core-hardening`
 
 ## Phase 1: P0 Critical & High Security / Concurrency Fixes (Immediate)
@@ -15,8 +16,8 @@
 - Add Gradle JVM library module `android/core` (`settings.gradle.kts`, `core/build.gradle.kts`, zero `android.*` imports).
 - Move `GamepadLeaseState.kt`, `GamepadUdpCodec`, `XInputReportParser`, and `UsbCategoryClassifier` into `android/core` with full JUnit test suite (`./gradlew :core:test`).
 
-## Phase 3: Prune Dead Upstream Surface & Structured Concurrency
+## Phase 3: Remove unused client code and tie coroutines to the Android lifecycle
 
-- Remove broken `ClientTab` from `AppNavHost.kt` (until real Android client URB forwarding exists) and delete orphaned `IsochronousJitterBuffer.kt`, `FfbJitterGuard.kt`, and unused legacy simulator/audio/handoff bloat.
+- Remove `ClientTab` from `AppNavHost.kt` because it discards data instead of forwarding URBs. Delete `IsochronousJitterBuffer.kt`, `FfbJitterGuard.kt`, and the unused simulator, audio, and handoff code.
 - Tighten `proguard-rules.pro` and replace raw `CoroutineScope(Dispatchers.IO)` in `MainActivity.kt` and `UsbIpServerService.kt` with lifecycle-bound `SupervisorJob` scopes cancelled on destroy.
-- Verify with `./gradlew testDebugUnitTest assembleRelease` and confirm reduced APK size + zero regressions.
+- Run `./gradlew testDebugUnitTest assembleRelease` and compare the APK size with the previous build.

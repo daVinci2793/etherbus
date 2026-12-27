@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-14
 
-**Status**: Draft (Reviewed & Hardened)
+**Status**: Implemented (shipped in v2.3.0). Local, VM, and Raspberry Pi 4B LAN checks pass; remaining external hardware checks are tracked in [T023](tasks.md).
 
 **Input**: User description: "Evolve EtherBus on Linux (`x64` and `arm64`) into a Symmetric Node supporting `client`, `host`, or `both` roles so any Linux machine or SBC (such as a Raspberry Pi) can serve local physical USB peripherals over mainline kernel `usbip-host` with default-deny allowlisting, anti-recursion safety, kernel-truth disconnect recovery, WireGuard/routed static peer support, root-gated CLI administration, and virtual-USB kernel verification before hardware."
 
@@ -12,21 +12,21 @@
 
 ### Session 2026-12-14
 
-- **Lean Scope Decision**: Keep Spec `002` focused on a cohesive Linux USB/IP Host milestone that reuses the exact `v2` Windows/Linux/Android pairing and `LIST` wire contracts, avoiding protocol bifurcation and keeping living-room UX frictionless.
-- **Honest Data-Plane Boundary**: Raw USB/IP `TCP 3240` (`OP_REQ_DEVLIST`/`OP_REQ_IMPORT`) is unauthenticated on the wire; the trusted LAN or overlay VPN (WireGuard / Tailscale) plus host firewall rules serve as the data-plane access control and encryption boundary. Revoking a `TCP 3246` pairing token revokes control-plane access only and does not authenticate raw `TCP 3240`. Wildcard `0.0.0.0` binds are rejected.
-- **Read-Only Administrator Config**: `/etc/etherbus/hub.json` is strictly administrator-edited (read-only to the service); `etherbus-cli` validates config without mutating `/etc/etherbus/hub.json`, and an absent `/etc/etherbus/hub.json` cleanly means legacy `NodeRole.Client`.
+- **Compatibility**: The Linux USB/IP host uses the same `v2` pairing and `LIST` messages as the existing Windows, Linux, and Android implementations.
+- **Data-Plane Boundary**: Raw USB/IP `TCP 3240` (`OP_REQ_DEVLIST`/`OP_REQ_IMPORT`) is unauthenticated on the wire. The trusted LAN or overlay VPN (WireGuard / Tailscale) plus host firewall rules form the data-plane access control and encryption boundary. Revoking a `TCP 3246` pairing token revokes control-plane access only and does not authenticate raw `TCP 3240`. Wildcard `0.0.0.0` binds are rejected.
+- **Read-Only Administrator Config**: Only administrators edit `/etc/etherbus/hub.json`; the service reads it and never writes it. `etherbus-cli` validates config without mutating `/etc/etherbus/hub.json`, and an absent `/etc/etherbus/hub.json` means legacy `NodeRole.Client`.
 - **IPv4-First Scope**: IPv6 peer addressing and `usbip port` IPv6 parsing are deferred to a follow-up update (`DeviceLifecycleEngine.ParseAttachedPorts` currently targets IPv4/hostnames).
-- **Deferred Follow-Up Specs**: Linux `evdev` + `FF_RUMBLE` living-room gamepad hosting (`Spec 004`), built-in TLS USB/IP data tunneling (`Spec 005`), and Windows-as-Host (`Spec 006`).
+- **Scope**: [Spec 006](../006-linux-gamepad-sender/spec.md) covers Linux `evdev` gamepad hosting and `FF_RUMBLE`. A built-in TLS tunnel for USB/IP data and a Windows host are outside this spec.
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Linux Node Hosting Local USB Devices Over LAN or WireGuard (Priority: P1)
 
-A user installs EtherBus on a Linux PC, home server, or Raspberry Pi (`x64` or `arm64`), configures `/etc/etherbus/hub.json` with `role: host` (or `both`), an explicit non-wildcard LAN/WireGuard IPv4 bind address, and allowlist rules for desired physical USB devices, and attaches them from a Windows or Linux EtherBus client using mainline kernel `usbip-host` with zero out-of-tree host drivers.
+A user installs EtherBus on a Linux PC, home server, or Raspberry Pi (`x64` or `arm64`). In `/etc/etherbus/hub.json` they set the role to `host` or `both`, bind to a specific LAN or WireGuard IPv4 address, and list the devices to share. A Windows or Linux PC can then attach those devices over USB/IP.
 
-**Why this priority**: Giving Linux nodes a clean, reliable, driver-free host role is the core capability that turns any Linux machine or Raspberry Pi into a symmetric USB-over-IP hub.
+**Why this priority**: The host can use the kernel's `usbip-host` module without installing an out-of-tree driver.
 
-**Independent Test**: Run `EtherBus.Service` in `both` mode under installed `systemd` on a Linux VM with a kernel `dummy_hcd` + `configfs` virtual CDC-ACM serial gadget (with an active gadget-side echo responder on `/dev/ttyGS0`), allow it in `/etc/etherbus/hub.json`, attach from a client, exchange bidirectional serial bytes cleanly, detach, and confirm imported virtual USB devices are never re-exported.
+**Independent Test**: Run `EtherBus.Service` in `both` mode under installed `systemd` on a Linux VM with a kernel `dummy_hcd` + `configfs` virtual CDC-ACM serial gadget (with an active gadget-side echo responder on `/dev/ttyGS0`). Allow the gadget in `/etc/etherbus/hub.json`, attach from a client, exchange serial bytes in both directions, detach, and confirm imported virtual USB devices are never re-exported.
 
 **Acceptance Scenarios**:
 
@@ -38,43 +38,43 @@ A user installs EtherBus on a Linux PC, home server, or Raspberry Pi (`x64` or `
 
 ### User Story 2 - Stable Device Targeting, Stale-Match Prevention & Kernel-Truth Recovery (Priority: P1)
 
-An operator connects multiple physical USB peripherals (including identical serial adapters without unique serial numbers, alongside local keyboards or USB boot storage) to a headless Linux host. Newly plugged devices stay unshared by default until matched by an explicit allowlist rule, stale kernel `match_busid` entries are cleared so a denied storage device plugged into a previously allowed port is never grabbed by `usbip-host`, and silent network partitions or daemon crashes recover cleanly against real kernel `usbip_status`.
+An operator needs to share two identical serial adapters on a headless Linux host without exporting its keyboard or USB boot disk. A new device stays local until an allowlist rule matches it. If a storage device replaces an adapter, a stale `match_busid` entry must not let `usbip-host` claim it.
 
-**Why this priority**: Safe defaults prevent accidental hijacking of boot disks or keyboards (even across unplug/swap), stable port matching handles identical serial adapters cleanly, and bounded TCP keepalives plus kernel-state reconciliation prevent wedged USB ports on headless hosts.
+**Why this priority**: A physical port can identify an adapter that lacks a unique serial number, but a replacement device needs a fresh policy check. After a network failure or daemon crash, the service has to check the kernel's `usbip_status` before another client can attach.
 
 **Independent Test**: On a Linux VM with `dummy_hcd`, bind an allowed virtual serial gadget, unplug it and plug a denied virtual `mass_storage` gadget into the exact same bus ID (verifying `usbip-host` does not claim it), blackhole packets mid-session (verifying TCP keepalives detect the silent partition and kernel teardown returns `usbip_status` to `Available`), and restart the daemon mid-connection to confirm orphan cleanup.
 
 **Acceptance Scenarios**:
 
-1. **Given** an allowed USB device unplugged from a port and replaced at the same bus ID by a denied USB Mass Storage device (including across daemon restart), **When** the replacement enumerates, **Then** stale `match_busid` cleanup ensures `usbip-host` never claims the unallowed storage device, leaving local Linux drivers undisturbed.
-2. **Given** two identical USB devices lacking unique serial numbers plugged into distinct physical ports, **When** an administrator pins rules by stable USB controller `sysfs` ancestry and downstream port chain, **Then** each port maps deterministically across unplug/replug cycles and reboots, failing closed if controller topology is ambiguous.
+1. **Given** an allowed USB device unplugged from a port and replaced at the same bus ID by a denied USB Mass Storage device (including across daemon restart), **When** the replacement enumerates, **Then** stale `match_busid` cleanup keeps `usbip-host` from claiming the unallowed storage device, and local Linux drivers stay undisturbed.
+2. **Given** two identical USB devices lacking unique serial numbers plugged into distinct physical ports, **When** an administrator pins rules by stable USB controller `sysfs` ancestry and downstream port chain, **Then** each port maps deterministically across unplug/replug cycles and reboots, and matching fails closed if controller topology is ambiguous.
 3. **Given** an actively attached client whose network path is silently blackholed or a host daemon crash/restart mid-session, **When** TCP keepalives expire or the daemon restarts, **Then** the host tracks real kernel `usbip_status` (`Reclaiming` until kernel reports `Available`, or `Error` quarantine if kernel reset fails) and never grants a new attach before kernel cleanup completes.
 
 ---
 
 ### User Story 3 - Compatible Pairing, Routed Static Peers & Root-Gated CLI Administration (Priority: P2)
 
-An operator administers a headless Linux host over SSH using `etherbus-cli` (creating a rate-limited 6-digit pairing code while displaying the hub's TLS certificate fingerprint, viewing devices and raw active client IPs, revoking paired control-plane peers, detaching a stuck kernel session, or validating `/etc/etherbus/hub.json` with `--json` output) and connects from Windows or Linux clients across routed VLANs or WireGuard using saved static peer addresses alongside existing LAN discovery.
+An operator uses `etherbus-cli` over SSH to list devices and active client IPs or validate `/etc/etherbus/hub.json` with `--json` output. With root access they can display the TLS fingerprint and a rate-limited 6-digit pairing code, revoke a paired PC, or detach a stuck session. Windows and Linux clients use saved addresses across routed VLANs or WireGuard.
 
-**Why this priority**: Headless SBCs and servers have no local display; reusing the exact `v2` pinned-TLS `TCP 3246` pairing and `LIST` JSON contracts gives existing Windows and Linux clients zero-friction interoperability while keeping administrative host actions strictly gated to root.
+**Why this priority**: LAN discovery broadcasts don't cross these networks. A saved address lets an existing client use the `v2` pairing and `LIST` JSON protocol over pinned TLS on `TCP 3246`.
 
 **Independent Test**: Run `sudo etherbus-cli pair` on a headless Linux host, pair from a Windows/Linux client saved as a static peer across a non-broadcast link, verify `UsbIpBackend` queries authenticated `LIST` over `TCP 3246` (while Android `TCP 3241` fallback stays intact), confirm 5 failed pairing attempts lock out the code, and confirm non-root `etherbus`-group IPC callers are denied root-only admin commands while succeeding on read-only status/devices.
 
 **Acceptance Scenarios**:
 
-1. **Given** a headless Linux host with no display, **When** a root administrator runs `sudo etherbus-cli pair`, **Then** the CLI prints the hub's 64-hex TLS certificate fingerprint alongside a single-use 6-digit code protected by a 5-attempt lockout, allowing Windows/Linux clients to pair over `TCP 3246` using the existing `v2` pairing flow.
-2. **Given** a paired client connected to a Linux host (including via a saved static peer IP/hostname over WireGuard), **When** `UsbIpBackend` queries the host for devices, **Then** it uses authenticated `LIST` over pinned-TLS `TCP 3246` (preserving `TCP 3241` fallback for legacy Android hosts) and feeds normal UI discovery, attach, and favorite reconnect seamlessly.
+1. **Given** a headless Linux host with no display, **When** a root administrator runs `sudo etherbus-cli pair`, **Then** the CLI prints the hub's 64-hex TLS certificate fingerprint alongside a single-use 6-digit code protected by a 5-attempt lockout, and Windows/Linux clients can pair over `TCP 3246` using the existing `v2` pairing flow.
+2. **Given** a paired client connected to a Linux host (including via a saved static peer IP/hostname over WireGuard), **When** `UsbIpBackend` queries the host for devices, **Then** it uses authenticated `LIST` over pinned-TLS `TCP 3246` (preserving `TCP 3241` fallback for legacy Android hosts) and feeds normal UI discovery, attach, and favorite reconnect.
 3. **Given** a non-root user in the `etherbus` local IPC group, **When** that user invokes read-only commands (`status`, `devices`, `config validate`) vs administrative host commands (`pair`, `peers revoke`, `detach`), **Then** read-only commands succeed while administrative commands fail closed because kernel-derived peer credentials are not `uid == 0`.
 
 ---
 
 ### Edge Cases
 
-- What happens if an administrator configures more than `16` allowed bound devices? Mainline Linux `usbip-host` (`MAX_BUSID = 16` in Linux 6.1–6.12) caps simultaneous bindings at `16`; the host MUST enforce and clearly report that cap (accounting for any externally bound `match_busid` entries owned by other software).
+- What happens if an administrator configures more than `16` allowed bound devices? Mainline Linux `usbip-host` (`MAX_BUSID = 16` in Linux 6.1 to 6.12) caps simultaneous bindings at `16`; the host MUST enforce and clearly report that cap (accounting for any externally bound `match_busid` entries owned by other software).
 - What happens if another tool on the same Linux host already bound a USB device via `usbip-host`? EtherBus MUST track its own bound bus IDs cleanly and avoid silently clobbering or assuming ownership of externally bound devices without clear diagnostics.
 - What happens when `EtherBus.Service` crashes or restarts while Linux still holds an active `usbip_sockfd` TCP connection? Startup reconciliation MUST inspect live kernel `usbip_status` and tear down orphaned EtherBus-owned sessions cleanly before allowing new attaches.
 - What happens if a silent network blackhole drops all packets without sending TCP `FIN`/`RST`? Bounded TCP keepalives configured on the accepted socket before `usbip_sockfd` handoff MUST cause kernel `stub_rx` to detect the dead peer within the configured keepalive window, after which `ReclaimTimeoutSeconds` bounds kernel reset into `Available` or `Error`.
-- What happens if `/etc/etherbus/hub.json` does not exist? Missing `/etc/etherbus/hub.json` MUST cleanly activate default `NodeRole.Client` mode with zero errors (preserving seamless upgrades for client-only machines); only a present-but-malformed `/etc/etherbus/hub.json` fails closed.
+- What happens if `/etc/etherbus/hub.json` does not exist? Missing `/etc/etherbus/hub.json` MUST cleanly activate default `NodeRole.Client` mode with zero errors, so client-only machines upgrade without changes. Only a present-but-malformed `/etc/etherbus/hub.json` fails closed.
 - What happens if the system clock jumps on a Raspberry Pi without an RTC battery? Pairing expiry, keepalive deadlines, and kernel reclaim timeouts MUST use monotonic elapsed time rather than wall-clock timestamps.
 
 ## Requirements *(mandatory)*
@@ -84,10 +84,10 @@ An operator administers a headless Linux host over SSH using `etherbus-cli` (cre
 - **FR-001**: Every `EtherBus.Service` node MUST support a configurable `NodeRole` (`client`, `host`, or `both`), cleanly defaulting to `client` whenever `/etc/etherbus/hub.json` is absent so existing installations upgrade without change.
 - **FR-002**: On Linux (`x64` and `arm64`), a node with `host` or `both` role enabled MUST enumerate, bind, export, and unbind local physical USB devices through mainline Linux kernel `usbip-host` without out-of-tree kernel drivers, enforcing and reporting the mainline kernel cap (`<= 16` bound bus IDs) and respecting externally owned `match_busid` entries.
 - **FR-003**: The Linux host exporter MUST enforce an unconditional anti-recursion invariant: any USB device whose canonical `sysfs` path includes `vhci_hcd`, as well as all root hubs and USB hubs (`0x09`), MUST be excluded from enumeration and export.
-- **FR-004**: The Linux host MUST default to an explicit allowlist (default-deny) and MUST actively remove EtherBus `match_busid` registrations on unbind, unplug, failure, and startup reconciliation so a denied device (such as Mass Storage `0x08`) plugged into a previously allowed bus ID is never claimed by `usbip-host`.
+- **FR-004**: The Linux host MUST default to an explicit allowlist (default-deny) and MUST actively remove EtherBus `match_busid` registrations on unbind, unplug, failure, and startup reconciliation so a denied device (such as Mass Storage `0x08`) plugged into a bus ID that an allowed device used earlier is never claimed by `usbip-host`.
 - **FR-005**: Allowlist rules MUST support deterministic matching by either hardware identity (`VID:PID` with optional `SerialNumber`) or stable physical USB controller `sysfs` ancestry plus downstream port chain, failing closed if controller topology is ambiguous across reboots, and requiring explicit `allowMassStorage: true` for any device/interface with class `0x08`.
 - **FR-006**: The Linux host MUST separate silent-partition detection from kernel-reset recovery: accepted `TCP 3240` sockets MUST configure bounded TCP keepalives before `usbip_sockfd` handoff, and the host MUST track real kernel `usbip_status` (`Available`, `Attaching`, `Active`, `Reclaiming`, `Error`) using monotonic time, reconciling orphaned sessions on startup and never accepting a new attach until kernel cleanup reports `Available`.
-- **FR-007**: The Linux host MUST require explicit non-wildcard IPv4 `BindAddresses` (rejecting `0.0.0.0`) and clearly document in spec, docs, and CLI that trusted LAN or WireGuard/Tailscale network + firewall rules are the `TCP 3240` data-plane security boundary, reporting raw remote peer IP (`ActiveRemoteIp`) rather than claiming paired control-plane identity on `TCP 3240`.
+- **FR-007**: The Linux host MUST require explicit non-wildcard IPv4 `BindAddresses` (rejecting `0.0.0.0`) and clearly document in spec, docs, and CLI that trusted LAN or WireGuard/Tailscale network + firewall rules are the `TCP 3240` data-plane security boundary. It MUST report the raw remote peer IP (`ActiveRemoteIp`) rather than claim paired control-plane identity on `TCP 3240`.
 - **FR-008**: The Linux host MUST serve authenticated node control on pinned-TLS `TCP 3246` using the exact existing `v2` JSON wire format (`{"status":"OK", ...}` / `{"status":"UNAUTHORIZED"}`, 32-hex bearer tokens, and `LIST` with lowercase `busid`), and `UsbIpBackend.QueryHostAsync` MUST query paired hosts over authenticated `TCP 3246` `LIST` while preserving legacy `TCP 3241` fallback for Android hosts.
 - **FR-009**: Headless pairing codes on `TCP 3246` MUST be single-use, short-lived (monotonic expiry), concurrency-safe, rate-limited with a 5-attempt lockout (matching Android), and display the hub's 64-hex TLS certificate fingerprint in CLI output for out-of-band verification.
 - **FR-010**: Clients (Windows and Linux) MUST support persisted IPv4/hostname `StaticPeers` (always connecting on `TCP 3246` / `3240`, persisted in `ServiceStateStore` on desktop clients and optionally seeded in `/etc/etherbus/hub.json` on headless Linux) alongside existing LAN discovery so routed VLAN and WireGuard hosts work without broadcast discovery.
@@ -105,14 +105,14 @@ An operator administers a headless Linux host over SSH using `etherbus-cli` (cre
 - **AllowlistRule**: Explicit rule targeting a device by `ControllerPath` + `PortChain` or `HardwareId` (`VID:PID` + optional `SerialNumber`), with `AllowMassStorage` opt-in and friendly `Label`.
 - **KernelExportState**: Reconciled per-device host state (`Available`, `Attaching`, `Active`, `Reclaiming`, `Error`) combining kernel `usbip_status`, raw `ActiveRemoteIp` (when attached), monotonic timestamps, and diagnostic error text.
 - **StaticPeerEntry**: Saved remote host endpoint (`Name`, IPv4/hostname `Host`, fixed `TCP 3246` / `3240`) persisted for routed/WireGuard networks.
-- **IpcPeerIdentity**: Immutable kernel-derived caller identity (`IsAdmin`, `Uid`, `Gid`) passed from `IpcTransportListener` into `NamedPipeIpcServer` per request.
+- **IpcPeerIdentity**: Immutable kernel-derived caller identity (`IsAdmin`, `Uid`, `Gid`) that `IpcTransportListener` passes into `NamedPipeIpcServer` with each request.
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
 - **SC-001**: On a fresh Debian or Raspberry Pi (`x64` or `arm64`) node, an operator can install the `.deb`, configure `/etc/etherbus/hub.json`, pair via `sudo etherbus-cli pair` over pinned-TLS `TCP 3246`, and attach/use an allowed USB device from a Windows or Linux client in under 5 minutes without out-of-tree host drivers.
-- **SC-002**: 100% of imported virtual USB devices (`/vhci_hcd.`), USB hubs (`0x09`), and denied devices (including a denied Mass Storage gadget plugged into a bus ID previously held by an allowed gadget) remain unclaimed by `usbip-host` under Linux VM `dummy_hcd` testing.
+- **SC-002**: 100% of imported virtual USB devices (`/vhci_hcd.`), USB hubs (`0x09`), and denied devices (including a denied Mass Storage gadget plugged into a bus ID that an allowed gadget held earlier) remain unclaimed by `usbip-host` under Linux VM `dummy_hcd` testing.
 - **SC-003**: Silent packet blackholing triggers TCP keepalive detection and kernel teardown back to `Available` (or explicit `Error` quarantine on failed kernel reset) cleanly without rebooting, and daemon restart reconciles orphaned kernel sessions cleanly.
 - **SC-004**: An actual installed `client`-only `.deb` upgrade under running `systemd` (with no `/etc/etherbus/hub.json` and `usbip-host` unloaded) restarts cleanly with 100% byte-for-byte preservation of `/var/lib/etherbus/` state and keys.
 - **SC-005**: 100% of non-root `etherbus`-group IPC callers are rejected on root-only host admin commands under concurrent dispatch tests, and 6-digit pairing codes enforce a 5-attempt lockout.
@@ -122,4 +122,4 @@ An operator administers a headless Linux host over SSH using `etherbus-cli` (cre
 
 - **Target Hardware & OS**: Linux host nodes run Debian 12/13, Ubuntu 24.04+, or Raspberry Pi OS 64-bit (`x64` or `arm64`, >= 2 GB RAM) with mainline kernels supplying `usbip-host` and `vhci-hcd`.
 - **Network Security Boundary**: Trusted LAN or WireGuard/Tailscale overlay + host firewall rules protect raw `TCP 3240` USB/IP traffic; IPv4/hostnames are supported in Spec `002` (IPv6 deferred until `DeviceLifecycleEngine` parses IPv6 `usbip port` output).
-- **Explicit Non-Goals (Deferred)**: Linux `evdev` + `FF_RUMBLE` gamepad hosting (`Spec 004`), built-in TLS data-plane tunneling (`Spec 005`), Windows-as-Host (`Spec 006`), hardware OTG gadget / BIOS HDMI IP-KVM, and WAN Isochronous A/V transcoding.
+- **Explicit Non-Goals (Deferred)**: Linux `evdev` + `FF_RUMBLE` gamepad hosting (see [`006-linux-gamepad-sender`](../006-linux-gamepad-sender/spec.md)), built-in TLS data-plane tunneling, Windows-as-Host, hardware OTG gadget / BIOS HDMI IP-KVM, and WAN Isochronous A/V transcoding.

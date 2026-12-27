@@ -1,27 +1,32 @@
 # Third-party notices
 
-EtherBus is licensed under the GNU General Public License v3.0 (see `LICENSE`). The packages also contain or
-depend on the components below, each used under its own license. The license texts follow the table.
+EtherBus is licensed under the GNU General Public License v3.0 (see `LICENSE`). It is a fork and modified continuation of [USBAnywhere](https://github.com/oscarlosu-lab/USBAnywhere) and [USBAnywhere-Android](https://github.com/oscarlosu-lab/USBAnywhere-Android):
+
+- Copyright (c) 2024-2025 SnakeFoxu (`oscarlosu-lab`)
+- Copyright (c) 2025-2026 EtherBus Contributors
+
+The table lists the licenses for bundled components, external dependencies, and artwork used in the README.
 
 | Component | Version | License | Where it appears |
 |---|---|---|---|
 | usbip-win2 (`usbip.exe`, `libusbip.dll`, `resources.dll`, `drivers/usbip2_*`) | 0.9.8.1 | BSD-2-Clause | Windows packages |
 | HIDMaestro (`HIDMaestro.Core.dll`) | 2.4.2 | MIT | Windows packages |
-| WPF-UI | 4.3.0 | MIT | Windows desktop UI |
+| WPF-UI (`WPF-UI`, `WPF-UI.Abstractions`) | 4.3.0 | MIT | Windows desktop UI |
 | .NET runtime and base class libraries | 10.x | MIT | Windows packages (self-contained); Linux packages use the installed `dotnet-runtime-10.0` |
-| Microsoft.Extensions.* (Hosting, Hosting.Systemd, Hosting.WindowsServices, Logging, DependencyInjection) | 10.0.x | MIT | Windows and Linux packages |
+| `Microsoft.Extensions.*` and `System.*` packages (`Hosting`, `Hosting.Systemd`, `Hosting.WindowsServices`, `Logging`, `DependencyInjection`, `Configuration`, `Diagnostics`, `Options`, `Primitives`, `DiagnosticSource`, `EventLog`, `ServiceProcess`) | 10.0.x / 11.0.0 | MIT | Windows and Linux packages |
 | OpenTelemetry .NET (`OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.OpenTelemetryProtocol`) | 1.22.0 | Apache-2.0 | Windows and Linux packages |
 | USB ID Repository (`usb.ids`) | 2026.11.25 | GPL-2.0-or-later or BSD-3-Clause (project statement at http://www.linux-usb.org/usb-ids.html; EtherBus uses the BSD-3-Clause option) | Windows packages |
-| Microsoft Visual C++ 2015-2022 Redistributable (x64) | downloaded by Setup.exe | Microsoft Software License Terms (shown by its installer) | Windows Setup.exe only |
+| Microsoft Visual C++ 2015-2022 Redistributable (x64) | downloaded by Setup.exe | Microsoft Software License Terms (provided by Microsoft with `VC_redist.x64.exe`) | Windows Setup.exe only |
+| "Get it on Obtainium" badge (`docs/assets/badges/get-it-on-obtainium.png`, Copyright ImranR98 / Obtainium contributors; padding trimmed 2026-12) | Obtainium `main` | GPL-3.0 (same text as `LICENSE`) | README only; not in any package |
 
-Sources and provenance for the vendored usbip-win2 binaries are recorded in
-`windows/vendor/usbip-win2/PROVENANCE.md`. Upstream source repositories:
+Sources and provenance for the vendored usbip-win2 binaries are recorded in `windows/vendor/usbip-win2/PROVENANCE.md`. Upstream source repositories:
 
 - usbip-win2: https://github.com/vadimgrn/usbip-win2
 - HIDMaestro: https://github.com/hifihedgehog/HIDMaestro
 - WPF-UI: https://github.com/lepoco/wpfui
 - .NET: https://github.com/dotnet/runtime
 - OpenTelemetry .NET: https://github.com/open-telemetry/opentelemetry-dotnet
+- Obtainium (badge artwork): https://github.com/ImranR98/Obtainium/tree/main/assets/graphics
 
 ## BSD 2-Clause License (usbip-win2)
 
@@ -50,12 +55,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## BSD 3-Clause License (USB ID Repository, `usb.ids`)
 
-The Linux USB ID Repository states at http://www.linux-usb.org/usb-ids.html that it is available under the terms of
-either the GNU General Public License (version 2 or later) or the 3-clause BSD License. The `usb.ids` file header
-carries no license text, and the GitHub mirror https://github.com/usbids/usbids ships a GPL-3.0 `LICENSE` file that
-differs from the project page. EtherBus redistributes `usb.ids` under the 3-clause BSD option, which is compatible
-with the EtherBus GPLv3 license. The project page names no copyright holder, so none is listed here; the file is
-maintained by Stephen J. Gowdy and contributors.
+The Linux USB ID Repository states at http://www.linux-usb.org/usb-ids.html that it is available under the terms of either the GNU General Public License (version 2 or later) or the 3-clause BSD License. The `usb.ids` file header carries no license text, and the GitHub mirror https://github.com/usbids/usbids ships a GPL-3.0 `LICENSE` file that differs from the project page. EtherBus redistributes `usb.ids` under the 3-clause BSD option, which is compatible with the EtherBus GPLv3 license. The project page names no copyright holder, so none is listed here; the file is maintained by Stephen J. Gowdy and contributors.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:
@@ -291,12 +291,7 @@ Copyright The OpenTelemetry Authors
 
 ## Android app libraries
 
-The Android app resolves the libraries below on its `releaseRuntimeClasspath`
-(`gradlew :app:dependencies --configuration releaseRuntimeClasspath`). Every artifact declares
-the Apache License, Version 2.0 in its POM, and the full text is reproduced in the section above. R8 shrinking may remove unused
-parts of these libraries from the release APK. POM-only BOM artifacts (Compose BOM, kotlinx
-coroutines BOM, kotlinx serialization BOM) contain no code and are omitted. A plain-text copy of
-this section ships in the APK as `assets/third_party_notices.txt`.
+The Android app resolves the libraries below on its `releaseRuntimeClasspath` (`gradlew :app:dependencies --configuration releaseRuntimeClasspath`). Every artifact declares the Apache License, Version 2.0 in its POM, and the full text is reproduced in the section above. R8 shrinking may remove unused parts of these libraries from the release APK. POM-only BOM artifacts (Compose BOM, kotlinx coroutines BOM, kotlinx serialization BOM) contain no code and are omitted. A plain-text copy of this section ships in the APK as `assets/third_party_notices.txt`.
 
 | Library | Version | License | Link |
 |---|---|---|---|
@@ -342,7 +337,4 @@ this section ships in the APK as `assets/third_party_notices.txt`.
 | kotlinx.serialization (`kotlinx-serialization-core`) | 1.7.3 | Apache-2.0 | https://github.com/Kotlin/kotlinx.serialization |
 | JSpecify | 1.0.0 | Apache-2.0 | https://github.com/jspecify/jspecify |
 
-The Apache License, Version 2.0 applies to every library above. Its full text appears under
-"Apache License 2.0 (OpenTelemetry .NET)" earlier in this file. The copyright holders are the
-respective authors named in each project's source repository (The Android Open Source Project,
-JetBrains s.r.o. and Kotlin contributors, Google Inc., and the JSpecify authors).
+The Apache License, Version 2.0 applies to every library above. Its full text appears under "Apache License 2.0 (OpenTelemetry .NET)" earlier in this file. The copyright holders are the respective authors named in each project's source repository (The Android Open Source Project, JetBrains s.r.o. and Kotlin contributors, Google Inc., and the JSpecify authors).

@@ -1,7 +1,6 @@
 # Data Model: Automated Zero-Secret Release Code Signing (`003-release-code-signing`)
 
-**Date**: 2026-12-14
-**Feature**: [spec.md](spec.md)
+**Date**: 2026-12-14 **Feature**: [spec.md](spec.md)
 
 ## Entities
 

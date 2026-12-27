@@ -25,5 +25,5 @@
 
 ## Phase 4: Tests, Adversarial Review & Live Hardware-in-the-Loop Verification
 
-- [x] **T011** Add comprehensive unit & integration tests: `GamepadLeaseEngineTests.cs`, `LinuxEvdevGamepadMapperTests.cs`, and `LinuxEvdevSenderIntegrationTests.cs` (TLS 3246 `SET_GAMEPAD_SLOTS` -> UDP 3245 `EBGP`/`EBRB` + `LEASE_BUSY` + `UNPAIR` revocation + `usbip-host` yield + `SYN_DROPPED` + anti-loopback).
-- [x] **T012** Run full verification: `dotnet test -c Release`, `dev.ps1 style-check`, `dev.ps1 linux-docker-test`, adversarial `code-review`, Debian 13 Hyper-V VM anti-loopback + loopback verification, and live **Raspberry Pi 4B -> Windows 11** HIL with real 8BitDo / Bluetooth controller & rumble!
+- [x] **T011** Add unit & integration tests: `GamepadLeaseEngineTests.cs`, `LinuxEvdevGamepadMapperTests.cs`, and `LinuxEvdevSenderIntegrationTests.cs` (TLS 3246 `SET_GAMEPAD_SLOTS` -> UDP 3245 `EBGP`/`EBRB` + `LEASE_BUSY` + `UNPAIR` revocation + `usbip-host` yield + `SYN_DROPPED` + anti-loopback).
+- [x] **T012** Run full verification: `dotnet test -c Release`, `dev.ps1 style-check`, `dev.ps1 linux-docker-test`, adversarial `code-review`, Debian 13 Hyper-V VM anti-loopback + loopback verification, and live **Raspberry Pi 4B -> Windows 11** HIL with real 8BitDo / Bluetooth controller & rumble.

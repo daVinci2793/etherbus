@@ -4,8 +4,8 @@
 
 - **Decision**: Define a pure backend abstraction (`IVirtualGamepadBackend`) in `EtherBus.Core` with thin OS-native adapters in `EtherBus.Service`:
   - **Windows Primary**: `HIDMaestro` (`hifihedgehog/HIDMaestro`, MIT, UMDF2 user-mode minidriver hosted by `mshidumdf.sys` + `xinputhid`, shared-memory IPC, 228 profiles including Xbox 360/One, DualSense, Switch Pro, HID force feedback).
-  - **Windows Compatibility Decision**: Keep HIDMaestro as the active backend. The unreferenced ViGEm probe did not provide a mounting fallback and has been removed.
-  - **Linux Primary**: Direct `/dev/uinput` (`BUS_USB` `045e:028e` Xbox 360 input) in managed `.NET 10` C#. Linux `EV_FF` upload/erase/playback support remains deferred under T022.
+  - **Windows Compatibility Decision**: Use HIDMaestro alone. The removed ViGEm probe could detect an installation but could not mount a controller.
+  - **Linux Primary**: Use `/dev/uinput` (`BUS_USB` `045e:028e` Xbox 360 input) from managed `.NET 10` C#. [T022](tasks.md#implementation-for-user-story-3) covers `EV_FF` effect upload, erase, and playback.
   - **Future Research Spike (Optional)**: Local Loopback USB/IP Virtual X360 Gadget (`127.0.0.1` -> `usbip-win2`) only if `HIDMaestro`'s local self-signed UMDF2 cert ever blocks enterprise packaging.
 - **Rationale**:
   - KMDF kernel virtual HID drivers (`cgutman/WinUHid`, `LizardByte/libvirtualhid`) require EV Code Signing + Microsoft Hardware Dev Center attestation signing, which drove `libvirtualhid` to a paid Windows license in 2026 (incompatible with EtherBus's GNU GPL v3.0 constitution).
@@ -21,7 +21,7 @@
 ## Decision 2: Android Background Capture Path
 
 - **Decision**: Capture bound controllers on Android via **raw USB (`UsbDeviceConnection`)** inside the existing `UsbIpServerService` foreground service, reading 20-byte XInput interrupt-IN reports and writing 8-byte rumble interrupt-OUT reports, while excluding bound controllers from raw USB/IP `OP_REQ_DEVLIST`.
-- **Rationale**: Android does not deliver `InputDevice` (`KeyEvent`/`MotionEvent`) to background services while Moonlight occupies the foreground Activity. Raw USB inside our foreground service works reliably while Moonlight is streaming, and documenting "Disable Moonlight's built-in USB driver" eliminates `USB_DEVICE_ATTACHED` contention.
+- **Rationale**: When Moonlight has focus, Android delivers `KeyEvent` and `MotionEvent` input to that activity, not to the EtherBus service. The service can still read the controller over USB if Moonlight's built-in USB driver is off. Otherwise both apps may try to claim the device on `USB_DEVICE_ATTACHED`.
 - **Alternatives Considered**: Android `InputDevice` listener (rejected: blocked in background during Moonlight streams).
 
 ## Decision 3: Authenticated UDP State & Rumble Protocol
@@ -30,7 +30,7 @@
 - **Rationale**: Prevents unauthorized LAN input injection, replay attacks, stuck sticks on packet loss, and rumble motor lockups.
 - **Alternatives Considered**: Unauthenticated raw UDP (rejected: allows trivial remote input spoofing).
 
-## Decision 4: Honest XInput Slot Attribution
+## Decision 4: XInput slot conflicts
 
 - **Decision**: Verify actual Windows XInput indices (`0..3`) on service startup and report conflicts visibly in `EtherBus.UI` when physical controllers or Sunshine virtual pads already occupy expected slots.
-- **Rationale**: Windows assigns XInput indices system-wide; EtherBus cannot forcibly evict hardware controllers plugged directly into the PC, so surfacing conflicts honestly is superior to silent misattribution.
+- **Rationale**: Windows assigns XInput indices system-wide. If a controller connected directly to the PC already has index 0, the first EtherBus slot can have a different XInput index.

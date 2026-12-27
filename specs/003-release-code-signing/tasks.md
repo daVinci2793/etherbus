@@ -5,6 +5,7 @@ description: "Actionable, dependency-ordered task list for 003-release-code-sign
 # Tasks: Automated Zero-Secret Release Code Signing
 
 **Input**: Design documents from `specs/003-release-code-signing/`
+
 **Prerequisites**: `plan.md`, `spec.md`, `research.md`, `data-model.md`, `contracts/signing-pipeline-contract.md`, `quickstart.md`
 
 ## Format: `[ID] [P?] [Story?] Description`
@@ -19,7 +20,7 @@ description: "Actionable, dependency-ordered task list for 003-release-code-sign
 **Purpose**: Satisfy SignPath Foundation public policy and PE file-metadata prerequisites without breaking existing unsigned builds
 
 - [ ] T001 [P] Add the required `## Code signing policy` section (SignPath attribution, `@daVinci2793` author/reviewer/approver roles, privacy statement, and link to `docs/CODE-SIGNING.md`) in `README.md` per `contracts/signing-pipeline-contract.md`
-- [ ] T002 [P] Create `docs/CODE-SIGNING.md` documenting SignPath Foundation trust domains, upstream dependency boundaries, user verification commands, key-revocation/rotation procedures, and Android offline keystore backup policy
+- [ ] T002 [P] Create `docs/CODE-SIGNING.md` documenting SignPath Foundation trust domains, upstream dependency boundaries, user verification commands, key-revocation/rotation procedures, and the Android offline keystore backup policy
 - [ ] T003 Align PE metadata in `packaging/windows/CustomActions/EtherBus.CustomActions.csproj` by importing `windows/Directory.Build.props` (or setting uniform `<Product>EtherBus</Product>`, `<Company>EtherBus</Company>`, and release `<Version>`) to satisfy `data-model.md` `SigningStageSpec.ExpectedProductName` and `SigningStageSpec.ExpectedProductVersion`
 
 ---
@@ -35,7 +36,7 @@ description: "Actionable, dependency-ordered task list for 003-release-code-sign
 
 ---
 
-## Phase 3: User Story 1 - Trusted Windows Installation Without Unknown Publisher Warnings (Priority: P1) 🎯 MVP
+## Phase 3: User Story 1 - Trusted Windows Installation Without Unknown Publisher Warnings (Priority: P1) (MVP)
 
 **Goal**: Provide fail-closed post-signing Windows Authenticode + RFC 3161 timestamp verification and verify uniform metadata across all first-party Windows binaries, MSI, and Burn bootstrapper.
 
@@ -79,7 +80,7 @@ description: "Actionable, dependency-ordered task list for 003-release-code-sign
 
 - [ ] T011 [P] Update `docs/RELEASE.md` and `packaging/winget/README.md` with the 4-stage SignPath signing workflow, `ENABLE_WINDOWS_SIGNING` switch, Android SHA-256 continuity pin, and post-signing WinGet submission steps
 - [ ] T012 Run local validation (`.\dev.ps1 win-build`, `.\dev.ps1 test-all`, `.\dev.ps1 style-check`, `.\dev.ps1 win-bundle`, metadata check, and negative `Verify-ReleaseSignatures.ps1` check) per `specs/003-release-code-signing/quickstart.md`
-- [ ] T013 Run an adversarial `rubber-duck` review of the complete Spec 003 diff (workflow security boundaries, SignPath artifact allowlist, `ServiceHash` ordering, Burn detach/reattach, and `Verify-ReleaseSignatures.ps1`)
+- [ ] T013 Run an adversarial independent review of the complete Spec 003 diff (workflow security boundaries, SignPath artifact allowlist, `ServiceHash` ordering, Burn detach/reattach, and `Verify-ReleaseSignatures.ps1`)
 - [ ] T014 [External] Submit the SignPath Foundation Free OSS onboarding application at `https://signpath.org/`, install the SignPath GitHub App, register the 3 artifact configurations (`etherbus-pe-zip`, `etherbus-msi`, `etherbus-burn-pe`), and configure repo variables (`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`, `ENABLE_WINDOWS_SIGNING=true`) + `SIGNPATH_API_TOKEN`
 - [ ] T015 [External] Cut the first SignPath-signed release and verify on a clean Windows 11 VM (`Setup.exe` install UAC and Add/Remove Programs uninstall UAC both show `SignPath Foundation`, `Verify-ReleaseSignatures.ps1` exits `0`, `gh attestation verify` passes, and Shield APK upgrades in place preserving pairing)
 - [ ] T016 [External] Generate, validate (`winget validate`), and submit the signed `EtherBus.EtherBus` manifest to `microsoft/winget-pkgs` per `packaging/winget/README.md`
@@ -88,17 +89,17 @@ description: "Actionable, dependency-ordered task list for 003-release-code-sign
 
 ## Dependencies & Execution Order
 
-- **Phase 1 (T001–T003)** -> T001, T002, T003 can run in parallel.
-- **Phase 2 (T004–T005)** -> Independent of T001/T002; blocks Story checkpoints.
-- **Phase 3 (US1: T006–T007)** -> Depends on T003 and Phase 2.
-- **Phase 4 (US2: T008–T009)** -> Depends on T006 and T007.
+- **Phase 1 (T001-T003)** -> T001, T002, T003 can run in parallel.
+- **Phase 2 (T004-T005)** -> Independent of T001/T002; blocks Story checkpoints.
+- **Phase 3 (US1: T006-T007)** -> Depends on T003 and Phase 2.
+- **Phase 4 (US2: T008-T009)** -> Depends on T006 and T007.
 - **Phase 5 (US3: T010)** -> Independent of US1/US2 (`build-android` in `release.yml`).
-- **Phase 6 (T011–T013)** -> Local verification & review; blocks PR merge. **T014–T016** are explicit external onboarding & live acceptance gates after PR merge.
+- **Phase 6 (T011-T013)** -> Local verification & review; blocks PR merge. **T014-T016** are explicit external onboarding & live acceptance gates after PR merge.
 
 ## Implementation Strategy
 
-### Repository MVP (T001–T013)
+### Repository MVP (T001-T013)
 Completes 100% of repository-side deliverables so `main` satisfies every SignPath Foundation onboarding requirement (`README.md` policy, `docs/CODE-SIGNING.md`, uniform PE metadata, pure `ReleaseSigningPolicy` + unit tests, `Verify-ReleaseSignatures.ps1`, gated 4-stage `release.yml` wiring, and Android SHA-256 continuity gate) without blocking `v2.2.0` releases.
 
-### External Activation (T014–T016)
+### External Activation (T014-T016)
 Maintainer submits the SignPath Foundation OSS application, activates `ENABLE_WINDOWS_SIGNING=true` once approved, validates the first signed release on a clean Windows 11 VM + Shield, and submits the signed MSI to WinGet.
