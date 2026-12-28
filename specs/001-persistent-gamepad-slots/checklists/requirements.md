@@ -1,7 +1,9 @@
 # Specification Quality Checklist: Persistent Virtual Gamepad Slots
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
+
 **Created**: 2026-12-09
+
 **Feature**: [spec.md](../spec.md)
 
 ## Content Quality
@@ -29,6 +31,6 @@
 - [x] Feature meets measurable outcomes defined in Success Criteria
 - [x] No implementation details leak into specification
 
-## Notes
+## Related documents
 
-- All quality checks passed on first validation pass. Ready for `/speckit-plan`.
+[Implementation plan](../plan.md) and [controller tests](../quickstart.md)

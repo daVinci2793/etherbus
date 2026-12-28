@@ -121,9 +121,9 @@ flowchart LR
     style KERNEL fill:#F1F5F9,stroke:#94A3B8,stroke-width:1.5px,color:#0F172A
 ```
 
-## 3. What Changed vs. Current `v2.2.0` Architecture
+## 3. Differences from `v2.2.0`
 
-| Dimension | Existing `v2.2.0` Architecture | New Spec `002` Symmetric Node Architecture |
+| Dimension | `v2.2.0` Architecture | Spec `002` Symmetric Node Architecture |
 | --- | --- | --- |
 | **Node Roles** | Windows/Linux = Client only; Android TV = Host only | Any Linux `x64`/`arm64` node runs `Client` (default when `/etc/etherbus/hub.json` is absent), `Host`, or `Both` from the exact same `EtherBus.Service` binary. |
 | **Host Kernel Path** | Android user-mode `usbfs` JNI bridge (`usbfs_bridge.c`) | Mainline Linux `usbip-host` kernel module via `usbip_sockfd` fd handoff (no user-space URB relay, zero custom drivers, `MAX_BUSID <= 16` enforced). |
@@ -133,7 +133,7 @@ flowchart LR
 
 ## 4. Azure Well-Architected Framework (WAF) Pillar Alignment
 
-- **Security**: Explicit trust boundaries (`SO_PEERCRED` `uid == 0` vs `etherbus` group; FHS 3.0 read-only `/etc/etherbus/hub.json` vs `0700`/`0600` `/var/lib/etherbus/`; non-wildcard IPv4 `BindAddresses`; 5-attempt lockout on 6-digit pairing codes; honest LAN/WireGuard data-plane boundary with zero security theater).
+- **Security**: `SO_PEERCRED` distinguishes root (`uid == 0`) from members of the `etherbus` group. The service reads `/etc/etherbus/hub.json` and writes state under `/var/lib/etherbus/` (`0700` directory, `0600` files). Hosts bind to explicit IPv4 addresses and lock out a 6-digit pairing code after five failed attempts. LAN or WireGuard firewall rules control access to unauthenticated `TCP 3240`.
 - **Reliability**: Monotonic-clock kernel state reconciliation (`Available`/`Attaching`/`Active`/`Reclaiming`/`Error`), bounded TCP keepalives (`TCP_KEEPIDLE`/`TCP_KEEPINTVL`/`TCP_KEEPCNT`) to detect blackholed networks, write-ahead ownership recovery across daemon crashes, cancellation rollback out of `Attaching`, and guaranteed shutdown unbind.
-- **Operational Excellence**: Single `.NET 10` service binary, `etherbus-cli` with structured `--json` output, zero regressions on `client`-only upgrades (verified by installed `systemd` upgrade test), and automated `dummy_hcd` virtual-USB kernel loopback HIL.
+- **Operational Excellence**: Single `.NET 10` service binary, `etherbus-cli` with structured `--json` output, zero regressions on `client`-only upgrades (verified by an installed `systemd` upgrade test), and an automated `dummy_hcd` virtual-USB kernel loopback HIL.
 - **Performance Efficiency**: Zero user-space URB relay after `OP_REQ_IMPORT` fd handoff (`usbip-host` kernel threads handle all URB traffic directly), immutable `volatile` read snapshots avoiding lock contention on accept/IPC paths, and `Host`-only mode skipping client VHCI polling.

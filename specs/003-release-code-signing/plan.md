@@ -6,7 +6,11 @@
 
 ## Summary
 
-Eliminate Windows "Unknown publisher" UAC prompts and unblock WinGet submission (`EtherBus.EtherBus`) by integrating **SignPath Foundation** Free OSS Authenticode signing (`$0/mo`, HSM-backed, displays `SignPath Foundation` instead of maintainer personal identity) into `.github/workflows/release.yml` behind an explicit `ENABLE_WINDOWS_SIGNING` enablement switch (`FR-006`). Use a deterministic 4-stage signing pipeline (`pe-binaries` -> `msi` -> detached Burn `engine.exe` -> final `Setup.exe`) so MSI `ServiceHash` verification and Burn uninstall/repair UAC prompts stay 100% valid, add uniform `ProductName`/`ProductVersion` metadata to `EtherBus.CustomActions.csproj`, add pure functional verification helpers + post-signing CI checks, enforce Android certificate fingerprint continuity (`5C:6E:DA:76:...`), and publish the required SignPath Foundation `Code signing policy` in `README.md` and `docs/CODE-SIGNING.md`.
+After SignPath Foundation approves the project, enable Windows Authenticode signing in `.github/workflows/release.yml` with `ENABLE_WINDOWS_SIGNING` (`FR-006`). The proposed Free OSS service (`$0/mo`) keeps the signing key in an HSM and displays `SignPath Foundation` as the publisher on UAC prompts. Signing is a prerequisite for submitting `EtherBus.EtherBus` to WinGet.
+
+Sign in four stages: `pe-binaries`, the `msi`, the detached Burn `engine.exe`, then the final `Setup.exe`. This order lets the MSI record the signed service's `ServiceHash` and preserves the engine signature for repair and uninstall. Give `EtherBus.CustomActions.csproj` the same `ProductName` and `ProductVersion` as the other binaries, and call pure verification helpers from CI after signing.
+
+Check the Android signing certificate fingerprint (`5C:6E:DA:76:...`) before publishing an APK. Publish the required SignPath Foundation `Code signing policy` in `README.md` and `docs/CODE-SIGNING.md`.
 
 ## Technical Context
 
@@ -35,7 +39,7 @@ Eliminate Windows "Unknown publisher" UAC prompts and unblock WinGet submission 
 - **Article I (Functional Core, Imperative Shell)**: PASS. Signature/timestamp/publisher validation and Android `apksigner` fingerprint-continuity parsing live as pure `Result<T>` functions in `EtherBus.Core/ReleaseSigningPolicy.cs` with deterministic xUnit tests, separated from CI workflow and PowerShell I/O shells.
 - **Article II (Least-Privilege Service Architecture, .NET 10 LTS)**: PASS. Preserves `.NET 10 LTS`, non-elevated `EtherBus.UI`, Session 0 `EtherBus.Service`, and exact post-signing `eb_svc_sha256` hash verification inside `InstallationActions.cs`.
 - **Article III (Safe Defaults & Fail-Closed Policies)**: PASS. Signing fails closed whenever enabled (`ENABLE_WINDOWS_SIGNING == 'true'`) and leaves the release unpublished as a draft; Android signer continuity always fails closed on fingerprint mismatch; pull requests and non-tag builds have zero access to signing secrets.
-- **Article IV (UX/UI & Zero Marketing Fluff)**: PASS. Eliminates "Unknown publisher" UAC friction honestly without claiming instant zero-warning SmartScreen before reputation stabilizes.
+- **Article IV (UX/UI)**: PASS. Authenticode identifies the publisher in UAC. SmartScreen can still warn about a signed release while it builds reputation.
 - **Article V (Deterministic DevX & Verification)**: PASS. All local build/test/style checks remain runnable via `dev.ps1`; live SignPath signing and WinGet submission are tracked explicitly as post-onboarding external acceptance gates.
 
 *Post-Design Re-Check*: PASS (all 5 articles satisfied with zero violations).
@@ -46,15 +50,15 @@ Eliminate Windows "Unknown publisher" UAC prompts and unblock WinGet submission 
 
 ```text
 specs/003-release-code-signing/
-├── spec.md                                 # Clarified specification (16/16 quality checks passing)
-├── plan.md                                 # This file (/speckit-plan output)
+├── spec.md                                 # Requirements and signing decisions
+├── plan.md                                 # Signing stages and dependencies
 ├── research.md                             # Phase 0 SignPath, metadata, WiX Burn & continuity research
 ├── data-model.md                           # Phase 1 entities, invariants, and 4-stage state machine
 ├── quickstart.md                           # Phase 1 pre-flight, SignPath onboarding, and live acceptance guide
 ├── contracts/
 │   └── signing-pipeline-contract.md        # Variables/secrets, SignPath XML configs, verification CLI contract
 └── checklists/
-    └── requirements.md                     # Spec quality checklist (16/16 passing)
+    └── requirements.md                     # Spec quality checklist
 ```
 
 ### Source Code & Repository Touchpoints

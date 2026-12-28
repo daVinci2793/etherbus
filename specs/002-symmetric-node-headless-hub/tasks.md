@@ -5,6 +5,7 @@ description: "Hardened, spike-first, dependency-ordered task list for 002-symmet
 # Tasks: Symmetric Node & Linux USB/IP Host
 
 **Input**: Design documents from `specs/002-symmetric-node-headless-hub/`
+
 **Prerequisites**: `plan.md`, `spec.md`, `research.md`, `data-model.md`, `contracts/hub-config-and-protocol.md`, `quickstart.md`
 
 ## Format: `[ID] [P?] [Story?] Description`
@@ -38,7 +39,7 @@ description: "Hardened, spike-first, dependency-ordered task list for 002-symmet
 
 ---
 
-## Phase 3: User Story 1 & 2 - Linux Host Configuration, Safe `usbip-host` Export & Kernel-Truth Recovery (Priority: P1) 🎯 MVP
+## Phase 3: User Story 1 & 2 - Linux Host Configuration, Safe `usbip-host` Export & Kernel-Truth Recovery (Priority: P1) (MVP)
 
 **Goal**: Load read-only `/etc/etherbus/hub.json` (absent = clean `Client` default), reconcile startup `match_busid` and orphaned kernel sessions before accepting attaches, export explicitly allowed physical USB devices over non-wildcard IPv4 `TCP 3240` with bounded TCP keepalives and safe `match_busid` cleanup, and recover cleanly from silent partitions or daemon crashes.
 
@@ -63,7 +64,7 @@ description: "Hardened, spike-first, dependency-ordered task list for 002-symmet
 - [X] T012 [P] [US3] Implement `HubIdentityStore` in `windows/src/EtherBus.Service/Hub/HubIdentityStore.cs` storing the hub TLS certificate and paired 32-hex client tokens strictly under `$STATE_DIRECTORY` (`/var/lib/etherbus/`, mode `0600`)
 - [X] T013 [US3] Implement `HubControlPlaneServer` on pinned-TLS `TCP 3246` in `windows/src/EtherBus.Service/Hub/HubControlPlaneServer.cs` matching `RemoteControlClient.cs` verbatim (`PAIR` with concurrency-safe 5-attempt lockout, `VERIFY`, `UNPAIR`, and `LIST` returning lowercase `busid`) per `contracts/hub-config-and-protocol.md`
 - [X] T014 [US3] Update `ServiceStateStore` (`windows/src/EtherBus.Service/ServiceStateStore.cs`), `UsbIpBackend.QueryHostAsync` (`windows/src/EtherBus.Service/UsbIpBackend.cs`), and `ReconcilerWorker` (`windows/src/EtherBus.Service/ReconcilerWorker.cs`) to persist IPv4/hostname `StaticPeers` (fixed `TCP 3246`/`3240`), query paired hosts over authenticated `TCP 3246` `LIST` first, and preserve legacy `TCP 3241` fallback for Android hosts
-- [X] T015 [US3] Extract immutable kernel-derived `IpcPeerIdentity` (`SO_PEERCRED` `Uid`/`Gid` on Linux; elevation on Windows) in `windows/src/EtherBus.Service/IpcTransportListener.cs`, pass it through `windows/src/EtherBus.Service/NamedPipeIpcServer.cs` dispatch (failing closed on missing credentials), extend `IpcCommands` in `windows/src/EtherBus.Core/IpcProtocol.cs`, and strictly enforce `IpcPeerIdentity.IsAdmin` on `CreateHubPairingCode`, `RevokeHubPeer`, and `ForceDetachHubDevice`
+- [X] T015 [US3] Extract immutable kernel-derived `IpcPeerIdentity` (`SO_PEERCRED` `Uid`/`Gid` on Linux; elevation on Windows) in `windows/src/EtherBus.Service/IpcTransportListener.cs`, pass it through `windows/src/EtherBus.Service/NamedPipeIpcServer.cs` dispatch (which fails closed when credentials are missing), extend `IpcCommands` in `windows/src/EtherBus.Core/IpcProtocol.cs`, and strictly enforce `IpcPeerIdentity.IsAdmin` on `CreateHubPairingCode`, `RevokeHubPeer`, and `ForceDetachHubDevice`
 - [X] T016 [US3] Extend `windows/src/EtherBus.Service/ControlCommandLine.cs` with `status`, `devices`, `pair` (printing 64-hex cert fingerprint + 6-digit code), `peers list|revoke`, `detach`, and `config validate` (`--json` support, strictly read-only to `/etc/etherbus/hub.json`), and package `/usr/bin/etherbus-cli` wrapper + `/etc/etherbus/hub.json.example` in `packaging/debian/build-deb.sh` (updating `packaging/debian/etherbus.service` ONLY per empirical `T001` findings)
 - [X] T017 [US3] Add xUnit integration tests in `windows/tests/EtherBus.Tests/HubEndToEndClientAndIpcTests.cs` covering full `UsbIpBackend` discovery/attach/reconcile over `TCP 3246` `LIST` + Android `TCP 3241` fallback, 5-attempt pairing lockout, and concurrent root vs non-root `IpcPeerIdentity` enforcement on every admin command
 
@@ -77,9 +78,9 @@ description: "Hardened, spike-first, dependency-ordered task list for 002-symmet
 
 - [X] T018 Finalize the automated Linux VM loopback HIL suite in `scripts/hil-linux-loopback.sh` verifying CDC-ACM serial echo, `match_busid` gadget-swap protection (`mass_storage`), `/vhci_hcd.` anti-recursion on `both` role, packet-blackhole keepalive + `Reclaiming` -> `Available` recovery, daemon crash orphan cleanup, and non-root `etherbus`-group IPC denial per `quickstart.md` §4
 - [X] T019 [P] Build and run an installed `client`-only `.deb` upgrade test script (`scripts/test-deb-client-upgrade.sh`) inside a `systemd`-capable VM/container verifying upgrade with no `/etc/etherbus/hub.json` and `usbip-host` unloaded, clean `etherbus.service` restart, and byte-for-byte preservation of `/var/lib/etherbus/{state.json,gamepad.key}`
-- [X] T020 [P] Update `docs/LINUX.md` (and link briefly from `README.md`) documenting Linux Host mode, read-only `/etc/etherbus/hub.json`, `etherbus-cli`, the honest LAN/WireGuard `TCP 3240` security boundary, IPv4-first scope, and the mainline `MAX_BUSID = 16` cap
+- [X] T020 [P] Update `docs/LINUX.md` (and link briefly from `README.md`) documenting Linux Host mode, read-only `/etc/etherbus/hub.json`, `etherbus-cli`, the LAN/WireGuard network as the `TCP 3240` security boundary, IPv4-first scope, and the mainline `MAX_BUSID = 16` cap
 - [X] T021 Run full local & VM verification (`.\dev.ps1 test-all`, `.\dev.ps1 style-check`, `.\dev.ps1 linux-docker-test`, `scripts/test-deb-client-upgrade.sh`, and `scripts/hil-linux-loopback.sh`) and record pass evidence
-- [X] T022 Run an adversarial `rubber-duck` review of the complete Spec 002 implementation focusing on kernel fd lifetime, `match_busid` device-swap safety, keepalive blackhole behavior, `IpcPeerIdentity` boundaries, and `v2` Windows/Android regression safety
+- [X] T022 Run an adversarial independent review of the complete Spec 002 implementation focusing on kernel fd lifetime, `match_busid` device-swap safety, keepalive blackhole behavior, `IpcPeerIdentity` boundaries, and `v2` Windows/Android regression safety
 - [ ] T023 [External Hardware] Execute post-hardware acceptance gates per `quickstart.md` §5: two-machine Windows 11 (`usbip-win2`) <-> Linux host interoperability over LAN and WireGuard (`StaticPeers`, favorite reconnect, sleep/resume) plus Raspberry Pi 4B/5 (`arm64`) reboot stability with two identical FTDI/CP210x serial adapters (LAN Windows 11 <-> Raspberry Pi 4B Rev 1.4 `arm64` Debian 13 `6.18.65` pairing, HID/XInput+rumble/FT232R attach, favorite reconnect, sleep detach, Mass Storage `0x08` swap, physical Ethernet pull/restore, and full reboot stability verified; WireGuard routed `StaticPeers` and simultaneous dual identical serial adapters remain external)
 
 ---
@@ -87,7 +88,7 @@ description: "Hardened, spike-first, dependency-ordered task list for 002-symmet
 ## Dependencies & Execution Order
 
 - **Phase 1 (`T001`)** -> Expanded kernel + installed-unit `systemd` spike runs FIRST and gates all host implementation details.
-- **Phase 2 (`T002–T006`)** -> Pure functional `EtherBus.Core` foundation (`T002–T005` in parallel, then `T006`).
-- **Phase 3 (`T007–T011`)** -> Config loader + startup `match_busid`/orphan reconciliation + Linux `usbip-host` exporter + keepalive `TCP 3240` listener MVP.
-- **Phase 4 (`T012–T017`)** -> Exact `v2` `TCP 3246` `LIST`/locked `PAIR` server, `UsbIpBackend` query upgrade + Android fallback, `StaticPeers`, `IpcPeerIdentity` plumbing, and extended `ControlCommandLine` (`etherbus-cli`).
-- **Phase 5 (`T018–T023`)** -> Full VM loopback HIL, installed `systemd` client-only `.deb` upgrade test, docs, adversarial review (`T023` explicitly separated as physical hardware sign-off).
+- **Phase 2 (`T002-T006`)** -> Pure functional `EtherBus.Core` foundation (`T002-T005` in parallel, then `T006`).
+- **Phase 3 (`T007-T011`)** -> Config loader + startup `match_busid`/orphan reconciliation + Linux `usbip-host` exporter + keepalive `TCP 3240` listener MVP.
+- **Phase 4 (`T012-T017`)** -> Exact `v2` `TCP 3246` `LIST`/locked `PAIR` server, `UsbIpBackend` query upgrade + Android fallback, `StaticPeers`, `IpcPeerIdentity` plumbing, and extended `ControlCommandLine` (`etherbus-cli`).
+- **Phase 5 (`T018-T023`)** -> Full VM loopback HIL, installed `systemd` client-only `.deb` upgrade test, docs, adversarial review (`T023` explicitly separated as physical hardware sign-off).

@@ -37,7 +37,7 @@
 4. Once approved by SignPath Foundation:
    - Install the SignPath GitHub App on `daVinci2793/etherbus` and link the GitHub.com Trusted Build System.
    - Register the 3 artifact configurations from `contracts/signing-pipeline-contract.md` (`etherbus-pe-zip`, `etherbus-msi`, `etherbus-burn-pe`).
-   - Configure repository variables (`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`, `ENABLE_WINDOWS_SIGNING=true`) and secret (`SIGNPATH_API_TOKEN`).
+   - Configure the repository variables (`SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG`, `ENABLE_WINDOWS_SIGNING=true`) and the `SIGNPATH_API_TOKEN` secret.
 
 ## 3. End-to-End Signed Release Validation (First Signed Release)
 

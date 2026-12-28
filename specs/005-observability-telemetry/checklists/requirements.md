@@ -1,7 +1,9 @@
 # Specification Quality Checklist: Local-First Observability & Opt-In Fleet Telemetry
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
+
 **Created**: 2026-12-16
+
 **Feature**: [specs/005-observability-telemetry/spec.md](../spec.md)
 
 ## Content Quality
@@ -31,5 +33,4 @@
 
 ## Notes
 
-- Validation pass 1 checked every section of `spec.md` for framework/API leakage (zero references to `.NET`, `ILogger`, `ActivitySource`, `Meter`, `OpenTelemetry`, or NuGet packages), measurable technology-agnostic outcomes, explicit phase separation (Phase 1 zero-egress local observability; Phase 2 strictly opt-in external export and remote counter inspection), bounded cardinality, and secret redaction.
-- All checklist items pass; ready for `/speckit-clarify` or `/speckit-plan`.
+- The [specification](../spec.md#user-scenarios--testing-mandatory) separates offline diagnostics (Phase 1) from optional export and remote queries (Phase 2). Both phases require bounded metric labels and secret redaction.

@@ -6,7 +6,7 @@ Source: https://github.com/daVinci2793/etherbus
 Files: *
 Copyright: 2025-2026 EtherBus Contributors
            2024-2025 SnakeFoxu (oscarlosu-lab, USBAnywhere / USBAnywhere-Android)
-License: GPL-3.0+
+License: GPL-3.0
 
 Files: usr/lib/etherbus/OpenTelemetry*
 Copyright: The OpenTelemetry Authors
@@ -16,11 +16,10 @@ Files: usr/lib/etherbus/Microsoft.Extensions.*
 Copyright: .NET Foundation and Contributors
 License: Expat
 
-License: GPL-3.0+
+License: GPL-3.0
  This program is free software: you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by
- the Free Software Foundation, either version 3 of the License, or
- (at your option) any later version.
+ the Free Software Foundation, version 3 of the License.
  .
  On Debian systems, the complete text of the GNU General Public License
  version 3 can be found in `/usr/share/common-licenses/GPL-3'.

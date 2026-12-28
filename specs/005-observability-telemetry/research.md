@@ -23,7 +23,7 @@
 
 ## 3. Windows Event Log & Native ETW / EventPipe Architecture
 
-- **Decision**: Configure dual Windows-native sinks cleanly for Windows Service vs ephemeral sidecar modes:
+- **Decision**: Configure dual Windows-native sinks separately for Windows Service and ephemeral sidecar modes:
   1. **Windows Event Log (`EventLogLoggerProvider`)**:
      - Register dedicated event source `"EtherBusService"` in the `"Application"` log during privileged installation (`WindowsInstallation.InstallOrRepair`, running as `SYSTEM`/Administrator) via `EventLog.SourceExists` / `EventLog.CreateEventSource`. Handle existing-source conflicts (source bound to a different log) by logging a diagnostic warning without failing install, and preserve the registered source across MSI upgrades and uninstalls (so historical Event Viewer entries remain readable after uninstall/upgrade).
      - In `Program.cs`, gate EventLog activation on actual Windows Service execution (`WindowsServiceHelpers.IsWindowsService() && !isConsole && !isEphemeral`), configuring the single `EventLogLoggerProvider` (`TryAddEnumerable` via `AddEventLog(options => { options.LogName = "Application"; options.SourceName = "EtherBusService"; })`, verified in .NET 10 `EventLoggerFactoryExtensions` not to duplicate the default provider) with provider filter rules (`EventLog`: `EtherBus.*` = `Information`, `Microsoft.*` = `Warning`, `Default` = `Warning`).
@@ -40,7 +40,7 @@
 ## 4. Linux `journald`, Container JSON Logging & Runtime Verbosity
 
 - **Decision**:
-  - Preserve `AddSystemd()` on Linux services (`!isConsole && !isEphemeral`), which configures `SystemdConsoleFormatter` with `<N>` syslog priority prefixes parsed natively by `systemd-journald`.
+  - Preserve `AddSystemd()` on Linux services (`!isConsole && !isEphemeral`). That call configures the `SystemdConsoleFormatter` with `<N>` syslog priority prefixes parsed natively by `systemd-journald`.
   - Support environment-driven overrides (`ETHERBUS_LOG_LEVEL` accepting `Trace|Debug|Information|Warning|Error|Critical`, and `ETHERBUS_LOG_FORMAT=json` activating `AddJsonConsole` with `UseUtcTimestamp = true` and `IncludeScopes = true` for Docker/Kubernetes log shippers).
 - **Rationale**: Gives container and Linux administrators structured JSON logs and dynamic verbosity control without custom configuration files or rebuilds, while preserving existing human-readable console and `journald` behavior by default.
 - **Alternatives considered**:
@@ -67,7 +67,7 @@
 ## 7. Phase 2: Cross-Node Remote Host Counter Inspection (`METRICS` on TCP 3246) & Correlation Boundaries
 
 - **Decision**:
-  - **Cross-node correlation honesty**: Fixed USB/IP wire frames (TCP `3240`) carry no trace headers, and asynchronous `ReconcilerWorker` ticks run independently of IPC requests. Phase 1 spans are strictly node-local; Phase 2 adds an optional, backward-compatible `TRACE <traceparent>` prefix on authenticated TLS `3246` commands between peers that advertise support, while linking asynchronous reconciler/reclaim work by session correlation metadata rather than fabricating parent-child spans across TCP `3240`.
+  - **Cross-node correlation limits**: Fixed USB/IP wire frames (TCP `3240`) carry no trace headers, and asynchronous `ReconcilerWorker` ticks run independently of IPC requests. Phase 1 spans are strictly node-local; Phase 2 adds an optional, backward-compatible `TRACE <traceparent>` prefix on authenticated TLS `3246` commands between peers that advertise support, while linking asynchronous reconciler/reclaim work by session correlation metadata rather than fabricating parent-child spans across TCP `3240`.
   - **Authenticated remote counters**: Extend pinned-TLS TCP `3246` (`HubControlPlaneServer` on Linux and `ControlPlaneServer.kt` on Android TV) with `AUTH <token> METRICS` returning a bounded JSON snapshot (`<= 4 KB`) with explicit directional and platform-accurate nullable counters (returning `null`/omitted where a platform cannot observe a metric, such as per-URB kernel transfer errors inside Linux `usbip-host`).
   - **Legacy error disambiguation**: Update `RemoteControlClient` to preserve distinct wire statuses (`UNAUTHORIZED` vs `UNSUPPORTED_COMMAND` / legacy Android `ERROR` on `METRICS` probe vs `CONTROL_DENIED`) so revoked credentials always fail as `UNAUTHORIZED` and trigger token cleanup instead of being mistaken for a legacy host.
 - **Rationale**: Avoids bundling the heavy OpenTelemetry Java/Android SDK into the Shield APK, reports truthful platform-specific metrics without fake zeros, and keeps authorization errors distinct from legacy feature gaps.

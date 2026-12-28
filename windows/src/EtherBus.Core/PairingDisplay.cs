@@ -45,13 +45,13 @@ public static class PairingDisplay
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return Result<string>.Fail("INVALID_PAIRING_CODE", "Enter the six-digit code shown on Android.");
+            return Result<string>.Fail("INVALID_PAIRING_CODE", "Enter the six-digit code shown on the host.");
         }
 
         string compact = string.Concat(raw.Where(static c => !char.IsWhiteSpace(c) && c != '-'));
         if (compact.Length != 6 || !compact.All(char.IsAsciiDigit))
         {
-            return Result<string>.Fail("INVALID_PAIRING_CODE", "Enter the six-digit code shown on Android.");
+            return Result<string>.Fail("INVALID_PAIRING_CODE", "Enter the six-digit code shown on the host.");
         }
 
         return Result<string>.Ok(compact);

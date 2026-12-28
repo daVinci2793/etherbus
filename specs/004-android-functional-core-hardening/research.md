@@ -3,7 +3,7 @@
 ## Decision 1: Pure Kotlin JVM Module (`android:core`)
 
 - **Decision**: Use `org.jetbrains.kotlin.jvm` Gradle module (`android/core`) with a JDK 21 toolchain, JVM 17 output and zero `android.*` dependencies.
-- **Rationale**: Mirrors `EtherBus.Core` (`net10.0`) on Windows/Linux. Putting `android.jar` off `:core`'s classpath enforces Constitution Article I.1 at compile time, preventing accidental `Context`/`UsbManager`/`Log` coupling.
+- **Rationale**: Mirrors `EtherBus.Core` (`net10.0`) on Windows/Linux. Putting `android.jar` off `:core`'s classpath enforces Constitution Article I.1 at compile time, so pure code cannot couple to `Context`/`UsbManager`/`Log` by accident.
 - **Alternatives Considered**: Keeping pure files inside `app/src/main/java` (rejected: no compile-time boundary preventing `android.*` imports).
 
 ## Decision 2: Explicit `CoreResult<T>` Discriminated Union

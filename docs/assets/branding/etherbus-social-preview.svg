@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="title desc" font-family="'Segoe UI', system-ui, sans-serif">
+  <title id="title">EtherBus: USB over IP and persistent virtual gamepads</title>
+  <desc id="desc">A blue controller and a white controller each connect to their own slot on the PC.</desc>
+  <defs>
+    <linearGradient id="blue" x2="0" y2="1">
+      <stop stop-color="#76B9FF"/>
+      <stop offset=".45" stop-color="#3986F7"/>
+      <stop offset="1" stop-color="#2054C1"/>
+    </linearGradient>
+    <linearGradient id="white" x2="0" y2="1">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".55" stop-color="#E2EAF6"/>
+      <stop offset="1" stop-color="#A0B5D2"/>
+    </linearGradient>
+    <g id="stick">
+      <circle r="24" fill="#0A1121"/>
+      <circle r="17" fill="#263856" stroke="#526886" stroke-width="2"/>
+      <circle r="12" fill="#16243B"/>
+    </g>
+    <g id="pad">
+      <path d="M-108 -41 L-104 -61 Q-103 -73 -90 -74 H-58 Q-50 -74 -48 -57 H48 Q50 -74 58 -74 H90 Q103 -73 104 -61 L108 -41" fill="#415370"/>
+      <path d="M-30 -57 C-49 -57 -61 -64 -78 -64 C-107 -64 -119 -42 -126 -10 L-140 61 C-148 101 -114 117 -89 90 L-60 58 Q-53 50 -41 50 H41 Q53 50 60 58 L89 90 C114 117 148 101 140 61 L126 -10 C119 -42 107 -64 78 -64 C61 -64 49 -57 30 -57 Z" stroke="currentColor" stroke-width="3"/>
+      <g fill="#0C172B">
+        <path d="M-91 -40 H-73 V-24 H-57 V-6 H-73 V10 H-91 V-6 H-107 V-24 H-91 Z" stroke="#0C172B" stroke-width="3" stroke-linejoin="round"/>
+        <circle cx="82" cy="-36" r="10"/>
+        <circle cx="82" cy="6" r="10"/>
+        <circle cx="61" cy="-15" r="10"/>
+        <circle cx="103" cy="-15" r="10"/>
+        <rect x="-38" y="-26" width="18" height="8" rx="4"/>
+        <rect x="20" y="-26" width="18" height="8" rx="4"/>
+        <circle cy="-19" r="11"/>
+      </g>
+      <circle cy="-19" r="4" fill="currentColor"/>
+      <use href="#stick" x="-40" y="21"/>
+      <use href="#stick" x="40" y="21"/>
+    </g>
+    <g id="link" fill="none" stroke="currentColor">
+      <path d="M320 447 H378 L422 403 H475" stroke-width="5" stroke-linejoin="round"/>
+      <circle cx="422" cy="403" r="9" fill="#070C18" stroke-width="4"/>
+    </g>
+  </defs>
+  <rect width="1280" height="640" fill="#070C18"/>
+  <g fill="none" stroke="#16253D" stroke-width="2">
+    <path d="M0 164 H150 L218 96 H255 M1280 164 H1130 L1062 96 H1025"/>
+    <path d="M0 185 H158 L198 145 M1280 185 H1122 L1082 145"/>
+    <circle cx="262" cy="96" r="7"/>
+    <circle cx="1018" cy="96" r="7"/>
+  </g>
+  <g transform="translate(218 -8) scale(2.4)">
+    <path d="M 41 35 H 64.5 A 9.5 9.5 0 0 1 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+    <path d="M 41 73 H 64.5 A 9.5 9.5 0 0 0 64.5 54" fill="none" stroke="#3B82F6" stroke-width="4.6"/>
+    <path d="M 45.5 44.5 H 63" fill="none" stroke="#3B82F6" stroke-width="3.4" stroke-linecap="round"/>
+    <rect x="45.5" y="42.8" width="4.5" height="3.4" fill="#3B82F6"/>
+    <path d="M 41 51.7 H 63.5 Q 68.5 51.7 71.8 54 Q 68.5 56.3 63.5 56.3 H 41 Z" fill="#F8FAFC"/>
+    <circle cx="36" cy="35" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+    <circle cx="36" cy="54" r="4.6" fill="none" stroke="#F8FAFC" stroke-width="3.6"/>
+    <circle cx="36" cy="73" r="4.6" fill="none" stroke="#3B82F6" stroke-width="3.6"/>
+  </g>
+
+  <text x="438" y="166" fill="#F8FAFC" font-size="140" font-weight="700" letter-spacing="-3">EtherBus</text>
+  <text x="640" y="247" text-anchor="middle" fill="#CDD9EA" font-size="48" font-weight="500">USB over IP and persistent virtual gamepads</text>
+
+  <use href="#link" color="#519BFF"/>
+  <use href="#link" color="#D6E2F6" transform="translate(1280 0) scale(-1 1)"/>
+  <use href="#pad" transform="translate(211 428) rotate(-9)" fill="url(#blue)" color="#8FC6FF"/>
+  <use href="#pad" transform="translate(1069 428) rotate(9)" fill="url(#white)" color="#F8FAFC"/>
+  <g stroke="#7085A5" stroke-width="7">
+    <path d="M616 518 L610 567 H670 L664 518" fill="#23344F"/>
+    <path d="M562 570 H718" stroke-linecap="round"/>
+    <rect x="465" y="312" width="350" height="218" rx="18" fill="#0D1729"/>
+  </g>
+  <g text-anchor="middle" font-size="60" font-weight="700">
+    <rect x="488" y="337" width="139" height="168" rx="10" fill="#152D55"/>
+    <rect x="653" y="337" width="139" height="168" rx="10" fill="#1E2B41"/>
+    <text x="557" y="457" fill="#7BB6FF">P1</text>
+    <text x="723" y="457" fill="#F1F6FF">P2</text>
+    <path d="M540 382 H574" stroke-width="8" stroke-linecap="round" stroke="#519BFF"/>
+    <path d="M706 382 H740" stroke-width="8" stroke-linecap="round" stroke="#F1F6FF"/>
+  </g>
+</svg>

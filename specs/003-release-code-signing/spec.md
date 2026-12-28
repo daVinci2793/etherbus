@@ -21,9 +21,9 @@
 
 ### User Story 1 - Trusted Windows Installation Without Unknown Publisher Warnings (Priority: P1)
 
-A Windows user downloads the EtherBus installer or portable archive from GitHub Releases and runs it on a standard Windows 11 machine. Windows displays a verified publisher identity on the elevation prompt and file digital signature properties rather than "Unknown publisher", every shipped executable and installer verifies cleanly against a publicly trusted certificate with a long-lived cryptographic timestamp, and the standalone installer qualifies for community package-manager submission (WinGet) without unsigned-binary validation blocks.
+A Windows user downloads the EtherBus installer or portable archive from GitHub Releases and runs it on a standard Windows 11 machine. Windows shows a verified publisher identity on the elevation prompt and in the file's digital signature properties rather than "Unknown publisher". Every shipped executable and installer verifies against a publicly trusted certificate with a long-lived cryptographic timestamp. The standalone installer also qualifies for community package-manager submission (WinGet) without unsigned-binary validation blocks.
 
-**Why this priority**: Windows desktop users face the highest install friction today because unsigned installers trigger Windows Defender SmartScreen and "Unknown publisher" UAC warnings, and unsigned packages risk stalling automated WinGet community validation.
+**Why this priority**: Windows asks users to grant administrator rights to an unknown publisher during installation. Unsigned installers can also trigger SmartScreen warnings and delay WinGet validation.
 
 **Independent Test**: Download a published Windows release (`Setup` bootstrapper, standalone installer, and portable archive) onto a clean Windows 11 machine, verify every executable and installer reports a valid trusted digital signature with a verified timestamp, confirm the elevation prompt shows the expected verified publisher name, and confirm silent installation succeeds.
 
@@ -39,7 +39,7 @@ A Windows user downloads the EtherBus installer or portable archive from GitHub 
 
 A project maintainer merges a release pull request to publish a new version of EtherBus. Automated release builds compile and test the exact release commit, request signing using ephemeral federated identity credentials with no long-lived private signing keys stored in repository secrets, and require explicit maintainer approval before any release artifact is cryptographically signed and published.
 
-**Why this priority**: Storing long-lived code-signing private keys or passwords in repository secrets creates a high-value compromise target and violates zero-secret operational security.
+**Why this priority**: A build job should be able to request a signature without receiving a reusable copy of the Windows signing key.
 
 **Independent Test**: Trigger a release from a tagged commit, verify that untrusted pull requests and branch builds cannot request signing, verify that release signing pauses until authorized maintainer approval is granted, confirm zero long-lived signing private keys exist in repository configuration, and confirm that any signing failure halts publication cleanly with the release remaining an unpublished draft.
 
@@ -55,7 +55,7 @@ A project maintainer merges a release pull request to publish a new version of E
 
 An existing NVIDIA Shield or Android TV user upgrades EtherBus (manually or via Obtainium) from `v2.1.0` to a newer signed release without losing pairing state or encountering signature-mismatch install failures, while maintainer signing keys remain protected against accidental loss or exposure.
 
-**Why this priority**: Android releases are already signed and working cleanly; preserving uninterrupted upgrade compatibility for installed devices is mandatory whenever signing infrastructure evolves.
+**Why this priority**: Android rejects an in-place upgrade signed with an unrelated key, and uninstalling the old app to work around the mismatch would erase saved pairings.
 
 **Independent Test**: Install a prior signed Android release on an Android TV device, pair it with a PC, upgrade in place to the newly published release APK, and verify the upgrade succeeds without uninstalling and preserves existing pairing credentials.
 
@@ -84,7 +84,7 @@ An existing NVIDIA Shield or Android TV user upgrades EtherBus (manually or via 
 - **FR-003**: Release signing MUST NOT store long-lived Windows private signing keys in repository secrets; signing requests MUST authenticate via short-lived federated identity tokens or an external HSM-backed managed signing service (such as SignPath's submitter-only `SIGNPATH_API_TOKEN`, which holds zero private key material and requires independent GitHub origin verification plus explicit manual release approval).
 - **FR-004**: Checksums (`SHA256SUMS.txt`) and build-provenance attestations MUST be computed over the final signed release artifacts immediately prior to atomic draft publication, never over pre-signing intermediates.
 - **FR-005**: Signing privileges MUST be strictly isolated to release publication workflows executing on verified release tags; pull requests and non-release branch builds MUST NOT be able to request or obtain signed artifacts.
-- **FR-006**: Windows signing activation MUST be controlled by an explicit repository enablement switch so releases remain unblocked while awaiting SignPath Foundation onboarding approval. Once enabled, the release pipeline MUST fail closed if any required signature, certificate-chain, or timestamp verification check fails, leaving the GitHub Release unpublished as a draft.
+- **FR-006**: Windows signing activation MUST be controlled by an explicit repository enablement switch so releases remain unblocked while awaiting SignPath Foundation onboarding approval. Once enabled, the release pipeline MUST fail closed if any required signature, certificate-chain, or timestamp verification check fails, and the GitHub Release stays unpublished as a draft.
 - **FR-007**: Linux `.deb` packages MUST remain covered by final `SHA256SUMS.txt` digests and SLSA Build L2 provenance attestations on GitHub Releases; standing up an OpenPGP-signed APT repository is explicitly out of scope for Spec 003 and deferred to a dedicated future specification.
 - **FR-008**: Android release signing MUST keep the existing signing workflow unchanged to preserve uninterrupted upgrade continuity for installed Shield and Obtainium devices, and MUST verify that every released APK matches the pinned EtherBus Android signing certificate SHA-256 fingerprint (`5C:6E:DA:76:5B:E8:F1:E9:BB:65:CF:19:A5:2E:81:C6:4C:3B:F0:B8:36:5B:71:6D:62:D4:25:87:57:E7:88:B4`) before publication. Migrating Android key custody to an external cloud vault is out of scope for Spec 003.
 - **FR-009**: Repository documentation MUST publish a clear code-signing policy (covering what is signed, who approves releases, how users verify signatures, and how revocation or key rotation is handled) before publishing the first signed release.
@@ -95,7 +95,7 @@ An existing NVIDIA Shield or Android TV user upgrades EtherBus (manually or via 
 - **Signing Trust Domain**: An independent cryptographic trust boundary for a target platform (Windows Authenticode, Linux package metadata, Android APK, and cross-platform build provenance), each with its own verification semantics, lifecycle, and revocation plan.
 - **Release Signing Request**: A bounded, auditable request linking an exact release tag, commit identity, and set of unsigned build outputs to an approval gate and signed output set.
 - **Published Verification Bundle**: The immutable set of final signed artifacts, `SHA256SUMS.txt`, and build-provenance attestations published atomically when a draft release is finalized.
-- **Code Signing Policy**: Public maintainer documentation stating signing eligibility, approval roles, user verification steps, and key revocation/rotation procedures.
+- **Code Signing Policy**: Public maintainer documentation that states signing eligibility, approval roles, user verification steps, and the key revocation/rotation procedures.
 
 ## Success Criteria *(mandatory)*
 
@@ -105,14 +105,14 @@ An existing NVIDIA Shield or Android TV user upgrades EtherBus (manually or via 
 - **SC-002**: Zero long-lived Windows private signing keys or key passwords exist in repository files or repository secrets.
 - **SC-003**: 100% of published release checksums and build-provenance attestations match the final signed release artifacts downloadable by end users.
 - **SC-004**: Any simulated signing outage or unapproved pull-request signing attempt fails closed with 0% unauthorized signatures issued and 0% partially signed releases published.
-- **SC-005**: The signed Windows standalone installer passes WinGet automated validation and installs cleanly with zero user prompts on a fresh Windows 11 system.
+- **SC-005**: The signed Windows standalone installer passes WinGet automated validation and installs with zero user prompts on a fresh Windows 11 system.
 - **SC-006**: Existing Android TV installations upgrade in place to newly published releases with 100% preservation of paired host credentials.
 
 ## Assumptions
 
 - The repository (`daVinci2793/etherbus`) remains public under GNU GPL v3.0 with GitHub Immutable Releases, `Protect main`, `Protect release tags`, and SLSA Build L2 artifact attestations enabled.
-- Windows runtime prerequisites (Microsoft Visual C++ 2015–2022 Redistributable x64) remain fetched from Microsoft's official signed distribution rather than bundled as proprietary binaries inside EtherBus archives, preserving pure OSI-licensed release composition.
-- Third-party WHQL-signed kernel drivers (`usbip2_ude.sys`/`usbip2_ude.cat`) and MIT-licensed `HIDMaestro.Core.dll` retain their existing upstream signatures and SHA-256 pinning rather than being re-signed by EtherBus.
+- Windows runtime prerequisites (Microsoft Visual C++ 2015-2022 Redistributable x64) remain fetched from Microsoft's official signed distribution rather than bundled as proprietary binaries inside EtherBus archives. Release archives therefore contain only OSI-licensed components.
+- Third-party WHQL-signed kernel drivers (`usbip2_ude.{sys,cat}` and `usbip2_filter.{sys,cat}`) and MIT-licensed `HIDMaestro.Core.dll` retain their existing upstream signatures and SHA-256 pinning rather than being re-signed by EtherBus.
 - Initial Windows SmartScreen warnings may still appear briefly on brand-new releases until publisher reputation stabilizes, depending on the selected certificate provider.
-- **SignPath Foundation Eligibility Gate (Deferred Activation)**: Per `https://signpath.org/terms`, SignPath Foundation requires verifiable public project reputation (community adoption, download history, GitHub insights, or external discussions) before granting free code-signing certificates for executable desktop installers. EtherBus satisfies all technical, licensing, privacy, and build-verifiability terms, and Spec 003 implementation is intentionally paused until public project reputation matures or an alternative provider (such as Microsoft Azure Artifact Signing) is selected.
+- **SignPath Foundation Eligibility Gate (Deferred Activation)**: Per `https://signpath.org/terms`, SignPath Foundation requires verifiable public project reputation (community adoption, download history, GitHub insights, or external discussions) before granting free code-signing certificates for executable desktop installers. EtherBus satisfies all technical, licensing, privacy, and build-verifiability terms. Spec 003 implementation is paused until public project reputation matures or an alternative provider (such as Microsoft Azure Artifact Signing) is selected.
 

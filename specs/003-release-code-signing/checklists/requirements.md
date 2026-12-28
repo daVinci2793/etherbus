@@ -1,7 +1,9 @@
 # Specification Quality Checklist: Automated Zero-Secret Release Code Signing
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
+
 **Created**: 2026-12-14
+
 **Feature**: [spec.md](../spec.md)
 
 ## Content Quality
@@ -13,7 +15,7 @@
 
 ## Requirement Completeness
 
-- [x] No [NEEDS CLARIFICATION] markers remain (3 open scope/trust questions awaiting user decision)
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -24,11 +26,11 @@
 
 ## Feature Readiness
 
-- [x] All functional requirements have clear acceptance criteria (pending resolution of Q1-Q3)
+- [x] All functional requirements have clear acceptance criteria
 - [x] User scenarios cover primary flows
 - [x] Feature meets measurable outcomes defined in Success Criteria
 - [x] No implementation details leak into specification
 
 ## Notes
 
-- Three `[NEEDS CLARIFICATION]` markers remain in `spec.md` (Windows publisher identity/privacy model, Debian APT repository scope, and Android signing-key migration scope). Resolve Q1-Q3 before advancing to `/speckit-plan`.
+- The [four decisions in the spec](../spec.md#clarifications) cover the Windows publisher, Debian APT distribution, Android key custody, and release behavior while SignPath approval is pending.

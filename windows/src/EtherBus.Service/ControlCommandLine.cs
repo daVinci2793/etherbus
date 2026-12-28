@@ -92,11 +92,11 @@ internal static class ControlCommandLine
                 return ReportError(forgotten.ErrorMessage);
             }
 
-            Console.WriteLine(args[0] == "--forget-local" ? "Local pairing removed. Revoke this PC in Android Settings as well." : "Host unpaired.");
+            Console.WriteLine(args[0] == "--forget-local" ? "Local pairing removed. Revoke this PC on the host as well." : "Host unpaired.");
             return 0;
         }
 
-        Console.WriteLine("On Android, open Settings > Pair a PC. Pair only over a trusted connection.");
+        Console.WriteLine("On the host, open Settings > Pair a PC (Android TV) or run 'sudo etherbus-cli pair' (Linux). Pair only over a trusted connection.");
         var inspected = await SendAsync<ControlIdentity>(IpcCommands.InspectControlIdentity, new QueryHostPayload(hostName));
         if (!inspected.IsSuccess)
         {
@@ -105,13 +105,13 @@ internal static class ControlCommandLine
 
         Console.WriteLine("TLS certificate fingerprint:");
         Console.WriteLine(string.Join(" ", inspected.Value!.Fingerprint.Chunk(8).Select(chars => new string(chars))));
-        Console.Write("Compare the ENTIRE fingerprint with Android. Type MATCH to continue: ");
+        Console.Write("Compare the ENTIRE fingerprint with the host. Type MATCH to continue: ");
         if (!string.Equals(Console.ReadLine(), "MATCH", StringComparison.Ordinal))
         {
             return ReportError("Pairing cancelled.");
         }
 
-        Console.Write("Android six-digit code (hidden): ");
+        Console.Write("Host six-digit code (hidden): ");
         string code = ReadCode();
         var paired = await SendAsync<PairedHost>(IpcCommands.PairHost, new PairHostPayload(hostName, inspected.Value.Fingerprint, code));
         if (!paired.IsSuccess)

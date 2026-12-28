@@ -1,13 +1,16 @@
 # Implementation Plan: Linux Headless Gamepad Sender
 
 **Branch**: `006-linux-gamepad-sender` | **Date**: 2026-12-18 | **Spec**: [spec.md](spec.md)
+
 **Input**: Feature specification from `specs/006-linux-gamepad-sender/spec.md`
 
 ---
 
 ## Summary
 
-Bring Linux symmetric nodes (x64 and Raspberry Pi `arm64`) to full gamepad streaming feature parity with Android hosts by adding a pure managed .NET 10 Linux `evdev` gamepad sender (`LinuxEvdevEnumerator`, `LinuxEvdevGamepadMapper`, `GamepadLeaseEngine`, `LinuxEvdevGamepadSenderWorker`) integrated with `HubControlPlaneServer` (`SET_GAMEPAD_SLOTS`, additive `LIST.gamepads`, `METRICS`), `HubHostWorker` (`usbip-host` mutual exclusion), and existing Windows/Linux `GamepadSlotWorker` + `EtherBus.UI` discovery. Zero native C/C++ build dependencies; byte-for-byte compatible with Spec 001's authenticated 56-byte `EBGP` input and 36-byte `EBRB` rumble UDP 3245 wire format.
+Stream USB and Bluetooth controllers from a Linux hub (x64 or Raspberry Pi `arm64`) to the same Windows and Linux receivers that accept Android TV input. The .NET 10 sender reads `evdev` without adding a C/C++ build step. It uses [Spec 001's protocol](../001-persistent-gamepad-slots/contracts/ipc-and-udp-protocol.md) on UDP 3245: 56-byte `EBGP` input frames and 36-byte `EBRB` rumble frames, both authenticated.
+
+`LinuxEvdevEnumerator` discovers controllers, `LinuxEvdevGamepadMapper` translates their reports, and `LinuxEvdevGamepadSenderWorker` streams them under a lease managed by `GamepadLeaseEngine`. `HubControlPlaneServer` exposes `SET_GAMEPAD_SLOTS`, `LIST.gamepads`, and `METRICS` to `GamepadSlotWorker` and `EtherBus.UI`. `HubHostWorker` keeps `usbip-host` and the gamepad sender from claiming the same device.
 
 ---
 
@@ -17,7 +20,7 @@ Bring Linux symmetric nodes (x64 and Raspberry Pi `arm64`) to full gamepad strea
 - **Primary Dependencies**: None added (reuses existing `System.Net.Sockets`, `System.Security.Cryptography.HMACSHA256`, `GamepadUdpCodec`, `LinuxUsbUeventMonitor`, `OpenTelemetry` telemetry hooks).
 - **Storage**: In-memory only for gamepad leases and ephemeral 32-byte HMAC session keys (strictly never written to disk per FR-003).
 - **Testing**: xUnit portable unit tests (Windows + Linux Docker), Hyper-V Debian 13 `systemd` VM tests, and live Raspberry Pi 4B (`arm64`) -> Windows 11 HIL with physical 8BitDo / Bluetooth controllers.
-- **Target Platforms**: Linux `x64` and `arm64` (Debian 12/13, Raspberry Pi OS `rpt-rpi-v8`), interoperating seamlessly with Windows 11 (`HIDMaestroBackend`) and Linux (`LinuxUinputBackend`) receivers.
+- **Target Platforms**: Linux `x64` and `arm64` (Debian 12/13, Raspberry Pi OS `rpt-rpi-v8`), interoperating with Windows 11 (`HIDMaestroBackend`) and Linux (`LinuxUinputBackend`) receivers.
 - **Performance Goals**: `< 10 ms` p95 LAN input latency, `>= 250 Hz` sustained per controller across 4 concurrent slots, `< 25 ms` rumble actuation, `<= 1 s` vibration stop guarantee.
 - **Constraints**: Zero `/dev/uinput` or `/vhci_hcd.` loopback on symmetric `role: both` nodes; mutual exclusion with `usbip-host`; RFC 5737 test privacy.
 
@@ -30,7 +33,7 @@ Bring Linux symmetric nodes (x64 and Raspberry Pi `arm64`) to full gamepad strea
 | **Art. I: Functional Core, Imperative Shell** | PASS | `GamepadLeaseEngine`, `LinuxEvdevGamepadMapper`, `EvdevCapabilityClassifier`, and `GamepadLeaseModels` live in pure, side-effect-free `EtherBus.Core` returning explicit `Result<T>` values and immutable snapshots. |
 | **Art. II: Least-Privilege Service (.NET 10)** | PASS | Runs inside existing `EtherBus.Service` (`systemd` `Type=notify`); no new ports opened (reuses TLS `3246` and ephemeral outbound UDP socket to receiver's `3245`); zero keys written to disk; zero keys exposed via IPC/logs. |
 | **Art. III: Safe Defaults & Fail-Closed** | PASS | Identical serial-less controllers fail closed (`Ambiguous`); multi-PC lease contention fails closed (`LEASE_BUSY`); locally created `uinput` and `vhci_hcd` devices strictly excluded; `usbip-host` active sessions never disrupted. |
-| **Art. IV: Human-Centered UX/UI** | PASS | Existing Windows Fluent UI Gamepads tab discovers Linux USB + Bluetooth gamepads from `LIST.gamepads` with clean transport labels; zero clutter or hype badges. |
+| **Art. IV: Human-Centered UX/UI** | PASS | The Windows Gamepads tab lists controllers from `LIST.gamepads` and identifies each connection as USB or Bluetooth. |
 | **Art. V: Deterministic DevX & Verification** | PASS | Verified via `dotnet test`, `dev.ps1 style-check`, `dev.ps1 linux-docker-test`, Hyper-V Debian 13 VM, and live Raspberry Pi 4B -> Windows 11 HIL. |
 
 ---
@@ -49,7 +52,7 @@ specs/006-linux-gamepad-sender/
 │   └── requirements.md
 ├── contracts/
 │   └── evdev-sender-and-control-contract.md
-└── tasks.md   (generated next by /speckit-tasks)
+└── tasks.md
 ```
 
 ### Source Code Changes
@@ -89,8 +92,7 @@ windows/tests/EtherBus.Tests/
 
 ## Post-Design Constitution Re-Check
 
-All five Constitution Articles remain cleanly satisfied post-design:
+All five Constitution Articles still pass after design:
 - Pure functional core (`GamepadLeaseEngine`, `LinuxEvdevGamepadMapper`) has zero OS/IO dependencies and runs identically on Windows and Linux xUnit.
-- Imperative shell (`LinuxEvdevEnumerator`, `LinuxEvdevStreamAdapter`, `LinuxEvdevGamepadSenderWorker`) uses `SafeHandle`, bounded non-blocking `poll()`, explicit `Result<T>`, and clean `finally` rumble stop + `EVIOCRMFF` cleanup.
+- Imperative shell (`LinuxEvdevEnumerator`, `LinuxEvdevStreamAdapter`, `LinuxEvdevGamepadSenderWorker`) uses `SafeHandle`, bounded non-blocking `poll()`, explicit `Result<T>`, and a `finally` block that stops rumble and runs `EVIOCRMFF` cleanup.
 - No sensitive data or session keys ever touch disk, logs, or IPC snapshots.
-- Ready for `/speckit-tasks`!

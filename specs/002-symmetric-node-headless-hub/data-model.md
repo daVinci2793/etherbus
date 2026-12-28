@@ -60,7 +60,7 @@
 | --- | --- | --- | --- |
 | `KernelExportState.BusId` | `string` | Validated `BusId` | Primary key per EtherBus-owned bound device (`FR-006`). |
 | `KernelExportState.Status` | `KernelDeviceStatus` | Valid enum | Reconciled against `/sys/bus/usb/devices/<busid>/usbip_status` (`FR-006`). |
-| `KernelExportState.ActiveRemoteIp` | `string?` | Optional raw IPv4 peer address from `TCP 3240` accept, or `"orphaned-kernel-session"` on startup | Honestly reports raw `TCP 3240` remote IP rather than claiming paired identity (`FR-007`). |
+| `KernelExportState.ActiveRemoteIp` | `string?` | Optional raw IPv4 peer address from `TCP 3240` accept, or `"orphaned-kernel-session"` on startup | Reports the raw `TCP 3240` remote IP and makes no claim of paired identity (`FR-007`). |
 | `KernelExportState.StateEnteredMonotonicMs` | `long` | Monotonic milliseconds (`>= 0`, from `TimeProvider` / `Stopwatch`) | Immune to NTP/RTC jumps (`FR-006`). |
 | `KernelExportState.LastError` | `string?` | Optional diagnostic string when `Status == Error` | Surfaced in CLI and logs (`FR-015`). |
 

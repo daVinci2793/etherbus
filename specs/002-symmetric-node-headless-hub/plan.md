@@ -6,7 +6,11 @@
 
 ## Summary
 
-Add a lean, reliable **Linux USB/IP Host (`role: host` / `both`)** capability to `EtherBus.Service` (`linux-x64` and `linux-arm64`) while preserving 100% compatibility with existing `v2` Windows, Linux, and Android clients. Begin with an expanded Linux VM `dummy_hcd` kernel proof (`T001`) validating `.NET` `usbip_sockfd` fd ownership/disposal, stale `match_busid` device-swap safety (allowed gadget replaced by denied storage gadget at the same bus ID), bounded TCP keepalive detection on blackholed links, `-1` disconnect races, and installed-unit `systemd` bind/unbind BEFORE building higher layers. Keep all pure policy/config/state logic in `EtherBus.Core`, load read-only `/etc/etherbus/hub.json` (clean `Client` default when absent), serve exact `v2` pinned-TLS `TCP 3246` `LIST` + 5-attempt-locked `PAIR` (updating `UsbIpBackend.QueryHostAsync` while keeping Android `TCP 3241` fallback), propagate immutable `IpcPeerIdentity` (`SO_PEERCRED`) into IPC dispatch for `uid == 0` host admin commands, expose `etherbus-cli` by extending `ControlCommandLine.cs` (no extra `.csproj`), and verify installed `client`-only `.deb` upgrades under running `systemd`.
+Add `host` and `both` roles to `EtherBus.Service` on `linux-x64` and `linux-arm64` without changing the `v2` protocol used by Windows, Linux, and Android. The service reads `/etc/etherbus/hub.json` and defaults to `Client` when the file is absent. Policy, configuration validation, and state transitions belong in `EtherBus.Core`.
+
+First, use `dummy_hcd` in a Linux VM (`T001`) to test how .NET transfers a socket descriptor to `usbip_sockfd` and disposes of its copy. Replace an allowed gadget with a denied storage device at the same bus ID to check stale `match_busid` handling. Test TCP keepalives on a silent link, a `-1` disconnect during kernel teardown, and bind/unbind under the installed `systemd` unit.
+
+Use pinned TLS on `TCP 3246` for `LIST` and `PAIR`, with a lockout after five failed attempts. Keep the Android `TCP 3241` fallback in `UsbIpBackend.QueryHostAsync`. Implement `etherbus-cli` in `ControlCommandLine.cs` without a new `.csproj` and pass the immutable `IpcPeerIdentity` from `SO_PEERCRED` to the IPC dispatcher so it can require `uid == 0` for host administration. Test a `client`-only `.deb` upgrade under `systemd` before release.
 
 ## Technical Context
 
@@ -35,7 +39,7 @@ Add a lean, reliable **Linux USB/IP Host (`role: host` / `both`)** capability to
 - **Article I (Functional Core, Imperative Shell)**: **PASS**. Anti-recursion, stable `ControllerPath` + `PortChain` matching, allowlist evaluation, config validation, pairing lockout state, and monotonic `KernelExportState` live as pure `Result<T>` modules in `EtherBus.Core`.
 - **Article II (Cross-Platform Least-Privilege Service Architecture, `.NET 10 LTS`)**: **PASS**. Single `EtherBus.Service` binary handles `client`, `host`, `both`, and extended `ControlCommandLine` (`etherbus-cli`); `/etc/etherbus/hub.json` stays read-only to the service while state/keys remain in `$STATE_DIRECTORY`; immutable `IpcPeerIdentity` (`SO_PEERCRED`) gates all host admin IPC commands to `uid == 0`.
 - **Article III (Safe Defaults & Fail-Closed Device Policies)**: **PASS**. Explicit default-deny allowlist + active `match_busid` cleanup prevents stale kernel claims on device swap; Mass Storage (`0x08`) requires explicit `allowMassStorage: true`; ambiguous controller paths or malformed configs fail closed.
-- **Article IV (Human-Centered UX/UI)**: **PASS**. Zero extra friction on existing `v2` Windows/Android gaming UX; clear table and `--json` CLI output; static peers integrate cleanly into existing host management.
+- **Article IV (Human-Centered UX/UI)**: **PASS**. Windows and Android keep their `v2` pairing flow. The CLI supports tables and `--json`, and the desktop lists saved peers alongside discovered hosts.
 - **Article V (Deterministic DevX & Verification)**: **PASS**. Expanded Linux VM kernel proof (`T001`) executes first; installed `systemd` client-only `.deb` upgrade test built and executed (`T020`); virtual-USB checks explicitly separated from two-machine Windows and physical Raspberry Pi `arm64` hardware sign-off.
 - **Deployment Compatibility**: **PASS**. Absent `/etc/etherbus/hub.json` defaults cleanly to `NodeRole.Client`; existing `/var/lib/etherbus/{state.json,gamepad.key}` preserved byte-for-byte across upgrades.
 
@@ -102,7 +106,7 @@ scripts/
 └── test-deb-client-upgrade.sh           # Installed client-only .deb upgrade test under running systemd
 ```
 
-**Structure Decision**: Keeps the existing 4-project solution (`EtherBus.Core`, `EtherBus.Service`, `EtherBus.UI`, `EtherBus.Tests`) with zero new `.csproj` bloat by extending `ControlCommandLine.cs` and packaging a thin `/usr/bin/etherbus-cli` wrapper, preserving full `v2` compatibility.
+**Structure Decision**: Keep the existing 4-project solution (`EtherBus.Core`, `EtherBus.Service`, `EtherBus.UI`, `EtherBus.Tests`). Extending `ControlCommandLine.cs` and packaging a thin `/usr/bin/etherbus-cli` wrapper avoids any new `.csproj`, and full `v2` compatibility is preserved.
 
 ## Complexity Tracking
 

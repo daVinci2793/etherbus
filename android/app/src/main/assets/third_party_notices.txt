@@ -1,4 +1,9 @@
-EtherBus Android app third-party libraries
+EtherBus Android app third-party notices
+
+EtherBus is licensed under the GNU General Public License v3.0. It is a fork and modified continuation of USBAnywhere (https://github.com/oscarlosu-lab/USBAnywhere) and USBAnywhere-Android (https://github.com/oscarlosu-lab/USBAnywhere-Android):
+
+- Copyright (c) 2024-2025 SnakeFoxu (oscarlosu-lab)
+- Copyright (c) 2025-2026 EtherBus Contributors
 
 The Android app resolves the libraries below on its releaseRuntimeClasspath (gradlew :app:dependencies --configuration releaseRuntimeClasspath). Every artifact declares the Apache License, Version 2.0 in its POM, and the full text is reproduced at the end of this file. R8 shrinking may remove unused parts of these libraries from the release APK. POM-only BOM artifacts (Compose BOM, kotlinx coroutines BOM, kotlinx serialization BOM) contain no code and are omitted.
 

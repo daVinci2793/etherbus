@@ -1,17 +1,9 @@
 # Reporting a security issue
 
-Use **Report a vulnerability** on the repository's Security tab when that private
-channel is available. Otherwise, contact the repository owner through an existing
-private project channel. For a private repository, a security-labelled issue can
-coordinate a report with authorized collaborators.
+Report vulnerabilities through GitHub's [private reporting form](https://github.com/daVinci2793/etherbus/security/advisories/new) rather than opening a public issue.
 
-Keep exploit details out of public issues. Never include live credentials, pairing
-keys, or personal device data. Describe the affected release, platform, expected
-behavior, impact, and a minimal reproduction using test data.
+Include the affected release and platform, what you expected to happen, and the impact of the problem. Give the shortest steps you can to reproduce it with test data. Leave out live credentials, pairing keys, and personal device information.
 
-Report against the latest release where possible and identify any older affected
-versions. The maintainer will coordinate fixes and disclosure with the reporter;
-this volunteer project does not promise a fixed response deadline.
+If possible, check the latest release and mention any older versions you know are affected. The maintainer will coordinate the fix and disclosure with you. Response times vary because the project is volunteer-run.
 
-The [security model](docs/SECURITY-MODEL.md) documents transport trust, local
-authorization, key storage, and the limits of plaintext USB/IP.
+The [security model](docs/SECURITY-MODEL.md) documents transport trust, local authorization, key storage and the limits of plaintext USB/IP.
